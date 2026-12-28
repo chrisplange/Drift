@@ -20,6 +20,10 @@ use drift_geom::simplify::{Becomes, Curve, Options, Plan, plan};
 
 use crate::editor::Editor;
 
+/// [`Editor::repair_tolerance`]: the part of a drawing's size, and the most (mm).
+const REPAIR: f64 = 1e-3;
+pub const REPAIR_MOST_MM: f64 = 1.0;
+
 /// What a Simplify did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Simplified {
@@ -32,6 +36,8 @@ pub struct Simplified {
     /// [`before`](Self::before) by the pass that changed each curve first, in the order the
     /// passes are made: to show a file being cleaned up a pass at a time.
     pub stages: Vec<(drift_geom::simplify::Pass, Vec<Shape>)>,
+    /// How many points nothing used were removed ([`Options::strays`]).
+    pub strays: usize,
 }
 
 /// What tells curves apart for Simplify: curves that differ in any of it stay two.
@@ -67,22 +73,7 @@ impl Editor {
         alone: bool,
     ) -> (Vec<Curve>, HashSet<EntityId>) {
         let doc = &self.doc;
-        // Everything something else depends on.
-        let mut tied: HashSet<EntityId> = HashSet::new();
-        tied.extend(doc.constraints().flat_map(|(_, c)| c.entities()));
-        tied.extend(doc.measurements().flat_map(|(_, c)| c.entities()));
-        tied.extend(doc.annotations().flat_map(|(_, a)| a.entities()));
-        for (_, sheet) in doc.sheets() {
-            tied.extend(sheet.annotations.values().flat_map(|a| a.entities()));
-        }
-        tied.extend(doc.arrays().flat_map(|(_, a)| a.source.iter().copied()));
-        tied.extend(
-            doc.arrays()
-                .flat_map(|(_, a)| a.layout.path().iter().copied()),
-        );
-        tied.extend(doc.offsets().flat_map(|(_, o)| o.source.iter().copied()));
-        tied.extend(doc.links().flat_map(|(_, l)| l.source.entities()));
-        tied.extend(doc.shown_whens().map(|(id, _)| id));
+        let tied = self.depended_on();
         let owners = self.wall_owners();
         let groups = doc.group_index();
         let paths: HashMap<EntityId, PathId> = doc
@@ -140,10 +131,51 @@ impl Editor {
         (curves, fixed)
     }
 
-    /// How close is the same place for `curves`, where nothing says: as an import joins
-    /// ends, a millionth of their size and at most [`tolerance::IMPORT_JOIN_CAD_MM`].
-    /// (Something stray far off isn't part of their size.)
-    pub fn simplify_tolerance(curves: &[Curve]) -> f64 {
+    /// Everything something else depends on: what a relation, dimension or note is on, an
+    /// array's or offset's source, a link's source, a curve shown only for some values.
+    fn depended_on(&self) -> HashSet<EntityId> {
+        let doc = &self.doc;
+        let mut tied: HashSet<EntityId> = HashSet::new();
+        tied.extend(doc.constraints().flat_map(|(_, c)| c.entities()));
+        tied.extend(doc.measurements().flat_map(|(_, c)| c.entities()));
+        tied.extend(doc.annotations().flat_map(|(_, a)| a.entities()));
+        for (_, sheet) in doc.sheets() {
+            tied.extend(sheet.annotations.values().flat_map(|a| a.entities()));
+        }
+        tied.extend(doc.arrays().flat_map(|(_, a)| a.source.iter().copied()));
+        tied.extend(
+            doc.arrays()
+                .flat_map(|(_, a)| a.layout.path().iter().copied()),
+        );
+        tied.extend(doc.offsets().flat_map(|(_, o)| o.source.iter().copied()));
+        tied.extend(doc.links().flat_map(|(_, l)| l.source.entities()));
+        tied.extend(doc.shown_whens().map(|(id, _)| id));
+        tied
+    }
+
+    /// The points of `only` (all, if none is given) that nothing uses and nothing depends
+    /// on, on layers that may be changed: left behind by a file, or by an edit.
+    fn stray_points(&self, only: Option<&BTreeSet<EntityId>>) -> Vec<EntityId> {
+        let doc = &self.doc;
+        let tied = self.depended_on();
+        let scope = self.edit_scope();
+        let mut used: HashSet<EntityId> = HashSet::new();
+        for (_, e) in doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+            used.extend(e.kind.points());
+        }
+        doc.iter()
+            .filter(|(id, e)| e.kind.is_point() && !used.contains(id) && !tied.contains(id))
+            .filter(|(id, _)| only.is_none_or(|o| o.contains(id)))
+            .filter(|(id, _)| scope.as_ref().is_none_or(|s| s.contains(id)))
+            .filter(|(id, _)| !doc.layer_of(*id).locked && doc.is_visible(*id))
+            .filter(|(id, _)| !doc.is_constant(*id) && !self.wall_owners().of.contains_key(id))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The size of `curves`: the longer side of the box round them. (Something stray far
+    /// off isn't part of their size.) None where they have none.
+    fn simplify_size(curves: &[Curve]) -> Option<f64> {
         let extent = |skip_far: bool| {
             let mut extent = drift_core::Bounds::EMPTY;
             for b in curves.iter().map(|c| c.shape.bounds()) {
@@ -158,11 +190,28 @@ impl Editor {
         if size.is_empty() {
             size = extent(false);
         }
-        if size.is_empty() {
-            return tolerance::SAME;
+        (!size.is_empty()).then(|| (size.max - size.min).max_element())
+    }
+
+    /// How close is the same place when `curves` are to be mended, not only tidied: a
+    /// thousandth of their size, and at most [`REPAIR_MOST_MM`]. Wide enough to close the
+    /// gaps a drawing made in another program is left with and to take the corners of its
+    /// segmented curves for points on a curve; a hair's breadth on paper.
+    pub fn repair_tolerance(curves: &[Curve]) -> f64 {
+        match Self::simplify_size(curves) {
+            Some(size) => (size * REPAIR).min(REPAIR_MOST_MM),
+            None => tolerance::SAME,
         }
-        ((size.max - size.min).max_element().max(1.0) * tolerance::IMPORT_JOIN)
-            .min(tolerance::IMPORT_JOIN_CAD_MM)
+    }
+
+    /// How close is the same place for `curves`, where nothing says: as an import joins
+    /// ends, a millionth of their size and at most [`tolerance::IMPORT_JOIN_CAD_MM`].
+    /// (Something stray far off isn't part of their size.)
+    pub fn simplify_tolerance(curves: &[Curve]) -> f64 {
+        let Some(size) = Self::simplify_size(curves) else {
+            return tolerance::SAME;
+        };
+        (size.max(1.0) * tolerance::IMPORT_JOIN).min(tolerance::IMPORT_JOIN_CAD_MM)
     }
 
     /// What Simplify would change (see [`simplify`](Self::simplify)); nothing is changed.
@@ -203,8 +252,13 @@ impl Editor {
     ) -> Result<Simplified, String> {
         let (curves, fixed) = self.curves_to_simplify(only, alone);
         let mut plan = plan(&curves, &fixed, options);
+        let strays = if options.strays {
+            self.stray_points(only)
+        } else {
+            Vec::new()
+        };
         loop {
-            if plan.is_empty() {
+            if plan.is_empty() && strays.is_empty() {
                 return Ok(Simplified::default());
             }
             // Every curve as it is now, by the points it is on: to say afterwards what
@@ -221,7 +275,13 @@ impl Editor {
             }
             self.doc.begin();
             let done = self.carry_out(&plan);
-            if done.is_empty() {
+            let strays: Vec<EntityId> = strays
+                .iter()
+                .copied()
+                .filter(|p| self.doc.contains(*p))
+                .collect();
+            self.doc.delete(strays.iter().copied());
+            if done.is_empty() && strays.is_empty() {
                 self.doc.rollback();
                 self.sync();
                 return Ok(Simplified::default());
@@ -238,7 +298,8 @@ impl Editor {
                     let keep = c.keep.filter(|_| c.becomes.is_some());
                     c.removed.iter().copied().chain(keep)
                 });
-                let welded = done.welds.iter().flat_map(|w| &w.points);
+                let snapped = done.snaps.iter().map(|s| &s.point);
+                let welded = done.welds.iter().flat_map(|w| &w.points).chain(snapped);
                 let moved = welded.flat_map(|p| on.get(p).into_iter().flatten().copied());
                 let changed: BTreeSet<EntityId> = reshaped.chain(moved).collect();
                 let before = changed.iter().filter_map(|id| was.get(id).copied());
@@ -262,7 +323,8 @@ impl Editor {
                     let keep = c.keep.filter(|_| c.becomes.is_some());
                     stage(c.pass, &mut c.removed.iter().copied().chain(keep));
                 }
-                let welded = done.welds.iter().flat_map(|w| &w.points);
+                let snapped = done.snaps.iter().map(|s| &s.point);
+                let welded = done.welds.iter().flat_map(|w| &w.points).chain(snapped);
                 let mut moved = welded.flat_map(|p| on.get(p).into_iter().flatten().copied());
                 stage(drift_geom::simplify::Pass::Gaps, &mut moved);
                 stages.sort_by_key(|(pass, _)| *pass);
@@ -270,14 +332,16 @@ impl Editor {
                     before: before.collect(),
                     stages,
                     plan: done,
+                    strays: strays.len(),
                 });
             }
             // (The commit rolled it back.)
             let why = self.out.notice.take();
-            if plan.welds.is_empty() {
+            if plan.welds.is_empty() && plan.snaps.is_empty() {
                 return Err(why.unwrap_or_else(|| "Simplify doesn't fit the drawing".into()));
             }
             plan.welds.clear();
+            plan.snaps.clear();
         }
     }
 
@@ -302,6 +366,19 @@ impl Editor {
                 start,
                 end,
             }),
+            (Shape::Bezier { p }, Some([a, b])) => {
+                // (Its handles on the curve's layer, as drawn with it.)
+                let layer = self.doc.get(keep).map(|e| e.layer);
+                let mut handle = |at: DVec2| {
+                    let h = self.doc.add_point(at);
+                    if let Some(layer) = layer {
+                        let _ = self.doc.set_entity_layer(h, layer);
+                    }
+                    h
+                };
+                let (c1, c2) = (handle(p[1]), handle(p[2]));
+                Some(EntityKind::Bezier { a, c1, c2, b })
+            }
             (Shape::Circle { center, radius }, None) => Some(EntityKind::Circle {
                 center: centre_of(self, center),
                 radius,
@@ -318,7 +395,10 @@ impl Editor {
     /// a change (#253): the curves that go are deleted together, the points left over
     /// together, and ends are brought together through one table of what uses each point.
     fn carry_out(&mut self, plan: &Plan) -> Plan {
-        let mut done = Plan::default();
+        let mut done = Plan {
+            mirror: plan.mirror,
+            ..Plan::default()
+        };
         let mut doomed: Vec<EntityId> = Vec::new();
         // What stands for each curve that goes.
         let mut stands: HashMap<EntityId, EntityId> = HashMap::new();
@@ -421,6 +501,15 @@ impl Editor {
             }
         }
         done.welds = self.weld(&plan.welds, &mut users, &mut left);
+        // An end put on a curve: moved there, and its own point still.
+        for snap in &plan.snaps {
+            if snap.onto.is_none_or(|c| self.doc.contains(c))
+                && self.doc.point(snap.point).is_ok_and(|at| at != snap.at)
+                && self.doc.set_point(snap.point, snap.at).is_ok()
+            {
+                done.snaps.push(*snap);
+            }
+        }
         // Points nothing uses any more go, together.
         left.retain(|p| self.doc.contains(*p) && users.get(p).is_none_or(|u| u.is_empty()));
         self.doc.delete(left);
@@ -602,6 +691,7 @@ pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
         n => Some(format!("{n} {many}")),
     };
     let arcs = plan.made(Pass::Arcs);
+    let curves = plan.made(Pass::Curves);
     let parts: Vec<String> = [
         count(
             plan.removed(Pass::Degenerate),
@@ -621,6 +711,12 @@ pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
         count(plan.removed(Pass::Join), "piece joined", "pieces joined"),
         count(arcs, "arc", "arcs")
             .map(|a| format!("{a} made from {} segments", plan.removed(Pass::Arcs) + arcs)),
+        count(curves, "smooth curve", "smooth curves").map(|a| {
+            format!(
+                "{a} made from {} segments",
+                plan.removed(Pass::Curves) + curves
+            )
+        }),
         count(plan.removed(Pass::Gaps), "end joined", "ends joined"),
     ]
     .into_iter()
@@ -636,7 +732,7 @@ pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
     }
     if plan.sag() > tolerance::SAME {
         text += &format!(
-            " Arcs stand up to {} off the segments they replace.",
+            " Curves stand up to {} off the segments they replace.",
             length(plan.sag())
         );
     }

@@ -23,6 +23,8 @@ const OVER: Rgb = Rgb([220, 40, 40]);
 const CONSTRUCTION: Rgb = Rgb([150, 150, 150]);
 const TAG: Rgb = Rgb([0, 130, 70]);
 const LABEL: Rgb = Rgb([150, 60, 160]);
+const GHOST: Rgb = Rgb([225, 140, 0]);
+const GHOST_BAND: Rgb = Rgb([255, 214, 140]);
 
 /// The short tag drawn for a relation.
 fn tag(c: &Constraint) -> Option<&'static str> {
@@ -176,6 +178,19 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
     let mut canvas = Canvas::new(w, h, page).ok_or("the picture is too big")?;
     // World millimetres onto the page.
     let to_page = |p: DVec2| page / 2.0 + (p - center) / scale;
+    // What a Simplify changed, as it was, under the drawing as it is now: a wide amber
+    // band with a dot at each end of every curve there was, so that what was many short
+    // pieces shows as a string of dots under the one curve they became.
+    for shape in &s.ghost {
+        let pts: Vec<DVec2> = args::polyline(shape).into_iter().map(to_page).collect();
+        canvas.stroke(&pts, false, GHOST_BAND, 5.0, None);
+    }
+    for shape in &s.ghost {
+        let pts: Vec<DVec2> = args::polyline(shape).into_iter().map(to_page).collect();
+        for end in [pts.first(), pts.last()].into_iter().flatten() {
+            canvas.dot(*end, 2.2, GHOST);
+        }
+    }
     // Underlays' pictures, over filled areas and under the curves (as on the canvas).
     let doc = &s.editor.doc;
     raster::draw_over(&mut canvas, &drawing, |canvas| {

@@ -1,6 +1,7 @@
 """The model file for Drift, without Blender: python -m unittest discover integrations/blender/tests"""
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -47,6 +48,19 @@ class ObjTest(unittest.TestCase):
         self.assertNotIn("Line", text)
         nan = [(0.0, 0.0, float("nan"))] + CORNERS[1:]
         self.assertEqual(obj.write("P", {key("A"): [(nan, FACES[:2], [None] * 2)]}), "")
+
+    def test_numbers_are_as_short_as_they_can_be(self):
+        corners = [(100.0, -0.0000001, 0.5), (-20.25, 1e7, 1.0000004), (-0.0, -0.0, 0.000001)]
+        text = obj.write("P", {key("A"): [(corners, [(0, 1, 2)], [None])]})
+        self.assertEqual(
+            text.split("\n")[5:8], ["v 100 0 0.5", "v -20.25 10000000 1", "v 0 0 0.000001"]
+        )
+
+    def test_the_limit_is_drifts(self):
+        path = os.path.join(HERE, *[".."] * 3, "crates", "drift-io", "src", "model", "mesh.rs")
+        with open(path, encoding="utf-8") as f:
+            (most,) = re.findall(r"const MAX_TRIANGLES: usize = ([\d_]+);", f.read())
+        self.assertEqual(obj.MOST, int(most))
 
     def test_names_are_different_and_one_line_each(self):
         names = obj.named(

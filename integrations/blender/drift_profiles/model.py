@@ -282,6 +282,7 @@ def shapes(root):
         except ValueError:
             raise ModelError("the plan is scaled to nothing") from None
         chosen = set(chosen)
+        see_that_drift_takes(dg, chosen)
         for i, thing, what, top in rendered(dg, chosen):
             key = key_of(thing)
             if key not in meshes:
@@ -325,6 +326,30 @@ def rendered(dg, chosen):
 def key_of(thing):
     """What tells an evaluated object's shape from others: nodes can give one object several."""
     return thing.original, thing.type, thing.data.as_pointer()
+
+
+def see_that_drift_takes(dg, chosen):
+    """Raise ``ModelError`` if the model has more triangles than Drift reads, and say what most of them
+    are in: before they are worked out and written, which takes a while."""
+    counts, total, most = {}, 0, {}
+    for _, thing, what, _ in rendered(dg, chosen):
+        key = key_of(thing)
+        if key not in counts:
+            with as_mesh(thing) as mesh:
+                counts[key] = len(mesh.loops) - 2 * len(mesh.polygons) if mesh else 0
+        total += counts[key]
+        # (Copies that share their mesh together.)
+        of = most.setdefault(what.data or what, [0, 0, what.name])
+        of[0] += counts[key]
+        of[1] += 1
+    if total <= obj.MOST:
+        return
+    n, times, name = max(most.values(), key=lambda of: of[0])
+    raise ModelError(
+        "it has {:,} triangles, and Drift takes {:,} at most. {:,} are in {}{}".format(
+            total, obj.MOST, n, name, " and its {:,} copies".format(times - 1) if times > 1 else ""
+        )
+    )
 
 
 @contextlib.contextmanager

@@ -221,6 +221,9 @@ without saving, click **Send Now**. A model that hasn't changed leaves the file 
   only lines. What you only hide in the 3D view (**H**) still goes.
 - **Another storey** has a drawing and a model of its own. To have the whole building in one model, put
   the storeys above in a collection and choose that in **With**.
+- **How much:** Drift takes a model of up to 2,000,000 triangles. Over that nothing is sent, and the **Drift**
+  tab says what most of them are in: turn off its camera icon, or use a simpler model. Each save writes the
+  model again, which takes a few seconds for a million triangles.
 - **Where it is:** in the drawing's coordinates, in meters, wherever you moved the **Plan** empty and
   whatever the scene's units are.
 - **Names:** Drift knows the model's parts by their names, and its materials by theirs. Give the roof a
@@ -268,6 +271,8 @@ its view again there. **Not now** leaves things as they are until the next chang
 
 - Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its
   unit scale.
+- A plan linked into another .blend, as it is or as a library override, shows what is in its own .blend and
+  follows Drift only there. Save that one and reload the link to have its changes.
 - If you delete the **Plan** empty, import the file again: it takes up the parts that are left. Set its
   heights and its building again.
 - Curved walls are cut into straight pieces of 7.5° or less.
@@ -275,8 +280,6 @@ its view again there. **Not now** leaves things as they are until the next chang
   free-standing wall outdoors is all outside. A stretch of wall that a room bounds only in part is inside
   for all of its length.
 - Going round a building, the UVs meet at one corner, where a pattern may not match up.
-- A plan linked into another .blend, as it is or as a library override, shows what is in its own .blend and
-  follows Drift only there. Save that one and reload the link to have its changes.
 - A layer's material follows the layer's name and color in Drift until you change it. From then on it
   follows nothing. Delete it and it stays deleted. **Reload All** makes it again, for slots that are
   empty. Block copies don't get one: give your models their own. The color of the walls' **Fill** is

@@ -2402,6 +2402,28 @@ def sent_as_rendered():
     assert raised.is_valid
     lamp = lamp.evaluated_get(ctx.evaluated_depsgraph_get())
     assert near((lamp.matrix_world.translation.z,), (6.0,)), lamp.matrix_world
+
+    # More than Drift takes: said, with what it is, before it is written, and the last one is left.
+    tree = box(1.0, 1.0, 1.0)
+    there = sum(len(face) - 2 for faces in got.objects.values() for face, _ in faces)
+    # (Just what there is with a hundred trees.)
+    most, objs.MOST = objs.MOST, there + 1200
+    try:
+        for _ in range(100):
+            put(tree, "Tree", home)
+        assert model.try_to_send(f.root)[0]
+        for _ in range(100):
+            put(tree, "Tree", home)
+        real, objs.write = objs.write, None
+        try:
+            sent, said = model.try_to_send(f.root)
+        finally:
+            objs.write = real
+        assert not sent and "{:,} triangles, and".format(there + 2400) in said, said
+        assert "2,400 are in Tree" in said and " and its 199 copies" in said, said
+    finally:
+        objs.MOST = most
+    assert Read(path).text.count("o Tree") == 100
     shutil.rmtree(f.dir)
 
 

@@ -10,7 +10,9 @@ a file that would say the same is left alone.
 
 import math
 import os
+import re
 import uuid
+from itertools import chain
 
 EXTENSION = ".drift-model.obj"
 HEAD = "# Drift model 1\n# source: {}\n# unit: m\n# up: Z\n"
@@ -20,6 +22,12 @@ LONGEST = 180
 #: As far as two files that say the same may have a vertex apart (metres). Blender reckons in 32 bits, so
 #: a plan that was only moved comes out this much different.
 SAME = 1e-5
+#: The most triangles Drift takes: ``MAX_TRIANGLES`` in crates/drift-io/src/model/mesh.rs.
+MOST = 2_000_000
+
+# What a number written with six decimals doesn't need, and one that is nothing but a sign.
+ZEROS = re.compile(r"\.?0+(?=[ \n])")
+MINUS_ZERO = re.compile(r" -0(?=[ \n])")
 
 
 def clean(name, usual):
@@ -58,14 +66,10 @@ def named(keys):
 
 def outward(vertices, faces):
     """The faces, turned over if they close a solid inside out."""
-    sides = set()
-    for face in faces:
-        for i, a in enumerate(face):
-            side = (face[i - 1], a)
-            if side in sides:
-                return faces
-            sides.add(side)
-    if any((b, a) not in sides for a, b in sides):
+    ends = [a for face in faces for a in face]
+    starts = [a for face in faces for a in face[-1:] + face[:-1]]
+    sides = set(zip(starts, ends))
+    if len(sides) < len(ends) or not sides.issuperset(zip(ends, starts)):
         return faces
     six = 0.0
     ox, oy, oz = vertices[faces[0][0]] if faces else (0.0, 0.0, 0.0)
@@ -83,9 +87,10 @@ def turned(faces):
     return [face[::-1] for face in faces]
 
 
-def number(value):
-    text = "{:.6f}".format(value).rstrip("0").rstrip(".")
-    return "0" if text == "-0" else text
+def corners_of(points):
+    """Their lines, to the micrometre. (All at once: a site can have a million.)"""
+    text = "v %.6f %.6f %.6f\n" * len(points) % tuple(chain.from_iterable(points))
+    return MINUS_ZERO.sub(" 0", ZEROS.sub("", text))
 
 
 def write(source, objects):
@@ -99,20 +104,20 @@ def write(source, objects):
         of = {}
         corners = []
         for vertices, faces, materials in objects[key]:
+            nowhere = {i for i, (x, y, z) in enumerate(vertices) if not math.isfinite(x + y + z)}
+            if nowhere:
+                kept = [k for k, face in enumerate(faces) if nowhere.isdisjoint(face)]
+                faces, materials = [faces[k] for k in kept], [materials[k] for k in kept]
             # (Only what a face is on: the rest would count for the model's size.)
-            place = {}
+            used = dict.fromkeys(chain.from_iterable(faces))
+            corners.append(corners_of([vertices[i] for i in used]))
+            place = {i: str(n) for n, i in enumerate(used, count + 1)}
+            count += len(used)
+            lists = {
+                m: of.setdefault(clean(m, "Material") if m else "", []) for m in set(materials)
+            }
             for face, material in zip(faces, materials):
-                if not all(math.isfinite(x) for i in face for x in vertices[i]):
-                    continue
-                for i in face:
-                    if i not in place:
-                        count += 1
-                        place[i] = count
-                        corners.append("v {} {} {}\n".format(*map(number, vertices[i])))
-                material = clean(material, "Material") if material else ""
-                of.setdefault(material, []).append(
-                    "f {}\n".format(" ".join(str(place[i]) for i in face))
-                )
+                lists[material].append("f {}\n".format(" ".join([place[i] for i in face])))
         if not of:
             continue
         lines.append("o {}\n".format(names[key]))

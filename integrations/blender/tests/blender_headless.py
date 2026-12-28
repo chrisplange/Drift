@@ -1671,8 +1671,22 @@ def doors():
     assert not f.parts("opening o6")
     assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
     assert f.part("opening o6")
-    family = openings.models_for(f.part("opening o4"))[0]
-    family.drift_model = None
+    # So does what is in it: its simple door stays deleted until then, and one whose
+    # collection is deleted goes in the next.
+    inside = lambda: [o.name for o in f.part("opening o4").instance_collection.objects]  # noqa: E731
+    openings.models_for(f.part("opening o4"))[0].drift_model = None
+    first = inside()
+    bpy.data.objects.remove(plan.symbol_of(f.part("opening o4")).objects[0])
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.1]))
+    assert first == ["D01 symbol"] and inside() == []
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert inside() == first
+    paint = bpy.data.materials.new("Paint")
+    simple = plan.symbol_of(f.part("opening o4")).objects[0]
+    simple.data.materials[0] = paint
+    bpy.data.collections.remove(plan.symbol_of(f.part("opening o4")))
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.2]))
+    assert inside() == first and simple.data.materials[0] == paint
     openings.models_for(f.part("opening o10"))[0].drift_model = None
     ctx.view_layer.update()
     fits()

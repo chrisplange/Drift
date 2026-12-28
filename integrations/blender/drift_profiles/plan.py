@@ -669,12 +669,16 @@ class Update:
             return collection
         name = "{} symbol".format(name)
         drawn = [o for o in self.objects.get("drawn {}".format(key), []) if o.type == "MESH"]
-        # (Unless it was deleted here, for a model in its place.)
-        if not drawn and not found:
-            obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
-            tag(obj, self.plan, "drawn {}".format(key))
-            collection.objects.link(obj)
-            drawn = [obj]
+        # (Not one that was deleted here, for a model in its place, before Reload All.)
+        if (not found or self.always) and self.may_refer():
+            if not drawn:
+                obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+                tag(obj, self.plan, "drawn {}".format(key))
+                drawn = [obj]
+            # (Deleting a collection leaves what was in it.)
+            for obj in drawn:
+                if obj.name not in collection.objects:
+                    collection.objects.link(obj)
         for obj in drawn:
             rename(obj, name)
             draw(obj)

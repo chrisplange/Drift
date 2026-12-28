@@ -837,6 +837,7 @@ impl DriftApp {
             .take()
             .unwrap_or_else(|| Err(CANT_READ.into()))?;
         let wanted = read.part_name(&pending.part);
+        let views = read.view_count();
         let (file, link) = if pending.mode == ImportAs::Linked {
             // (As it is on disk now, which is what it is compared with from here on.)
             let path = pending.path.as_deref().ok_or("where it is isn't known")?;
@@ -847,8 +848,9 @@ impl DriftApp {
             (reading(|| read.blocks(pending.units))?, None)
         };
         let which = match wanted {
-            // (Its own blocks may be all there is to it, then it isn't one itself.)
-            None if file.whole || file.blocks.len() == 1 => 0,
+            // (Its one block may be all there is to it, before the views of its model: then
+            // it isn't one itself.)
+            None if file.whole || file.blocks.len() == views + 1 => 0,
             None => return Err("it shows nothing a block can be made of".into()),
             Some(name) => {
                 let held = usize::from(file.whole);
@@ -1231,6 +1233,7 @@ fn scale_choice(ui: &mut egui::Ui, pending: &mut PendingImport, units: drift_cor
 fn cad_summary(ui: &mut egui::Ui, pending: &mut PendingImport) -> bool {
     // (A block is one thing in the drawing, however many curves it has.)
     let light = pending.underlay() || pending.mode.is_block();
+    let block = pending.mode.is_block() && matches!(pending.part, CadPart::Block(_));
     let unit = pending.units.length.symbol();
     let import = match pending.chosen() {
         Ok(import) => import,
@@ -1262,6 +1265,13 @@ fn cad_summary(ui: &mut egui::Ui, pending: &mut PendingImport) -> bool {
     ));
     let any = curves + texts + copies + import.hatches.len() > 0;
     let mut heads_up = import.notes.clone();
+    if texts > 0 && block {
+        heads_up.push(
+            "Text in a block it holds doesn't come with it: bring in the whole drawing, or this \
+             block as geometry, to keep it"
+                .into(),
+        );
+    }
     heads_up.extend(
         import
             .skipped

@@ -376,3 +376,88 @@ fn the_pickers_and_the_drop_agree_on_what_drift_reads() {
     }
     assert!(!holds_blocks("a.svg") && !importable("dxf") && !importable("a.dxf.txt"));
 }
+
+/// A drawing that is one block's own file, with a mesh in it: all of it is the block.
+#[test]
+fn a_blocks_own_file_with_a_model_is_placed_whole() {
+    let Some(mut h) = harness() else { return };
+    let block = format!(
+        "0\nBLOCK\n2\nUNIT\n10\n0\n20\n0\n{A_LINE}{}0\nENDBLK\n",
+        cabinet(600)
+    );
+    let text = dxf(&block, "0\nINSERT\n8\n0\n2\nUNIT\n10\n0\n20\n0\n");
+    begin(&mut h, "Unit.dxf", &text, ImportAs::Block);
+    assert_eq!(asked(&h).part, CadPart::Whole);
+    click(&mut h, "Place");
+    let said = h.state().status.as_ref().unwrap().text.clone();
+    assert_eq!(h.state().tool.kind(), ToolKind::Block, "{said}");
+    place(&mut h, DVec2::ZERO);
+    assert_eq!(copies(&h), [(50, 0)]);
+}
+
+/// The text of a block a drawing holds stays behind when the block is placed: said before.
+#[test]
+fn text_left_out_of_a_held_block_is_said() {
+    let Some(mut h) = harness() else { return };
+    let block = "0\nBLOCK\n2\nTAG\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n80\n21\n0\n\
+        0\nTEXT\n8\n0\n10\n0\n20\n5\n40\n5\n1\nHELLO\n0\nENDBLK\n";
+    let copy = "0\nINSERT\n8\n0\n2\nTAG\n10\n200\n20\n0\n";
+    let text = dxf(block, &format!("{A_LINE}{copy}"));
+    begin(&mut h, "Tag.dxf", &text, ImportAs::Block);
+    let said = "Text in a block it holds doesn't come with it";
+    assert!(h.query_by_label_contains(said).is_none());
+    click(&mut h, "TAG");
+    assert!(h.query_by_label_contains(said).is_some());
+    save_png("rev_text_block.png", &mut h);
+    // As geometry it does.
+    click(&mut h, "Editable geometry");
+    assert!(h.query_by_label_contains(said).is_none());
+    click(&mut h, "Import");
+    assert_eq!(h.state().drawing.editor.doc.texts().count(), 1);
+}
+
+/// A file the system hands over to a window with a drawing in it was asked to be opened, as
+/// with File → Open: it starts on a drawing of its own. One dropped on the drawing starts on
+/// geometry in it.
+#[test]
+fn a_file_handed_over_to_a_drawing_starts_on_a_drawing_of_its_own() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("handed-over");
+    let path = write(dir.join("wall.dxf"), line_dxf(100.0).as_bytes());
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc
+        .add_text(drift_core::SketchText::new("mine", DVec2::ZERO, 5.0));
+    ed.commit("Text");
+    h.run();
+    h.state_mut().open_requested(vec![path.clone()]);
+    h.run_steps(3);
+    assert_eq!(asked(&h).mode, ImportAs::NewDrawing);
+    click(&mut h, "Open");
+    h.run_steps(3);
+    assert_eq!(h.state().drawing_count(), 2);
+    assert_eq!(h.state().drawing.file.name, "wall.drift");
+    drop_file(&mut h, &path);
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Choose a block in it…, of a library folder's CAD drawing, asks in the same dialog.
+#[test]
+fn a_library_folders_drawing_asks_in_the_same_dialog() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("library-part");
+    write(dir.join("Shop.dxf"), shop().as_bytes());
+    h.state_mut().block_folders.folders = vec![dir.clone()];
+    super::block_files::folders_read(&mut h);
+    h.get_by_label("Shop").click_secondary();
+    h.run_steps(2);
+    click(&mut h, "Choose a block in it…");
+    assert!(h.state().insert_block.is_none());
+    assert_eq!(asked(&h).mode, ImportAs::Block);
+    click(&mut h, "DOOR");
+    click(&mut h, "Place");
+    place(&mut h, DVec2::ZERO);
+    assert_eq!(copies(&h), [(80, 30)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

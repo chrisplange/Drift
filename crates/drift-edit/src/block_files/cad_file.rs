@@ -168,6 +168,11 @@ impl CadFile {
         self.mesh.as_ref()
     }
 
+    /// How many views of its 3D model there are: the last of its [`blocks`](Self::blocks).
+    pub fn view_count(&self) -> usize {
+        self.views.len()
+    }
+
     /// Whether it has anything of its own to draw, besides the views of its model.
     fn has_drawing(&self) -> bool {
         let i = &self.import;

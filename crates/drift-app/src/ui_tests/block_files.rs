@@ -272,7 +272,7 @@ fn a_drawing_dropped_on_a_blank_one_opens() {
 }
 
 /// Show the Blocks tab and wait for its folders to be read.
-fn folders_read(h: &mut Harness<'static, DriftApp>) {
+pub(super) fn folders_read(h: &mut Harness<'static, DriftApp>) {
     h.state_mut().show_panel(Panel::Blocks);
     // `run` waits for the UI to go quiet, which it doesn't while files are arriving.
     h.step();

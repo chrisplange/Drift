@@ -14,6 +14,7 @@ use drift_edit::block_files::BlockFile;
 
 use super::block_files_ui::{holds_blocks, read_blocks};
 use super::blocks_ui::{Tile, picked_type, thumbnail, tile_list, type_items, type_menu};
+use super::import_ui::{CAD, is_one_of};
 use crate::app::document::FolderFor;
 use crate::*;
 
@@ -585,20 +586,38 @@ impl DriftApp {
         }
         let name = drift_platform::file_name(path);
         let units = self.drawing.editor.doc.units();
-        let done = read_file(path, units).and_then(|file| match what {
+        // (Which part of a CAD drawing is asked in the import dialog, as for any other.)
+        let cad = is_one_of(&name, &CAD);
+        let done = if cad && matches!(what, Asked::Choose) {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string());
+            bytes.and_then(|bytes| self.use_block_file(&name, Some(path), &bytes, now))
+        } else {
+            read_file(path, units).and_then(|file| self.use_read_file(&name, file, what, now))
+        };
+        if let Err(e) = done {
+            self.set_status(format!("Could not use {name}: {e}"), true, now);
+            self.block_folders.rescan();
+        }
+    }
+
+    /// Place a library folder's `file`, or ask which of its blocks to.
+    fn use_read_file(
+        &mut self,
+        name: &str,
+        file: BlockFile,
+        what: Asked,
+        now: f64,
+    ) -> Result<(), String> {
+        match what {
             Asked::Place(ty) => self.insert_from(&file, 0, ty.as_deref(), None, now),
             _ => {
                 self.insert_block = Some(super::block_files_ui::InsertBlock {
-                    name: name.clone(),
+                    name: name.to_owned(),
                     file,
                     link: None,
                 });
                 Ok(())
             }
-        });
-        if let Err(e) = done {
-            self.set_status(format!("Could not use {name}: {e}"), true, now);
-            self.block_folders.rescan();
         }
     }
 

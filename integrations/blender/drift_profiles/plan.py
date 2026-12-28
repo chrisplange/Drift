@@ -140,7 +140,7 @@ def forget():
 
 
 def is_root(obj):
-    return obj is not None and obj.library is None and SOURCE in obj and obj.get(PART) == "root"
+    return obj is not None and source.is_local(obj) and SOURCE in obj and obj.get(PART) == "root"
 
 
 def roots(objects=None):

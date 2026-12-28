@@ -271,6 +271,8 @@ its view again there. **Not now** leaves things as they are until the next chang
   free-standing wall outdoors is all outside. A stretch of wall that a room bounds only in part is inside
   for all of its length.
 - Going round a building, the UVs meet at one corner, where a pattern may not match up.
+- A plan linked into another .blend, as it is or as a library override, shows what is in its own .blend and
+  follows Drift only there. Save that one and reload the link to have its changes.
 - A layer's material follows the layer's name and color in Drift until you change it. From then on it
   follows nothing. Delete it and it stays deleted. **Reload All** makes it again, for slots that are
   empty. Block copies don't get one: give your models their own. The color of the walls' **Fill** is

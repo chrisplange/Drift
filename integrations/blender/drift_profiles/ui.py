@@ -643,8 +643,11 @@ class DRIFT_PT_profiles(bpy.types.Panel):
             elif openings.is_opening(obj):
                 self.draw_opening(layout.box(), obj)
             self.draw_plan(layout.box(), plan.root_of(obj))
-        elif obj is not None and obj.library is None and plan.PLAN in obj:
-            layout.box().label(text="Import the drawing again to follow it", icon="INFO")
+        elif obj is not None and plan.PLAN in obj:
+            text = "Import the drawing again to follow it"
+            if not source.local([obj]):
+                text = "Linked: it follows Drift in its own .blend"
+            layout.box().label(text=text, icon="INFO")
 
     def draw_file(self, box, obj):
         row = box.row(align=True)

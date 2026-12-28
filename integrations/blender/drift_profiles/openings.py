@@ -91,7 +91,7 @@ def kind(u, symbol):
 def drawings(own, opening):
     """The meshes in an opening's own collection that are its simple door or window."""
     part = "drawn {}".format(opening)
-    return [o for o in own.objects if o.get(plan.PART) == part and o.type == "MESH"]
+    return [o for o in source.local(own.objects) if o.get(plan.PART) == part and o.type == "MESH"]
 
 
 def size(obj, own, levels, scale, always=False):

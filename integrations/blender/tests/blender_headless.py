@@ -2302,6 +2302,71 @@ def sent_as_shown():
     shutil.rmtree(f.dir)
 
 
+def linked():
+    """A plan in another .blend, linked from the one that follows Drift: it is as that one has it,
+    whatever was made of the link here. (Its shapes can't be made anew here: Blender crashes.)"""
+    f = Following()
+    ctx = bpy.context
+    house = os.path.join(f.dir, "House.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=house)
+
+    def link():
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        with bpy.data.libraries.load(house, link=True) as (_, to):
+            to.collections = ["Plan"]
+        ctx.scene.collection.children.link(to.collections[0])
+        ctx.scene.drift_auto_reload = True
+        return to.collections[0]
+
+    def walls():
+        return [o for o in bpy.data.objects if plan.is_walls(o)]
+
+    def height(obj):
+        return max(v.co.z for v in obj.data.vertices)
+
+    def higher(data):
+        data["wall_height"] = data.get("wall_height", 2.4) + 0.5
+        data["copies"][0]["at"][0] += 1.0
+
+    link().override_hierarchy_create(ctx.scene, ctx.view_layer)
+    ctx.view_layer.update()
+    root = next(o for o in bpy.data.objects if o.name == "Plan" and o.override_library)
+    assert any(o.override_library for o in walls())
+    f.drift(higher)
+    assert {round(height(o), 4) for o in walls()} == {2.4}
+    root.drift_plan_settings.wall_height = 3.0
+    root.drift_plan_settings.building = "House"
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert {round(height(o), 4) for o in walls()} == {2.4} and plan.roots() == []
+    assert "Linked: it follows Drift in its own .blend" in panel(root)
+    # Opened again, after another change.
+    shot = os.path.join(f.dir, "Shot.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=shot)
+    rewrite(f.path, higher)
+    bpy.ops.wm.open_mainfile(filepath=shot)
+    ui.auto_reload()
+    assert {round(height(o), 4) for o in walls()} == {2.4}
+    # The drawing can be imported beside it.
+    assert bpy.ops.import_curve.drift_profiles(filepath=f.path) == {"FINISHED"}
+    assert len(plan.roots()) == 1 and 3.4 in {round(height(o), 4) for o in walls()}
+
+    # An object of its own with a shape that is linked: the rest goes on following.
+    shutil.rmtree(f.dir)
+    f = Following()
+    lent = os.path.join(f.dir, "Lent.blend")
+    house = f.walls("w1", "w2")
+    bpy.data.libraries.write(lent, {house.data})
+    with bpy.data.libraries.load(lent, link=True) as (names, to):
+        to.meshes = names.meshes
+    house.data = to.meshes[0]
+    assert house.library is None and house.data.library is not None
+    f.drift(higher)
+    f.root.drift_plan_settings.wall_height = 5.0
+    assert near((f.part("copy i13").location.x, height(house)), (1.2, 2.4))
+    assert near((height(f.walls("w3")),), (5.0,))
+    shutil.rmtree(f.dir)
+
+
 def sent_on_saving():
     """With the .blend, where that is asked for; and whatever goes wrong, the .blend is saved."""
     f = Following()
@@ -2483,6 +2548,7 @@ def everything():
         kept()
         heights()
         heights_from_before()
+        linked()
         stacked()
         floors()
         doors()

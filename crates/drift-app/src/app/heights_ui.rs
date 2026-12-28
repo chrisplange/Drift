@@ -29,18 +29,25 @@ fn common<'a>(mut all: impl Iterator<Item = &'a Option<Amount>>) -> Option<Optio
 
 impl DriftApp {
     /// A row to type the height of `of` in, `empty` standing in it where there is none. Taken
-    /// when the typing ends, as one undo step.
+    /// when the typing ends, as one undo step. No `current`: those picked differ.
     fn height_row(
         &mut self,
         ui: &mut egui::Ui,
         label: &str,
         of: HeightOf,
-        current: String,
+        current: Option<String>,
         empty: &str,
         tip: &str,
     ) {
+        let differ = current.is_none();
+        let current = current.unwrap_or_default();
+        let tip = if differ {
+            format!("{tip}. These differ: Enter with nothing typed clears them all")
+        } else {
+            tip.to_owned()
+        };
         let mut text = match &self.drawing.height_text {
-            Some((whose, t)) if *whose == of => t.clone(),
+            Some((whose, _, t)) if *whose == of => t.clone(),
             _ => current.clone(),
         };
         let mut done = false;
@@ -55,7 +62,8 @@ impl DriftApp {
             };
             let r = r.on_hover_text(tip);
             if r.changed() {
-                self.drawing.height_text = Some((of.clone(), text.clone()));
+                let typed = (of.clone(), r.id, text.clone());
+                self.drawing.height_text = (text != current).then_some(typed);
             }
             done = r.lost_focus();
         });
@@ -63,15 +71,34 @@ impl DriftApp {
             return;
         }
         self.drawing.height_text = None;
+        // (Those that differ show nothing, so leaving it at that is only passing through.)
+        let clear = differ && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if text != current || clear {
+            self.take_height(ui.ctx(), &of, &text);
+        }
+    }
+
+    /// What was being typed as a height, when its field went before it could be left: another
+    /// page of Drawing settings was shown, say, or the window closed. It is taken all the same.
+    pub(crate) fn settle_height(&mut self, ctx: &egui::Context) {
+        let left = |(_, id, _): &mut (HeightOf, egui::Id, String)| {
+            ctx.memory(|m| m.focused()) != Some(*id)
+        };
+        if let Some((of, _, text)) = self.drawing.height_text.take_if(left) {
+            self.take_height(ctx, &of, &text);
+        }
+    }
+
+    fn take_height(&mut self, ctx: &egui::Context, of: &HeightOf, text: &str) {
         // (Esc leaves the field too: with the height as it was.)
-        if text == current || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
         let ed = &mut self.drawing.editor;
-        let set = match &of {
-            HeightOf::Walls(walls) => ed.set_wall_height(walls, &text),
-            HeightOf::Drawing => ed.set_drawing_wall_height(&text),
-            HeightOf::Sill(openings) => ed.set_opening_sill(openings, &text),
+        let set = match of {
+            HeightOf::Walls(walls) => ed.set_wall_height(walls, text),
+            HeightOf::Drawing => ed.set_drawing_wall_height(text),
+            HeightOf::Sill(openings) => ed.set_opening_sill(openings, text),
         };
         if let Err(e) = set {
             self.drawing.editor.out.notice = Some(e.to_string());
@@ -88,7 +115,7 @@ impl DriftApp {
             (_, None) => "not set".to_owned(),
             (_, Some(h)) => format!("{} (the drawing's)", units.format_readout(h.value)),
         };
-        let current = written(units, own.flatten());
+        let current = own.map(|own| written(units, own));
         self.height_row(
             ui,
             "Height",
@@ -112,7 +139,7 @@ impl DriftApp {
             Some(_) if floor => format!("{} (on the floor)", units.format_readout(0.0)),
             Some(_) => "not set".to_owned(),
         };
-        let current = written(units, own.flatten());
+        let current = own.map(|own| written(units, own));
         let head = match openings {
             [o] => doc.opening(*o).and_then(|o| o.head_height()),
             _ => None,
@@ -138,7 +165,7 @@ impl DriftApp {
     pub(crate) fn walls_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Walls and openings");
         let doc = &self.drawing.editor.doc;
-        let current = written(doc.units(), doc.wall_height());
+        let current = Some(written(doc.units(), doc.wall_height()));
         self.height_row(
             ui,
             "Wall height",

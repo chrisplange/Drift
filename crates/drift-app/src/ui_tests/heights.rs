@@ -161,6 +161,67 @@ fn drawing_settings_has_how_high_walls_are() {
 }
 
 #[test]
+fn a_wall_height_being_typed_is_taken_when_its_page_goes_and_dropped_on_esc() {
+    let Some((mut h, ..)) = plan() else {
+        return;
+    };
+    let high = |h: &Harness<'_, DriftApp>| {
+        let height = h.state().drawing.editor.doc.wall_height();
+        height.map(|a| a.value)
+    };
+    // Typed, and the keyboard still in the field.
+    let type_on = |h: &mut Harness<'_, DriftApp>, text: &str| {
+        open_drawing_settings_on(h, crate::app::start_ui::DrawingPage::Walls);
+        h.run();
+        h.run();
+        type_in(h, "Wall height", text, Key::F20);
+    };
+    type_on(&mut h, "2700");
+    assert_eq!(high(&h), None);
+    h.get_by_label("Units").click();
+    h.run();
+    h.run();
+    assert_eq!(high(&h), Some(2700.0));
+    // Esc closes the window with the height as it was, and none of it is left in the field.
+    type_on(&mut h, "9");
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert!(!h.state().show_drawing_settings);
+    assert_eq!(high(&h), Some(2700.0));
+    assert_eq!(h.state().drawing.height_text, None);
+}
+
+#[test]
+fn heights_that_differ_are_cleared_together_with_enter() {
+    let Some((mut h, walls, openings)) = plan() else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.set_wall_height(&walls[..1], "2400").unwrap();
+    ed.set_opening_sill(&openings[1..], "900").unwrap();
+    let set = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        (
+            walls.map(|w| doc.wall(w).unwrap().height.is_some()),
+            openings.map(|o| doc.opening(o).unwrap().sill.is_some()),
+        )
+    };
+    // Going through the field, or typing and thinking better of it, clears nothing.
+    pick_walls(&mut h, &walls);
+    type_in(&mut h, "Height", "", Key::Tab);
+    type_in(&mut h, "Height", "2", Key::Backspace);
+    h.key_press(Key::Tab);
+    h.run();
+    assert_eq!(set(&h), ([true, false], [false, true]));
+    type_in(&mut h, "Height", "", Key::Enter);
+    assert_eq!(set(&h), ([false; 2], [false, true]));
+    pick_openings(&mut h, &openings);
+    type_in(&mut h, "Sill", "", Key::Enter);
+    assert_eq!(set(&h), ([false; 2], [false; 2]));
+}
+
+#[test]
 fn a_schedule_has_sills_when_ticked_and_a_tag_reads_one() {
     let mut id = None;
     let Some((mut h, p)) = on_sheet(|p| {

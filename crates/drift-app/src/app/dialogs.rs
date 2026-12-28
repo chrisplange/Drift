@@ -312,6 +312,8 @@ impl DriftApp {
         if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             return;
         }
+        // (It leaves a height being typed as it was, too, and nobody else sees it now.)
+        self.drawing.height_text = None;
         let top = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle));
         let front = WINDOWS
             .iter()

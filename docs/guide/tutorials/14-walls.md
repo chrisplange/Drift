@@ -173,7 +173,8 @@ mirrored wall is justified to its other face, so its faces mirror truly.
 
 A plan doesn't draw heights, but [Blender](16-plans-in-blender.md), schedules and tags use them.
 **File → Drawing settings… → Walls** has the drawing's **Wall height**; a wall that is lower or
-higher has its own **Height** in the Inspector, and clearing that gives it the drawing's again.
+higher has its own **Height** in the Inspector, and clearing that gives it the drawing's again
+(for several that differ, press Enter in the empty field).
 Both take a length or an expression, so one variable can set every height. Openings have a
 [sill](15-openings.md#4-change-an-opening).
 

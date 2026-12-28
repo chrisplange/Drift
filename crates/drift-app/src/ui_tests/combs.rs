@@ -128,20 +128,67 @@ fn combs_zoom_with_their_curves() {
 }
 
 #[test]
-fn comb_settings_are_saved() {
+fn the_comb_scale_is_saved() {
     let Some(mut h) = harness() else { return };
-    assert!(h.state().comb_normalize && h.state().comb_gain == 1.0);
-    h.state_mut().comb_normalize = false;
+    assert_eq!(h.state().comb_gain, 1.0);
     h.state_mut().comb_gain = 2.5;
     let saved = h.state().view_prefs();
-    assert!(saved.contains("combnorm=0;combscale=2.5;"), "{saved}");
+    assert!(saved.contains("combscale=2.5;"), "{saved}");
     let Some(mut next) = harness() else { return };
     next.state_mut().apply_view_prefs(&saved);
-    assert!(!next.state().comb_normalize);
     assert_eq!(next.state().comb_gain, 2.5);
-    // A scale no bar could have set is brought into what it offers.
+    // A scale no field could have set is brought into what it offers, and the Normalize
+    // switch an earlier build saved is passed over.
     next.state_mut()
-        .apply_view_prefs("combscale=1e9;combnorm=1");
+        .apply_view_prefs("combscale=1e9;combnorm=0");
     assert_eq!(next.state().comb_gain, crate::app::COMB_GAIN.1);
-    assert!(next.state().comb_normalize);
+    assert!(!next.state().view_prefs().contains("combnorm"));
+}
+
+#[test]
+fn arcs_are_combed_only_beside_a_curve_and_the_inspector_has_the_controls() {
+    let Some(mut h) = harness() else { return };
+    curves(&mut h);
+    let chain = h.state().drawing.editor.selection.clone();
+    rounds(&mut h);
+    fit(&mut h, DVec2::new(-40.0, -130.0), DVec2::new(280.0, 110.0));
+    let kind = |h: &Harness<'_, DriftApp>, arc: bool| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.iter()
+            .find(|(_, e)| match e.kind {
+                EntityKind::Arc { .. } => arc,
+                EntityKind::Ellipse { .. } => !arc,
+                _ => false,
+            })
+            .map(|(id, _)| id)
+            .unwrap()
+    };
+    let (arc, ellipse) = (kind(&h, true), kind(&h, false));
+    // The arc alone: no comb (a ring round it would say nothing), and no controls.
+    h.state_mut().drawing.editor.selection = [arc].into();
+    h.run();
+    assert!(h.state().drawing.editor.combed_curves().is_empty());
+    assert_eq!(comb_pixels(&mut h), 0);
+    assert!(h.query_by_label("Curvature combs").is_none());
+    // With a pen curve it is combed too, to be read against it; and with an ellipse.
+    let mut picks = chain.clone();
+    picks.insert(arc);
+    h.state_mut().drawing.editor.selection = picks;
+    h.run();
+    assert_eq!(h.state().drawing.editor.combed_curves().len(), 4);
+    assert!(comb_pixels(&mut h) > 400);
+    h.state_mut().drawing.editor.selection = [arc, ellipse].into();
+    h.run();
+    assert_eq!(h.state().drawing.editor.combed_curves().len(), 2);
+    // The Inspector has the switch and the scale, with Select in hand.
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    h.get_by_label("Curvature combs").click();
+    h.run();
+    assert!(!h.state().show_combs);
+    assert_eq!(comb_pixels(&mut h), 0);
+    save_png("drift_ui_combs_inspector.png", &mut h);
+    h.get_by_label("Curvature combs").click();
+    h.run();
+    assert!(h.state().show_combs);
+    save_png("drift_ui_combs_inspector_on.png", &mut h);
 }

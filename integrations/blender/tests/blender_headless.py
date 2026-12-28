@@ -361,6 +361,7 @@ def drawing():
         "Layer 1",
         "Furniture",
         "Plan blocks",
+        "Plan floors",
     ]
     assert "Bed symbol" in bpy.data.objects and "Bed symbol" not in scene_objects()
     bed = part("copy i13")
@@ -455,18 +456,18 @@ def drawing():
 
     # The walls joined up into one run, then parted again: each object goes on.
     def join(data):
-        a, b = data["walls"]
+        a, b, *rest = data["walls"]
         a["walls"] += b["walls"]
         a["regions"] += b["regions"]
         a["openings"] += b["openings"]
-        data["walls"] = [a]
+        data["walls"] = [a] + rest
 
     follow(join)
     assert plan.own_walls(house) == ["w1", "w2", "w3"] and bow.hide_viewport
     assert len(house.drift_walls_settings.windows) == 2
     follow(lambda data: data.update(walls=first["walls"]))
     assert plan.own_walls(house) == ["w1", "w2"] and not bow.hide_viewport
-    assert walls("w3") == bow and len(parts("walls")) == 2
+    assert walls("w3") == bow and len(parts("walls")) == 4
 
     # A run of walls with nothing cut out of it has a hole in its outline.
     def whole(data):
@@ -583,15 +584,17 @@ def undo():
     def add(data):
         data["copies"].append(dict(data["copies"][0], id="i99", layer="l9"))
         data["layers"].append({"id": "l9", "name": "New", "visible": True})
-        data["walls"].append(dict(data["walls"][1], walls=["w9"]))
+        data["walls"].append(dict(data["walls"][1], walls=["w99"]))
         data["walls"][-1]["openings"] = []
+        data["rooms"].append(dict(data["rooms"][0], id="h99"))
 
     f.drift(add)
-    assert f.part("copy i99") and f.walls("w9")
+    assert f.part("copy i99") and f.walls("w99") and f.part("floor h99")
     bpy.ops.ed.undo()
     ctx = bpy.context
     ctx.view_layer.update()
     assert not f.parts("copy i99") and f.part("copy i13").location.z == 1.0
+    assert not f.parts("floor h99")
     # It stays undone, so the user's own step can be undone next.
     for _ in range(3):
         ui.auto_reload()
@@ -695,7 +698,7 @@ def owned():
     bpy.data.objects.remove(f.part("lines l1"))
     bpy.data.objects.remove(f.walls("w3"))
     f.drift(lambda data: data["copies"][0].update(at=[2.0, 1.0]))
-    assert not f.parts("lines l1") and len(f.parts("walls")) == 1
+    assert not f.parts("lines l1") and len(f.parts("walls")) == 3
     assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
     assert f.part("lines l1") and f.walls("w3")
 
@@ -733,6 +736,7 @@ def owned():
     assert len(plan.roots()) == 2
     f.drift(lambda data: data["copies"][0].update(at=[0.0, 0.0]))
     assert plan.roots() == [root] and not any(plan.PLAN in c for c in copies.values())
+    assert near(f.part("copy i13").location, (0.0, 0.0, 0.0)), "the first goes on following"
 
     # A copy's own values, changed over and over, leave nothing behind.
     count = len(bpy.data.collections)
@@ -761,10 +765,10 @@ def kept():
     assert window(("w1", "w2")).own_sill and abs(window(("w1", "w2")).sill - 0.3) < 1e-6
 
     def join(data):
-        a, b = data["walls"]
+        a, b, *rest = data["walls"]
         for key in ("walls", "regions", "openings"):
             a[key] += b[key]
-        data["walls"] = [a]
+        data["walls"] = [a] + rest
 
     f.drift(join)
     joined = f.walls("w1", "w2", "w3")
@@ -774,7 +778,7 @@ def kept():
     assert abs(volume(f.walls("w3")) - first[1]) < 1e-4
 
     # One that Drift can't make just now stays as it was, and goes when it is deleted.
-    f.drift(lambda data: data.update(held=["w3"]) or data["walls"].pop())
+    f.drift(lambda data: data.update(held=["w3"]) or data["walls"].pop(1))
     assert not f.walls("w3").hide_viewport
     f.drift(lambda data: data.pop("held"))
     assert f.walls("w3").hide_viewport
@@ -820,6 +824,148 @@ def kept():
     shutil.rmtree(f.dir)
 
 
+def area(obj):
+    """How big a flat mesh is, and which way it faces."""
+    faces = obj.data.polygons
+    return sum(p.area for p in faces), {round(p.normal.z) for p in faces}
+
+
+def floors():
+    """A floor to each room and under each door, and ceilings if they are wanted."""
+    f = Following()
+    ctx = bpy.context
+    kitchen, bedroom, studio, store = (r["id"] for r in f.first["rooms"])
+    sizes = {kitchen: 2.85 * 3.8, bedroom: 1.85 * 3.8, studio: 4.875 * 4.75 - 0.5 * 0.25, store: 2.875 * 4.75}
+    floor = lambda room: f.part("floor {}".format(room))  # noqa: E731
+    ceiling = lambda room: f.part("ceiling {}".format(room))  # noqa: E731
+    for room, size in sizes.items():
+        got, faces = area(floor(room))
+        assert abs(got - size) < 1e-6 and faces == {1}, (room, got, size)
+        assert {v.co.z for v in floor(room).data.vertices} == {0.0}
+    names = [floor(r).name for r in sizes]
+    assert names == ["101 Kitchen", "102 Bedroom", "103 Studio", "Store"], names
+    assert bpy.data.collections["Plan floors"].objects.get("101 Kitchen") == floor(kitchen)
+
+    # Under the doors and the plain opening, and not under a window: no gap, and nothing over
+    # the wall's own underside.
+    doors = {"o4": 0.9 * 0.2, "o5": 0.8 * 0.1, "o10": 1.6 * 0.25, "o11": 1.2 * 0.25}
+    under = {n: f.part("doorway {}".format(n)) for n in doors}
+    for n, size in doors.items():
+        assert abs(area(under[n])[0] - size) < 1e-6, n
+    assert under["o5"].name == "D02 floor"
+    there = plan.of_plan(bpy.data.objects, f.root[plan.PLAN])
+    assert sorted(p for p in there if p.startswith("doorway ")) == sorted(
+        "doorway {}".format(n) for n in doors
+    )
+    laid = [o for p, os in there.items() if p.startswith(("floor ", "doorway ")) for o in os]
+    whole = sum(area(o)[0] for o in laid)
+    assert abs(whole - sum(sizes.values()) - sum(doors.values())) < 1e-5
+    # (With the undersides of the walls, that is all there is within them, and once.)
+    walls = f.parts("walls")
+    under_walls = sum(
+        p.area for o in walls for p in o.data.polygons
+        if p.normal.z < -0.5 and o.data.vertices[p.vertices[0]].co.z == 0.0
+        and o != f.walls("w3")
+    )
+    assert abs(whole + under_walls - (5.2 * 4.2 + 8.25 * 5.25)) < 1e-5, (whole, under_walls)
+
+    # Renamed and reshaped in Drift: the same object, its material kept.
+    oak = bpy.data.materials.new("Oak")
+    first, tiles = floor(kitchen), under["o5"]
+    first.data.materials.append(oak)
+    tiles.data.materials.append(oak)
+    first.location.z = 0.02
+
+    def change(data):
+        room = data["rooms"][0]
+        room["name"] = "Dining"
+        for knot in room["outline"]["outer"]["knots"]:
+            for p in knot.values():
+                p[1] = 0.1 + (p[1] - 0.1) * 2.0
+
+    f.drift(change)
+    assert floor(kitchen) == first and first.name == "101 Dining"
+    assert abs(area(first)[0] - 2.0 * sizes[kitchen]) < 1e-6
+    assert first.data.materials[0] == oak and abs(first.location.z - 0.02) < 1e-6
+    first.name = "Tiled"
+    f.back()
+    assert first.name == "Tiled", "renamed here"
+
+    # Ceilings: none until they are asked for, then at the wall height, facing down.
+    assert "Ceilings" in panel(first) and not f.parts("ceiling {}".format(kitchen))
+    f.root.drift_plan_settings.ceilings = True
+    top = ceiling(studio)
+    assert top.name == "103 Studio ceiling"
+    got, faces = area(top)
+    assert abs(got - sizes[studio]) < 1e-6 and faces == {-1}
+    at = lambda o: {round(v.co.z, 6) for v in o.data.vertices}  # noqa: E731
+    assert at(top) == {2.4}
+    top.data.materials.append(oak)
+    f.root.drift_plan_settings.wall_height = 2.7
+    assert at(top) == {2.7} and at(floor(studio)) == {0.0}
+    bpy.ops.ed.undo_push(message="Ceilings")
+    # Off, they are hidden and not for clearing out; on again, they are the same ones.
+    f.root.drift_plan_settings.ceilings = False
+    assert top.hide_viewport and not plan.gone(f.root)
+    f.drift(lambda data: data["rooms"][2].update(name="Workshop"))
+    assert top.hide_viewport
+    f.root.drift_plan_settings.ceilings = True
+    assert not top.hide_viewport and ceiling(studio) == top and top.data.materials[0] == oak
+    assert top.name == "103 Workshop ceiling"
+    f.back()
+    assert top.name == "103 Studio ceiling"
+
+    # A room Drift can't find the area of just now stays as it was, the floor under its door too.
+    def lose(data):
+        gone = data["rooms"].pop(2)["id"]
+        for group in data["walls"]:
+            for o in group["openings"]:
+                o["rooms"] = [r for r in o.get("rooms", []) if r != gone]
+        return gone
+
+    f.drift(lambda data: data.update(held=[lose(data)]))
+    assert not (floor(studio).hide_viewport or top.hide_viewport)
+    assert not f.part("doorway o10").hide_viewport
+    # Deleted, it goes, and comes back the same.
+    f.drift(lambda data: data.pop("held"))
+    was = floor(studio)
+    assert was.hide_viewport and top.hide_viewport and f.part("doorway o10").hide_viewport
+    f.back()
+    assert floor(studio) == was and not was.hide_viewport and not top.hide_viewport
+
+    # Duplicated here, a floor is the user's. Deleted here, it stays deleted.
+    mine = first.copy()
+    ctx.scene.collection.objects.link(mine)
+    bpy.data.objects.remove(floor(store))
+    f.drift(lambda data: data["rooms"][0].update(number="1"))
+    assert plan.PLAN not in mine and floor(kitchen) == first
+    assert not f.parts("floor {}".format(store))
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert floor(store)
+
+    # Asked for while something is being edited, ceilings wait for that to be done.
+    f = Following()
+    own = bpy.data.objects.new("Own", bpy.data.meshes.new("Own"))
+    ctx.scene.collection.objects.link(own)
+    ctx.view_layer.objects.active = own
+    bpy.ops.object.mode_set(mode="EDIT")
+    f.root.drift_plan_settings.ceilings = True
+    ui.auto_reload()
+    assert not f.parts("ceiling {}".format(studio))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ui.auto_reload()
+    assert ceiling(studio)
+    # A file from before there were rooms, in a scene in millimetres.
+    f.drift(lambda data: data.pop("rooms"))
+    assert floor(kitchen).hide_viewport
+    f.back()
+    ctx.scene.unit_settings.scale_length = 0.001
+    f.drift(lambda data: data["rooms"][0].update(name="Scullery"))
+    assert near(extent(floor(kitchen)), (2850.0, 3800.0, 0.0), 1e-2)
+    assert near([v.co.z for v in ceiling(kitchen).data.vertices], [2400.0] * 4, 1e-2)
+    shutil.rmtree(f.dir)
+
+
 def faults():
     """One bad file is said once, and nothing else stops following."""
     f = Following()
@@ -845,6 +991,10 @@ def faults():
         lambda d: d["walls"][0].update(regions=None),
         lambda d: d["blocks"][0]["sets"][0]["loops"][0]["knots"].append({"co": [0.0, 0.0]}),
         lambda d: d.update(copies={}),
+        lambda d: d["rooms"][0].pop("outline"),
+        lambda d: d["rooms"][0]["outline"].update(outer=None),
+        lambda d: d["rooms"][0]["outline"]["outer"].update(knots=[]),
+        lambda d: d["walls"][0]["openings"][0].update(rooms="h1"),
     )
     for change in breaks:
         f.back()
@@ -960,6 +1110,7 @@ def everything():
         undo()
         owned()
         kept()
+        floors()
         faults()
     finally:
         drift_profiles.unregister()

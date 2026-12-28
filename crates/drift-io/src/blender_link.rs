@@ -15,7 +15,10 @@
 //!   "walls": [{"walls": ["w1", "w2"], "layer": "l0",
 //!              "regions": [{"outer": …, "holes": […]}],
 //!              "openings": [{"id": "o3", "wall": "w1", "kind": "door", "mark": "D01",
-//!                            "width": 0.9, "height": 2.1, "sides": […, …]}]}]
+//!                            "width": 0.9, "height": 2.1, "sides": […, …],
+//!                            "rooms": ["h1", "h2"]}]}],
+//!   "rooms": [{"id": "h1", "name": "Kitchen", "number": "101",
+//!              "outline": {"outer": …, "holes": […]}}]
 //! }
 //! ```
 //!
@@ -36,15 +39,21 @@
 //!   counter-clockwise and a hole clockwise). Each opening's `sides` are the two stretches of
 //!   face it took out, which with the jambs between them go round the gap counter-clockwise,
 //!   for the wall over (and under) it. An opening's `height` is left out where Drift doesn't
-//!   know it. Drift has no wall heights or sills: those are Blender's.
+//!   know it. Drift has no wall heights or sills: those are Blender's. Its `rooms` (left out
+//!   when empty) are those on either side of it.
+//! - **Rooms** have their outline to the wall faces (or drawn lines), with a hole for each column
+//!   or wall standing free in it, run round as a wall's regions are. The outline has a knot
+//!   wherever the wall along it does, so the two cut into the same straight pieces. A room
+//!   that shares another's area (the wall between them was deleted) is left out: that one has it.
 //!
 //! A wall that can't be made as it stands is left out of `walls` and named in `held` (left out
-//! when empty): it is to stay as it was.
+//! when empty): it is to stay as it was. So is a room with no closed area round its point.
 //!
 //! The file is kept up to date for as long as it is there ([`is_linked`]): starting the link
 //! writes it, and deleting it stops the link. So nothing about it is kept in the drawing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 
 use drift_core::blocks::AS_DRAWN;
@@ -54,7 +63,8 @@ use drift_core::{
     Station, WallId, arc_shape,
 };
 use drift_geom::regions::{Edge, Loop as EdgeLoop};
-use drift_geom::walls::{self, Generated, Seg};
+use drift_geom::rooms::{RoomShapes, room_shapes_of};
+use drift_geom::walls::{self, Generated, Seg, WallIn};
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::{self, Chain, Loop, close, cubics, item_loops, join, knots_open, reversed};
@@ -78,8 +88,11 @@ pub struct LinkFile {
     pub blocks: Vec<LinkBlock>,
     pub copies: Vec<LinkCopy>,
     pub walls: Vec<LinkWalls>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<LinkRoom>,
     /// Walls that can't be made as they are now (an arc tighter than its wall is thick, half-way
-    /// through a drag): Drift goes on showing them as they were, and so should Blender.
+    /// through a drag): Drift goes on showing them as they were, and so should Blender. And rooms
+    /// with no closed area now (a wall round one deleted, to be drawn again).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
 }
@@ -168,11 +181,26 @@ pub struct LinkOpening {
     /// The wall's faces across the gap (open loops): the first from one jamb to the other, the
     /// second back again.
     pub sides: [Loop; 2],
+    /// The rooms on either side of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkRoom {
+    pub id: String,
+    pub name: String,
+    /// Empty for none.
+    pub number: String,
+    pub outline: LinkRegion,
 }
 
 /// The drawing as a link file. `source` is its file's name.
 pub fn link_file(doc: &Document, source: &str) -> LinkFile {
-    let (walls, held) = wall_groups(doc);
+    let shapes = room_shapes_of(doc);
+    let (walls, mut held, arcs) = wall_groups(doc, &shapes);
+    let lost = shapes.iter().filter(|(_, s)| s.area.is_none());
+    held.extend(lost.map(|(id, _)| id.to_string()));
     LinkFile {
         format: FORMAT_TAG.into(),
         version: VERSION,
@@ -203,6 +231,7 @@ pub fn link_file(doc: &Document, source: &str) -> LinkFile {
             })
             .collect(),
         walls,
+        rooms: rooms(doc, &shapes, &arcs),
         held,
     }
 }
@@ -335,9 +364,9 @@ fn blocks(doc: &Document) -> Vec<LinkBlock> {
         .collect()
 }
 
-/// The walls, each run of joined ones an entry, in the order of their first walls. And those that
-/// can't be made.
-fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
+/// The walls, each run of joined ones an entry, in the order of their first walls. Those that
+/// can't be made. And the arcs their outlines run along.
+fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<String>, Vec<Edge>) {
     if !doc.has_walls() {
         return Default::default();
     }
@@ -349,6 +378,13 @@ fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
         .walls()
         .filter(|(id, w)| !made.contains(id) && !w.made.is_empty())
         .map(|(id, _)| id.to_string())
+        .collect();
+    let arcs = g
+        .loops
+        .iter()
+        .filter_map(|l| g.loop_of(l))
+        .flat_map(|l| l.edges)
+        .filter(|e| matches!(e, Edge::Arc { .. }))
         .collect();
     // Every outer loop with its holes, and the walls round them.
     let mut found: Vec<(BTreeSet<WallId>, LinkRegion)> = Vec::new();
@@ -391,7 +427,7 @@ fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
         groups = apart;
     }
     groups.sort_by_key(|(ids, _)| ids.first().copied());
-    let segs: BTreeMap<WallId, &[Seg]> = inputs.iter().map(|w| (w.id, &w.segs[..])).collect();
+    let by_id: BTreeMap<WallId, &WallIn> = inputs.iter().map(|w| (w.id, w)).collect();
     let groups = groups
         .into_iter()
         .map(|(ids, regions)| LinkWalls {
@@ -405,7 +441,8 @@ fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
                 .openings()
                 .filter(|(id, o)| ids.contains(&o.wall) && !g.unfit.contains(id))
                 .filter_map(|(id, o)| {
-                    let seg = segs.get(&o.wall)?.get(usize::from(o.seg))?;
+                    let wall = by_id.get(&o.wall)?;
+                    let seg = wall.segs.get(usize::from(o.seg))?;
                     Some(LinkOpening {
                         id: id.to_string(),
                         wall: o.wall.to_string(),
@@ -419,13 +456,105 @@ fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
                         width: metres(o.width),
                         height: (o.height > 0.0).then(|| metres(o.height)),
                         sides: sides(&g, id, o.wall, o.seg, seg)?,
+                        rooms: beside(rooms, seg, wall.offsets, o.span_on(seg.length())),
                     })
                 })
                 .collect(),
             walls: ids.iter().map(WallId::to_string).collect(),
         })
         .collect();
-    (groups, held)
+    (groups, held, arcs)
+}
+
+/// The rooms an opening from `u0` to `u1` along `seg` is between: those just off its wall's
+/// faces, at its middle.
+fn beside(
+    rooms: &RoomShapes,
+    seg: &Seg,
+    (left, right): (f64, f64),
+    (u0, u1): (f64, f64),
+) -> Vec<String> {
+    const OFF: f64 = 1.0;
+    let u = (u0 + u1) / 2.0;
+    let (at, across) = (seg.at(u), seg.tangent(u).perp());
+    let there = |p: DVec2| {
+        let within = |a: &&drift_geom::rooms::RoomArea| a.region.contains(p);
+        let mut found = rooms.iter().filter_map(|(id, s)| Some((id, s.own_area()?)));
+        found.find(|(_, a)| within(a)).map(|(id, _)| *id)
+    };
+    let sides = [left.max(right) + OFF, left.min(right) - OFF];
+    let on: BTreeSet<_> = sides
+        .iter()
+        .filter_map(|d| there(at + across * *d))
+        .collect();
+    on.iter().map(ToString::to_string).collect()
+}
+
+/// The rooms that have an area of their own. `arcs` are those the walls' outlines run along.
+fn rooms(doc: &Document, shapes: &RoomShapes, arcs: &[Edge]) -> Vec<LinkRoom> {
+    let outline = |l: &EdgeLoop| {
+        closed(&EdgeLoop {
+            edges: l.edges.iter().flat_map(|e| cut_as(e, arcs)).collect(),
+            sources: Vec::new(),
+        })
+    };
+    doc.rooms()
+        .filter_map(|(id, r)| {
+            let region = &shapes.get(&id)?.own_area()?.region;
+            Some(LinkRoom {
+                id: id.to_string(),
+                name: r.name.clone(),
+                number: r.number.clone(),
+                outline: LinkRegion {
+                    outer: outline(&region.outer),
+                    holes: region.holes.iter().map(outline).collect(),
+                },
+            })
+        })
+        .collect()
+}
+
+/// `edge` in the pieces the `arcs` of walls along it are in. An arc is cut into straight pieces
+/// from its ends, so a room's would otherwise part from its wall's, which stops at each door.
+fn cut_as(edge: &Edge, arcs: &[Edge]) -> Vec<Edge> {
+    let Edge::Arc {
+        center,
+        radius,
+        start,
+        sweep,
+    } = *edge
+    else {
+        return vec![*edge];
+    };
+    let near = drift_core::tolerance::IMPORT_JOIN_CAD_MM;
+    let way = sweep.signum();
+    let mut cuts: Vec<f64> = arcs
+        .iter()
+        .filter_map(|a| match *a {
+            Edge::Arc {
+                center: c,
+                radius: r,
+                start: s,
+                sweep: w,
+            } if c.distance(center) < near && (r - radius).abs() < near => Some([s, s + w]),
+            _ => None,
+        })
+        .flatten()
+        .map(|t| ((t - start) * way).rem_euclid(TAU))
+        .filter(|t| t * radius > near && (sweep.abs() - t) * radius > near)
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b) * radius < near);
+    let from = std::iter::once(0.0).chain(cuts.iter().copied());
+    let to = cuts.iter().copied().chain([sweep.abs()]);
+    from.zip(to)
+        .map(|(a, b)| Edge::Arc {
+            center,
+            radius,
+            start: start + a * way,
+            sweep: (b - a) * way,
+        })
+        .collect()
 }
 
 fn metres(mm: f64) -> f64 {
@@ -499,8 +628,8 @@ fn closed(l: &EdgeLoop) -> Loop {
 #[cfg(test)]
 mod tests {
     use drift_core::{
-        Appearance, Block, BlockItem, Instance, Layer, Opening, OpeningAt, Rgb, Symbol, ValueSet,
-        Wall,
+        Appearance, Block, BlockItem, Instance, Layer, Opening, OpeningAt, Rgb, Room, RoomId,
+        Symbol, ValueSet, Wall,
     };
 
     use super::*;
@@ -578,7 +707,8 @@ mod tests {
     }
 
     /// A 5 × 4 m room with a door and a window, a wall across it, a curved wall apart with a
-    /// window of no known height, a rug, a step outside, and three beds.
+    /// window of no known height, a rug, a step outside, and three beds. And a studio apart, a
+    /// column in it, divided by a drawn line. Each part of either is a room.
     fn plan() -> Document {
         let mut doc = Document::new();
         let furniture = doc.add_layer(Layer {
@@ -644,6 +774,40 @@ mod tests {
             })
             .unwrap();
         }
+
+        let c = [
+            v(0.0, -9000.0),
+            v(8000.0, -9000.0),
+            v(8000.0, -4000.0),
+            v(0.0, -4000.0),
+        ];
+        // (Its faces are where Blender's single precision has them exactly.)
+        let studio = wall(&mut doc, &c, true, None, 250.0, LayerId::DEFAULT);
+        let column = [v(2000.0, -7000.0), v(2500.0, -7000.0)];
+        wall(&mut doc, &column, false, None, 250.0, LayerId::DEFAULT);
+        opening(&mut doc, studio, 0, "door.double", (1000.0, 1600.0, 2100.0));
+        doc.add_opening(Opening {
+            at: OpeningAt::from_start(1000.0),
+            height: 2100.0,
+            ..Opening::new(studio, 1, 1200.0)
+        })
+        .unwrap();
+        walls::regenerate(&mut doc);
+        let ends = [v(5000.0, -8875.0), v(5000.0, -4125.0)].map(|p| doc.add_point(p));
+        doc.add_line(ends[0], ends[1]).unwrap();
+        for (number, name, at, lines) in [
+            ("101", "Kitchen", v(1500.0, 2000.0), false),
+            ("102", "Bedroom", v(4000.0, 2000.0), false),
+            ("103", "Studio", v(1000.0, -5000.0), true),
+            ("", "Store", v(6000.0, -6000.0), false),
+        ] {
+            doc.add_room(Room {
+                name: name.into(),
+                number: number.into(),
+                at,
+                lines,
+            });
+        }
         doc
     }
 
@@ -679,7 +843,7 @@ mod tests {
             .iter()
             .map(|w| w.walls.iter().map(String::as_str).collect())
             .collect();
-        assert_eq!(ids, [vec!["w1", "w2"], vec!["w3"]]);
+        assert_eq!(ids, [vec!["w1", "w2"], vec!["w3"], vec!["w8"], vec!["w9"]]);
         let house = &file.walls[0];
         assert_eq!(house.openings.len(), 3);
         // The room's outline (18 m × 0.2) and the wall across it (3.8 m × 0.1), less the
@@ -713,6 +877,119 @@ mod tests {
             ]
         );
         assert_eq!(house.openings[0].mark.as_deref(), Some("D01"));
+    }
+
+    fn region_area(r: &LinkRegion) -> f64 {
+        area(&r.outer.knots) + r.holes.iter().map(|h| area(&h.knots)).sum::<f64>()
+    }
+
+    #[test]
+    fn rooms_have_their_outlines_and_the_doors_between_them() {
+        let doc = plan();
+        let file = link_file(&doc, "Plan.drift");
+        let ids: Vec<String> = doc.rooms().map(|(id, _)| id.to_string()).collect();
+        let had: Vec<&str> = file.rooms.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(had, ids);
+        let shapes = room_shapes_of(&doc);
+        let sizes = [
+            2.85 * 3.8,
+            1.85 * 3.8,
+            4.875 * 4.75 - 0.5 * 0.25,
+            2.875 * 4.75,
+        ];
+        for ((r, size), shape) in file.rooms.iter().zip(sizes).zip(shapes.values()) {
+            let made = region_area(&r.outline);
+            let own = shape.own().unwrap() / 1e6;
+            assert!((made - own).abs() < 1e-9, "{}: {made} for {own}", r.name);
+            assert!((made - size).abs() < 1e-9, "{}: {made} for {size}", r.name);
+            assert!(r.outline.holes.iter().all(|h| area(&h.knots) < 0.0));
+        }
+        let holes: Vec<usize> = file.rooms.iter().map(|r| r.outline.holes.len()).collect();
+        assert_eq!(holes, [0, 0, 1, 0]);
+        let title = |r: &LinkRoom| (r.number.clone(), r.name.clone());
+        assert_eq!(title(&file.rooms[0]), ("101".into(), "Kitchen".into()));
+        assert_eq!(title(&file.rooms[3]), (String::new(), "Store".into()));
+        // The front door, the door between, the window; the double door and the way out.
+        let on = |w: usize| file.walls[w].openings.iter().map(|o| o.rooms.clone());
+        let [k, b, s, t] = [0, 1, 2, 3].map(|i| ids[i].clone());
+        let between = vec![k.clone(), b.clone()];
+        assert_eq!(on(0).collect::<Vec<_>>(), [vec![k], between, vec![b]]);
+        assert_eq!(on(2).collect::<Vec<_>>(), [vec![s], vec![t]]);
+    }
+
+    #[test]
+    fn a_room_with_no_area_is_held_and_one_that_shares_is_left_out() {
+        let mut doc = plan();
+        let id = |doc: &Document, n: usize| doc.rooms().nth(n).unwrap().0;
+        let (kitchen, bedroom) = (id(&doc, 0), id(&doc, 1));
+        // The wall between them deleted: the first has it all.
+        let across = doc.walls().nth(1).unwrap().0;
+        let one: Vec<OpeningId> = doc
+            .openings()
+            .filter(|(_, o)| o.wall == across)
+            .map(|(id, _)| id)
+            .collect();
+        for o in one {
+            doc.remove_opening(o);
+        }
+        doc.remove_wall(across);
+        walls::regenerate(&mut doc);
+        let file = link_file(&doc, "Plan.drift");
+        let has = |f: &LinkFile, r: RoomId| f.rooms.iter().any(|x| x.id == r.to_string());
+        assert!(has(&file, kitchen) && !has(&file, bedroom));
+        assert!(file.held.is_empty(), "{:?}", file.held);
+        // Out in the open, there is nothing round it.
+        let room = doc.room(kitchen).unwrap().clone();
+        doc.set_room(
+            kitchen,
+            Room {
+                at: v(-5000.0, 0.0),
+                ..room
+            },
+        );
+        let file = link_file(&doc, "Plan.drift");
+        assert!(!has(&file, kitchen) && has(&file, bedroom));
+        assert_eq!(file.held, [kitchen.to_string()]);
+    }
+
+    /// A round room with a door: its outline is in the same pieces as its wall's, so the two
+    /// meet however they are cut into straight ones.
+    #[test]
+    fn a_round_rooms_outline_has_the_knots_of_its_wall() {
+        let mut doc = Document::new();
+        let c = [v(3000.0, 0.0), v(-3000.0, 0.0)];
+        let drum = wall(
+            &mut doc,
+            &c,
+            true,
+            Some(DVec2::ZERO),
+            200.0,
+            LayerId::DEFAULT,
+        );
+        opening(&mut doc, drum, 0, "door.single", (1234.0, 900.0, 2100.0));
+        walls::regenerate(&mut doc);
+        doc.add_room(Room {
+            at: v(100.0, 100.0),
+            ..Room::default()
+        });
+        let file = link_file(&doc, "Plan.drift");
+        let near = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-8;
+        let room = &file.rooms[0].outline.outer.knots;
+        let inside = |k: &&profiles::Knot| (k.co[0].hypot(k.co[1]) - 2.9).abs() < 1e-6;
+        let w = &file.walls[0];
+        let regions = w.regions.iter();
+        let loops = regions.flat_map(|r| std::iter::once(&r.outer).chain(&r.holes));
+        let along: Vec<&profiles::Knot> = loops
+            .chain(&w.openings[0].sides)
+            .flat_map(|l| l.knots.iter().filter(inside))
+            .collect();
+        assert!(along.len() > 8 && room.len() > 8);
+        for k in &along {
+            assert!(room.iter().any(|r| near(&r.co, &k.co)), "{:?}", k.co);
+        }
+        for r in room {
+            assert!(along.iter().any(|k| near(&r.co, &k.co)), "{:?}", r.co);
+        }
     }
 
     #[test]
@@ -754,7 +1031,7 @@ mod tests {
         let mut doc = plan();
         assert!(!write(&doc, "Plan.drift").contains("held"));
         // The bow pulled in until it is tighter than its wall is thick.
-        let (id, bow) = doc.walls().last().map(|(id, w)| (id, w.clone())).unwrap();
+        let (id, bow) = doc.walls().nth(2).map(|(id, w)| (id, w.clone())).unwrap();
         let curve = doc.path(bow.centre).unwrap().curves[0];
         let [a, b] = doc.get(curve).unwrap().kind.ends().unwrap();
         doc.set_point(a, v(7050.0, 0.0)).unwrap();
@@ -763,7 +1040,7 @@ mod tests {
         assert!(!doc.wall(id).unwrap().made.is_empty(), "still shown");
         let file = link_file(&doc, "Plan.drift");
         assert_eq!(file.held, [id.to_string()]);
-        assert_eq!(file.walls.len(), 1);
+        assert_eq!(file.walls.len(), 3);
         assert_eq!(parse(&write(&doc, "Plan.drift")).unwrap(), file);
     }
 
@@ -816,7 +1093,8 @@ mod tests {
         // On the walls' own layer, the step outside and nothing of theirs, jambs included.
         assert_eq!(file.curves.len(), 2);
         let step = file.curves.iter().find(|c| c.layer != rug.layer).unwrap();
-        assert_eq!(step.loops.len(), 1);
+        // (And the line across the studio.)
+        assert_eq!(step.loops.len(), 2);
         assert_eq!(step.loops[0].knots[1].co, [2.0, -0.5]);
     }
 

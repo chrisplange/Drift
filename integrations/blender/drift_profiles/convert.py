@@ -65,6 +65,10 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def strings(value):
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def place_ok(value):
     return isinstance(value, list) and len(value) == 2 and all(number(v) for v in value)
 
@@ -137,8 +141,9 @@ def parse_link(text):
     )
     if not all(place_ok(c["at"]) for c in data["copies"]):
         raise ProfileError("a copy that isn't anywhere")
-    if not isinstance(data.get("held", []), list):
-        raise ProfileError("the walls held aren't a list")
+    held = data.get("held", [])
+    if not strings(held):
+        raise ProfileError("the walls and rooms held aren't a list")
     check_records(data.get("walls"), "walls", walls=list, layer=str, regions=list, openings=list)
     for w in data["walls"]:
         check_records(w["regions"], "outlines of a wall", outer=dict, holes=list)
@@ -149,6 +154,14 @@ def parse_link(text):
             check_loops(o["sides"], "opening {}".format(o["id"]))
             if len(o["sides"]) != 2 or not number(o.get("height", 0.0)):
                 raise ProfileError("opening {} isn't as it should be".format(o["id"]))
+            if not strings(o.get("rooms", [])):
+                raise ProfileError("opening {} has no list of rooms".format(o["id"]))
+    # (Not in a file from before Drift wrote them.)
+    rooms = data.get("rooms", [])
+    check_records(rooms, "rooms", id=str, name=str, number=str, outline=dict)
+    check_records([r["outline"] for r in rooms], "outlines of a room", outer=dict, holes=list)
+    for r in rooms:
+        check_loops([r["outline"]["outer"]] + r["outline"]["holes"], "room {}".format(r["id"]))
     return data
 
 

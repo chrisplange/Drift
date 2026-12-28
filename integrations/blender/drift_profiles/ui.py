@@ -16,7 +16,7 @@ from bpy.props import (
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, plan, source
+from . import convert, curves, plan, rooms, source
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -109,6 +109,11 @@ def plan_changed(self, _context):
         plan.raise_all(self.id_data)
 
 
+def ceilings_changed(self, _context):
+    if plan.is_root(self.id_data):
+        rooms.ceilings_changed(self.id_data, in_object_mode())
+
+
 def walls_changed(self, _context):
     obj = self.id_data
     root = plan.root_of(obj)
@@ -144,6 +149,12 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         min=0.0,
         default=plan.SILL_HEIGHT,
         update=plan_changed,
+    )
+    ceilings: BoolProperty(
+        name="Ceilings",
+        description="Give each room a ceiling at the plan's wall height",
+        default=False,
+        update=ceilings_changed,
     )
 
 
@@ -513,6 +524,7 @@ class DRIFT_PT_profiles(bpy.types.Panel):
         self.draw_file(box, root)
         box.prop(root.drift_plan_settings, "wall_height")
         box.prop(root.drift_plan_settings, "sill_height")
+        box.prop(root.drift_plan_settings, "ceilings")
         gone = len(plan.gone(root))
         if gone:
             box.operator(

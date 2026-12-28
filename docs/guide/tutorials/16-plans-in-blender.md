@@ -45,6 +45,8 @@ In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profile
   lines are left out. So are texts, dimensions, fills and underlays.
 - **The block copies**, in place, on their layers.
 - **The walls**, as solids. Walls that join are one object.
+- **A floor for each [room](14-walls.md)**, named as the room is (`101 Kitchen`), and a piece of floor under
+  each doorway (`D01 floor`), in a collection of their own.
 
 ## 3. Set the heights
 
@@ -57,6 +59,10 @@ tab:
 | **Window Sill** | Every window. Starts at 0.9 m |
 | **Height**, with walls selected | That run of walls alone. Tick it first |
 | **W01 Sill**, with walls selected | That window alone. Tick it first |
+
+Tick **Ceilings** in the same place to give each room a ceiling at the plan's **Wall Height**. A run of
+walls with a height of its own doesn't change it. Untick it and they are hidden, with the materials you
+gave them, until you tick it again.
 
 Doors and windows are as tall as they are in Drift (**Height** in an opening's Inspector). One with no
 height there is 2.1 m for a door or an opening and 1.2 m for a window.
@@ -84,6 +90,8 @@ Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
   again beside it.
 - **Deleted in Drift:** hidden in Blender, so an undo in Drift brings it back as it was. **Delete … Gone
   from Drift** in the Drift tab clears these out.
+- **A room that isn't closed** for the moment, because you deleted a wall to draw it again, keeps the floor
+  it had. The floor goes when the room itself is deleted.
 - **Joining or parting walls** changes which walls are one object. Each object goes on with the run
   that has most of its walls.
 - **Editing by hand** the shape of walls or lines lasts until that shape next changes in Drift. Use a
@@ -102,6 +110,9 @@ moved sideways, shapes you edited and parts you deleted.
 - If you delete the **Plan** empty, import the file again: it takes up the parts that are left.
 - Curved walls are cut into straight pieces of 7.5° or less.
 - Wall faces have no UVs. Materials with generated or object coordinates work.
+- A floor is flat, with no thickness, and stops at the wall faces. The piece under a doorway is an object of
+  its own, so it can have either room's material or a threshold's.
+- An opening as tall as the walls leaves a gap between the ceilings on either side of it.
 - One material covers a wall object. A second one given to some faces is lost when the walls change.
 - Drift writes the file at most ten times a second, and less often in a very big drawing.
 - A drawing far from its origin (site coordinates) loses precision in Blender. Draw near the origin.

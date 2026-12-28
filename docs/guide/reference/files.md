@@ -194,8 +194,12 @@ drawing's coordinates. It holds:
   copy's own values, with the type they change).
 - `copies`: each copy's block, place, angle, scale, mirroring and layer.
 - `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
-  kind, mark, width, height and the two stretches of wall face it took out.
-- `held`: walls that can't be made as they are just now, which Blender leaves as they were.
+  kind, mark, width, height and the two stretches of wall face it took out, with the rooms on either side
+  of it.
+- `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
+  it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
+- `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which
+  Blender leaves as they were.
 
 Texts, dimensions, fills, underlays and sheets are left out.
 

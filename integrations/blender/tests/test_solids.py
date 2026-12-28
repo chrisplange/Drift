@@ -21,6 +21,19 @@ def no_holes(loops):
     raise AssertionError("an outline with holes")
 
 
+def bridged(loops):
+    """What Blender's tessellate gives for the studio: its outline and one hole, both of four
+    corners, as triangles between the two."""
+    outer, hole = loops
+    turn = min(range(4), key=lambda k: abs(hole[k][0] - outer[0][0]) + abs(hole[k][1] - outer[0][1]))
+    inner = [4 + (turn - k) % 4 for k in range(4)]
+    out = []
+    for k in range(4):
+        n = (k + 1) % 4
+        out += [(k, n, inner[n]), (k, inner[n], inner[k])]
+    return out
+
+
 def raised(group, height=HEIGHT, sill=SILL, tessellate=no_holes):
     return solids.raise_walls(
         group, height, lambda o: solids.levels(o, height, sill), tessellate
@@ -59,6 +72,10 @@ def plan_area(group):
     )
 
 
+def corners(points):
+    return {(round(x, 8), round(y, 8)) for x, y in points}
+
+
 def gap_area(opening):
     there, back = (solids.flatten(s) for s in opening["sides"])
     return solids.area(there + back)
@@ -67,7 +84,7 @@ def gap_area(opening):
 class SolidTest(unittest.TestCase):
     def setUp(self):
         self.data = convert.read_link(FIXTURE)
-        self.house, self.bow = self.data["walls"]
+        self.house, self.bow, self.studio, _ = self.data["walls"]
 
     def expect(self, group, height, sill):
         solid = plan_area(group) * height
@@ -117,6 +134,32 @@ class SolidTest(unittest.TestCase):
         _, faces = raised(group)
         self.assertEqual(open_edges(faces), [])
 
+    def test_a_room_is_a_sheet_the_size_drift_says(self):
+        for room, size in zip(self.data["rooms"], (2.85 * 3.8, 1.85 * 3.8, 23.03125, 2.875 * 4.75)):
+            outline = room["outline"]
+            loops = [solids.flatten(r) for r in [outline["outer"]] + outline["holes"]]
+            for up, z in ((True, 0.0), (False, HEIGHT)):
+                vertices, faces = solids.sheet(loops, z, up, bridged)
+                self.assertEqual({v[2] for v in vertices}, {z})
+                made = sum(solids.area([vertices[i][:2] for i in f]) for f in faces)
+                self.assertAlmostEqual(made, size if up else -size, delta=1e-6)
+
+    def test_nothing_is_made_of_an_outline_with_nothing_in_it(self):
+        self.assertEqual(solids.sheet([[(0, 0), (1, 0), (1, 0)]], 0.0, True, no_holes), ([], []))
+
+    def test_a_doorway_meets_the_floors_and_the_wall(self):
+        """Under each door, what the wall leaves open and the rooms stop at, corner for corner."""
+        wall = corners(
+            p for r in self.house["regions"] for p in solids.flatten(r["outer"])
+        )
+        door = self.house["openings"][1]
+        self.assertEqual(door["rooms"], [r["id"] for r in self.data["rooms"][:2]])
+        patch = corners(p for side in door["sides"] for p in solids.flatten(side))
+        self.assertEqual(len(patch), 4)
+        self.assertLessEqual(patch, wall)
+        # On the kitchen's side its edge is on the room's (x = 2.95), on the bedroom's at 3.05.
+        self.assertEqual({x for x, _ in patch}, {2.95, 3.05})
+
     def test_straight_pieces_stay_whole_and_curves_are_cut(self):
         rug = next(c for c in self.data["curves"] if c["layer"] == "l1")["loops"][0]
         points = solids.flatten(rug)
@@ -150,9 +193,27 @@ class LinkFileTest(unittest.TestCase):
             del data[key]
             with self.assertRaises(convert.ProfileError):
                 convert.parse_link(json.dumps(data))
+        door = good["walls"][0]["openings"][0]
+        for change in (
+            {"rooms": {}},
+            {"rooms": [dict(good["rooms"][0], id=1)]},
+            {"rooms": [dict(good["rooms"][0], outline={"holes": []})]},
+            {"walls": [dict(good["walls"][0], openings=[dict(door, rooms="h1")])]},
+            {"held": [3]},
+        ):
+            with self.assertRaises(convert.ProfileError):
+                convert.parse_link(json.dumps(dict(good, **change)))
         good["walls"][0]["regions"][0]["outer"]["knots"] = []
         with self.assertRaises(convert.ProfileError):
             convert.parse_link(json.dumps(good))
+
+    def test_a_file_from_before_there_were_rooms_is_read(self):
+        old = json.loads(self.text())
+        del old["rooms"]
+        for group in old["walls"]:
+            for o in group["openings"]:
+                o.pop("rooms", None)
+        self.assertEqual(convert.parse_link(json.dumps(old)), old)
 
     def test_the_file_browser_shows_link_files(self):
         import fnmatch

@@ -8,7 +8,8 @@ one for each of Drift's layers. In those, moving with the root:
 - the block copies, as instances of a collection for the block (and for its type). Those
   collections are in ``<plan> blocks``, left out of the view. Giving one a model (another
   collection) shows that in place of the symbol, on every copy;
-- each run of joined walls, as a solid with its openings cut.
+- each run of joined walls, as a solid with its openings cut;
+- a floor for each room, one under each doorway, and ceilings if they are wanted (see ``rooms``).
 
 Everything goes by Drift's ids, so an update changes what is there in place and only what has
 changed. Names, materials, modifiers and what is added in Blender stay. What is deleted in Drift
@@ -33,13 +34,13 @@ import uuid
 import bpy
 from mathutils.geometry import tessellate_polygon
 
-from . import convert, solids, source
+from . import convert, rooms, solids, source
 from .source import MISSING, MTIME, SHAPE, SOURCE
 
 # Custom properties. Which plan it belongs to, on everything of a plan's.
 PLAN = "drift_plan"
 # What it is there, on each object and collection: "root", "lines l0", "copy i4",
-# "walls", "home", "layer l0", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values
+# "walls", "home", "layer l0", "floor h2", "ceiling h2", "doorway o3", "floors", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values
 # of that copy's own, by the copy: Drift numbers them anew at each change).
 PART = "drift_part"
 # The name it was given here, and the one Drift has for it.
@@ -53,6 +54,8 @@ BASE = "drift_base"
 # Walls: which, and the record they were raised from.
 WALLS = "drift_walls"
 RECORD = "drift_record"
+# What is by an opening: the wall and rooms it is of, to stay as it is while they can't be made.
+OF = "drift_of"
 # A layer's collection: whether Drift shows it, and an object's: Drift's layer.
 VISIBLE = "drift_visible"
 LAYER = "drift_layer"
@@ -68,8 +71,8 @@ HOME = "drift_home"
 HIDDEN = "drift_hidden"
 
 OURS = (
-    PLAN, PART, NAME, WANTED, PLACE, SYMBOL, BASE, WALLS, RECORD, VISIBLE, LAYER, SCALE, KNOWN, SILLS,
-    HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE,
+    PLAN, PART, NAME, WANTED, PLACE, SYMBOL, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
+    KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE,
 )
 
 #: How many objects, meshes and collections updates have made.
@@ -260,6 +263,8 @@ def reload(found, scene, always=False, make=True):
     updated, missing, errors = [], [], []
     if found:
         disown_duplicates()
+        # (One of them may have been a duplicate.)
+        found = [r for r in found if is_root(r)]
     for root in found:
         plan, name = root[PLAN], root.name
         if busy(root):
@@ -349,11 +354,15 @@ class Update:
         for c in self.data["copies"]:
             self.copy(c)
         self.walls()
+        rooms.update(self)
         self.hide_the_rest()
         if self.make:
-            known = json.dumps(sorted(self.parts))
-            if self.root.get(KNOWN) != known:
-                self.root[KNOWN] = known
+            self.remember(self.parts)
+
+    def remember(self, parts):
+        known = json.dumps(sorted(parts))
+        if self.root.get(KNOWN) != known:
+            self.root[KNOWN] = known
 
     def may_make(self, part):
         """Whether to make a part there isn't one of. Not one that was deleted here."""
@@ -420,6 +429,33 @@ class Update:
                 collection.hide_render = not layer["visible"]
             collection[VISIBLE] = layer["visible"]
         self.layers[layer["id"]] = collection
+
+    def group(self, part, name):
+        """A collection of the plan's own beside its layers, for :meth:`place` to put things in
+        by the same name. ``name`` has a place for the plan's."""
+        self.parts.add(part)
+        found = self.collections.get(part)
+        if found:
+            self.layers[part] = found[0]
+        elif self.may_make(part):
+            name = name.format(stem(self.root[SOURCE]))
+            self.layers[part] = self.new_collection(part, name, self.home)
+
+    def stay(self, part):
+        """Leave a part as it is: Drift can't make it just now."""
+        self.parts.add(part)
+        self.seen.update(o for o in self.objects.get(part, []) if not o.get(MISSING))
+
+    def stay_with(self, held, prefix):
+        """:meth:`stay`, for the parts by openings (their names start with ``prefix``) that
+        aren't in the file because a wall or a room of theirs is ``held``."""
+        for part, objs in self.objects.items():
+            if part.startswith(prefix) and part not in self.parts:
+                if any(held.intersection(json.loads(o.get(OF, "[]"))) for o in objs):
+                    self.stay(part)
+        if held:
+            # (Which of those deleted here were of them isn't known: none is made again.)
+            self.parts |= {p for p in self.known if p.startswith(prefix)}
 
     def found(self, part, mesh=False):
         """The object there is for a part, back in sight if it was hidden, or None."""
@@ -631,16 +667,28 @@ class Update:
             if part == "root" or part.startswith("drawn "):
                 continue
             for obj in objs:
-                if obj not in self.seen and PLAN in obj and not obj.get(MISSING):
-                    obj[HIDDEN] = [obj.hide_viewport, obj.hide_render]
-                    obj.hide_viewport = obj.hide_render = True
-                    obj[MISSING] = True
+                if obj not in self.seen and PLAN in obj:
+                    hide(obj)
         for part, collections in self.collections.items():
             if part.startswith(("symbol ", "layer ")):
                 missing = part not in self.parts
                 for c in collections:
                     if bool(c.get(MISSING)) != missing:
                         c[MISSING] = missing
+
+
+def hide(obj):
+    """Put an object out of sight, to be as it was if it comes back (see ``Update.back``)."""
+    if not obj.get(MISSING):
+        obj[HIDDEN] = [obj.hide_viewport, obj.hide_render]
+        obj.hide_viewport = obj.hide_render = True
+        obj[MISSING] = True
+
+
+def ask_again(root):
+    """Have the plan brought up to date though its file hasn't changed."""
+    root[MTIME] = ""
+    _applied.pop(root[PLAN], None)
 
 
 def update(root, data, scene, always=False, make=True):
@@ -754,6 +802,10 @@ def keep_windows(obj, record, root):
             )
 
 
+def tessellate(loops):
+    return tessellate_polygon([[(x, y, 0.0) for x, y in loop] for loop in loops])
+
+
 def raise_solid(obj, root, always=False):
     """Make a walls object's solid from its record, at the height it is to have, if that isn't
     what it has (or ``always``). Its materials stay."""
@@ -774,9 +826,6 @@ def raise_solid(obj, root, always=False):
     def levels(opening):
         return solids.levels(opening, height, sills.get(opening["id"], usual) * scale)
 
-    def tessellate(loops):
-        return tessellate_polygon([[(x, y, 0.0) for x, y in loop] for loop in loops])
-
     vertices, faces = solids.raise_walls(record, height, levels, tessellate)
     mesh = obj.data
     mesh.clear_geometry()
@@ -788,17 +837,19 @@ def raise_solid(obj, root, always=False):
 
 
 def raise_all(root):
-    """The plan's walls again, after a change to its heights."""
+    """The plan's walls and ceilings again, after a change to its heights."""
     if _quiet:
         return
-    for obj in of_plan(bpy.data.objects, root.get(PLAN)).get("walls", []):
-        if not is_walls(obj):
-            continue
-        if source.edited(obj):
-            # Once that is done.
-            _again.add(root[PLAN])
-        else:
-            raise_solid(obj, root)
+    for part, objs in of_plan(bpy.data.objects, root.get(PLAN)).items():
+        raised = raise_solid if part == "walls" else rooms.raise_ceiling
+        for obj in objs if part == "walls" or rooms.is_ceiling(part) else ():
+            if obj.type != "MESH":
+                continue
+            if source.edited(obj):
+                # Once that is done.
+                _again.add(root[PLAN])
+            else:
+                raised(obj, root)
 
 
 def gone(root):
@@ -808,6 +859,8 @@ def gone(root):
     objects = [
         o for part, objs in of_plan(bpy.data.objects, plan).items() for o in objs
         if part != "root" and o.get(MISSING)
+        # (Ceilings that aren't wanted are hidden for that.)
+        and (root.drift_plan_settings.ceilings or not rooms.is_ceiling(part))
     ]
     used = {
         o.instance_collection

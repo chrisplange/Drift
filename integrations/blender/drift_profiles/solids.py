@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Walls raised from the link file's plan: closed solids with their openings cut. And its curves as
-edges. No bpy here, so it can be tested on its own.
+"""Walls raised from the link file's plan: closed solids with their openings cut. Its rooms as flat
+sheets, and its curves as edges. No bpy here, so it can be tested on its own.
 
 The file has each run of joined walls as regions with every opening cut right through, and for
 each opening the two stretches of face it took out (see Drift's ``blender_link.rs``). A solid is
@@ -111,6 +111,41 @@ def levels(opening, height, sill, door_height=2.1, window_height=1.2):
     return low, min(low + tall, height)
 
 
+def pieces(plan, loops, tessellate):
+    """An outline and its holes (as numbers of ``plan``'s points) in polygons without holes, each
+    counter-clockwise. ``tessellate``: see :func:`raise_walls`."""
+    if len(loops) == 1:
+        return loops
+    every = [i for r in loops for i in r]
+    cut = tessellate([[plan.at[i] for i in r] for r in loops])
+    polygons = [[every[k] for k in t] for t in cut]
+    # All one way round, but either. (Not each on its own: slivers have no area to tell by.)
+    if sum(area([plan.at[i] for i in p]) for p in polygons) < 0.0:
+        polygons = [p[::-1] for p in polygons]
+    return polygons
+
+
+def rings(plan, loops):
+    """Closed loops of points as numbers, without repeats. None for an outline with nothing in
+    it; holes with nothing in them are left out."""
+    out = [plan.run(points) for points in loops]
+    out = [r[:-1] if len(r) > 1 and r[0] == r[-1] else r for r in out]
+    if len(out[0]) < 3:
+        return None
+    return [r for r in out if len(r) >= 3]
+
+
+def sheet(loops, z, up, tessellate):
+    """An outline (counter-clockwise points, then its holes) filled in, flat at ``z``, facing
+    up or down: ``(vertices, faces)``."""
+    plan = Points()
+    found = rings(plan, loops)
+    if found is None:
+        return [], []
+    faces = [list(p if up else reversed(p)) for p in pieces(plan, found, tessellate)]
+    return [(x, y, z) for x, y in plan.at], faces
+
+
 def raise_walls(group, height, levels_of, tessellate):
     """A run of walls as a solid ``height`` metres tall: ``(vertices, faces)``.
 
@@ -121,10 +156,9 @@ def raise_walls(group, height, levels_of, tessellate):
     plan = Points()
     regions = []
     for region in group["regions"]:
-        loops = [plan.run(flatten(loop)) for loop in [region["outer"]] + region["holes"]]
-        loops = [r[:-1] if len(r) > 1 and r[0] == r[-1] else r for r in loops]
-        if len(loops[0]) >= 3:
-            regions.append([r for r in loops if len(r) >= 3])
+        loops = rings(plan, [flatten(loop) for loop in [region["outer"]] + region["holes"]])
+        if loops:
+            regions.append(loops)
     edges = {(a, b) for loops in regions for r in loops for a, b in zip(r, r[1:] + r[:1])}
 
     # Where a corner's upright is met part-way up, by the opening beside it.
@@ -183,15 +217,7 @@ def raise_walls(group, height, levels_of, tessellate):
                 low, high = jambs.get((a, b), (0.0, height))
                 if high - low >= SAME:
                     upright(a, b, low, high)
-        polygons = loops
-        if len(loops) > 1:
-            every = [i for r in loops for i in r]
-            cut = tessellate([[plan.at[i] for i in r] for r in loops])
-            polygons = [[every[k] for k in t] for t in cut]
-            # All one way round, but either. (Not each on its own: slivers have no area to
-            # tell by.)
-            if sum(area([plan.at[i] for i in p]) for p in polygons) < 0.0:
-                polygons = [p[::-1] for p in polygons]
+        polygons = pieces(plan, loops, tessellate)
         flat(polygons, height, True)
         flat(polygons, 0.0, False)
     for outline, walls, shown, low, high in gaps:

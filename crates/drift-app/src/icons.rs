@@ -23,6 +23,8 @@ pub enum Glyph {
     Status,
     /// End points always shown: a line with dots at its ends.
     Endpoints,
+    /// Clicks pick whole chains: three lines joined end to end, with dots at the joints.
+    Chain,
     /// Automatic relations: two lines meeting square, with the perpendicular mark.
     AutoRelations,
     /// Auto merge: two lines whose ends meet in one shared point.
@@ -727,6 +729,13 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.line((5.0, 14.0), (15.0, 6.0));
             p.dot(5.0, 14.0, 2.2);
             p.dot(15.0, 6.0, 2.2);
+        }
+        Glyph::Chain => {
+            p.line((2.5, 14.5), (7.0, 6.0));
+            p.line((7.0, 6.0), (13.0, 14.0));
+            p.line((13.0, 14.0), (17.5, 5.5));
+            p.dot(7.0, 6.0, 2.2);
+            p.dot(13.0, 14.0, 2.2);
         }
         Glyph::Status => {
             p.line((4.0, 15.0), (16.0, 5.0));

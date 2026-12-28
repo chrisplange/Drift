@@ -843,6 +843,17 @@ pub fn segmented<T: Copy + PartialEq>(
     current: T,
     options: &[(T, &str)],
 ) -> Option<T> {
+    segmented_tipped(ui, current, options, None)
+}
+
+/// [`segmented`], with a tooltip on every segment. (They cover the whole control, so one put
+/// on what is behind them would never show.)
+pub fn segmented_tipped<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: T,
+    options: &[(T, &str)],
+    tip: Option<&str>,
+) -> Option<T> {
     let dark = ui.visuals().dark_mode;
     let n = neutrals(dark);
     let width = ui.available_width();
@@ -943,6 +954,9 @@ pub fn segmented<T: Copy + PartialEq>(
             if !selected {
                 segment_clicked(ui, track_response.id, i);
             }
+        }
+        if let Some(tip) = tip {
+            response.on_hover_text(tip);
         }
     }
     clicked

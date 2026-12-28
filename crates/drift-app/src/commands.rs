@@ -264,6 +264,8 @@ pub(crate) enum ViewFlag {
     SheetGuides,
     AutoRelations,
     AutoMerge,
+    /// A click picks the whole chain a curve belongs to, not the curve alone (#924).
+    PickChains,
     /// Walls' centrelines shown.
     Centrelines,
 }
@@ -1897,6 +1899,18 @@ fn table() -> Vec<Spec> {
         .in_grab()
         .aliases(&["ALL"]),
         Spec::new(
+            "edit.pick_chains",
+            C::Edit,
+            K::Toggle(ViewFlag::PickChains),
+            "Click picks whole chain",
+            "A click takes all the curves joined end to end with the one under the pointer, not \
+             that curve alone. Tab takes the other for one click",
+        )
+        .keys(const { &[shift_alt(Key::C)] })
+        .guard(Guard::Idle)
+        .when(When::Model)
+        .words("single curve select joined connected direct selection group loop"),
+        Spec::new(
             "edit.select_overlapping",
             C::Edit,
             K::SelectOverlapping,
@@ -3288,13 +3302,13 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Tab",
-                "Highlight the chain under the pointer (click to pick it), or with Click picks \
-                 on Whole chain, the one curve; with nothing under the pointer, widen the \
+                "Highlight the chain under the pointer (click to pick it), or with clicks \
+                 picking the whole chain, the one curve; with nothing under the pointer, widen the \
                  selection to whole chains",
             ),
             (
                 "Double-click a curve",
-                "With Click picks on Whole chain (Preferences → Editing): pick that curve alone",
+                "With clicks picking the whole chain: pick that curve alone",
             ),
             ("Click near a line's middle", "Pick its midpoint"),
             ("Arrow keys", "Nudge one grid step; Shift+arrow, ten"),

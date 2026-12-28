@@ -61,6 +61,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
 | Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
+| Shift+Alt+C | **Click picks whole chain** | A click takes all the curves joined end to end with the one under the pointer, not that curve alone. Tab takes the other for one click |
 | Ctrl+F | **Find and replace…** | Find words in texts, notes and the text around dimensions' values, in the model and on every sheet, and replace them in one step. Also lists the dimensions whose value is replaced by text. |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
@@ -186,8 +187,8 @@ With no key (use the Annotate menu or the command palette): **Angle by three poi
 | Key | Does |
 |---|---|
 | Click / drag | Select, or box-select (right: window, left: crossing); Shift adds (the last picked is active), Ctrl toggles (a whole box too) |
-| Tab | Highlight the chain under the pointer (click to pick it), or with Click picks on Whole chain, the one curve; with nothing under the pointer, widen the selection to whole chains |
-| Double-click a curve | With Click picks on Whole chain (Preferences → Editing): pick that curve alone |
+| Tab | Highlight the chain under the pointer (click to pick it), or with clicks picking the whole chain, the one curve; with nothing under the pointer, widen the selection to whole chains |
+| Double-click a curve | With clicks picking the whole chain: pick that curve alone |
 | Click near a line's middle | Pick its midpoint |
 | Arrow keys | Nudge one grid step; Shift+arrow, ten |
 | Double-click text | Type into it in place |

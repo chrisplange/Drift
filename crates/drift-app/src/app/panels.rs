@@ -1217,6 +1217,7 @@ impl DriftApp {
                     None,
                     Some(C::SelectAll),
                     Some(C::SelectSimilar),
+                    Some(C::Toggle(ViewFlag::PickChains)),
                     None,
                     Some(C::FindReplace),
                     Some(C::MatchProperties),

@@ -62,6 +62,7 @@ impl DriftApp {
             ViewFlag::SheetGuides => &mut self.show_sheet_guides,
             ViewFlag::Centrelines => &mut self.show_wall_centrelines,
             ViewFlag::AutoRelations => &mut self.drawing.editor.prefs.auto_relations,
+            ViewFlag::PickChains => &mut self.drawing.editor.prefs.pick_chains,
             ViewFlag::AutoMerge => &mut self.drawing.editor.prefs.auto_merge,
         }
     }
@@ -253,6 +254,9 @@ impl DriftApp {
                 self.toggle_object_snaps();
                 let state = if self.object_snaps() { "on" } else { "off" };
                 self.set_status(format!("Object snaps {state}"), false, now);
+            }
+            Command::Toggle(ViewFlag::PickChains) => {
+                self.set_pick_chains(!self.drawing.editor.prefs.pick_chains, now);
             }
             Command::Toggle(f) => {
                 let v = self.flag(f);

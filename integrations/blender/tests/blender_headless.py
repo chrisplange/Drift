@@ -2,8 +2,10 @@
 
     blender --background --factory-startup --python-exit-code 1 --python integrations/blender/tests/blender_headless.py
 
-Any Python with the ``bpy`` module (``pip install bpy``) runs it too. Imports the profiles
-fixture, sweeps a rail with one profile and lathes the other, rewrites the file as
+Any Python with the ``bpy`` module (``pip install bpy``) runs it too. ``run_headless.py``
+beside this does so for CI, going by the verdict this ends with as well as the exit code.
+
+Imports the profiles fixture, sweeps a rail with one profile and lathes the other, rewrites the file as
 Drift would on saving, and checks that Auto-reload changes the curves in place: the sweep's
 bevel object, the Screw modifier and the transforms survive, and the swept shape follows. Then
 the same for a whole plan: its walls, block copies and curves.

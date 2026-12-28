@@ -3396,6 +3396,8 @@ pub enum GlyphKind {
     Symmetric,
     /// The sharp corner a fillet or chamfer cut off, held where its curves cross.
     Corner,
+    /// Two pen curves' handles in line through the point they meet at.
+    Smooth,
 }
 
 #[derive(Clone, Debug)]
@@ -3731,6 +3733,14 @@ pub fn layout_glyphs_within(
                 Slide::Forward,
                 id,
                 Corner,
+                &mut out,
+            ),
+            Constraint::Smooth { point, .. } => place(
+                point,
+                point_base(point),
+                Slide::Forward,
+                id,
+                Smooth,
                 &mut out,
             ),
             // Beside the middle of each distance.
@@ -4695,6 +4705,19 @@ pub fn paint_glyph_icon(painter: &egui::Painter, rect: Rect, kind: GlyphKind, co
             line((0.0, -5.0), (0.0, 5.0));
             line((-4.5, -2.5), (-4.5, 2.5));
             line((4.5, -2.5), (4.5, 2.5));
+        }
+        GlyphKind::Smooth => {
+            // A crest, and its handles straight through the top of it.
+            line((-5.0, -2.5), (5.0, -2.5));
+            painter.circle_filled(c + vec2(-5.0, -2.5) * k, 1.5 * k, color);
+            painter.circle_filled(c + vec2(5.0, -2.5) * k, 1.5 * k, color);
+            let crest: Vec<Pos2> = (-4..=4)
+                .map(|i| {
+                    let x = 1.25 * i as f32;
+                    c + vec2(x, -2.5 + 0.26 * x * x) * k
+                })
+                .collect();
+            painter.add(egui::Shape::line(crest, s));
         }
         GlyphKind::Corner => {
             // Two sides running on to a dot where they meet, past a round.

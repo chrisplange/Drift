@@ -1676,6 +1676,13 @@ impl DriftApp {
                 };
                 let comb = d.editor.curvature_combs_of(&curves, &view);
                 overlay::curvature_comb(&painter, &map, &comb, dark);
+                let joints: Vec<_> = d
+                    .pick_memo
+                    .meetings(&d.editor)
+                    .iter()
+                    .filter_map(|m| d.editor.joint(m))
+                    .collect();
+                overlay::continuity_tags(&painter, &map, &joints, dark);
             }
         }
         self.paint_tool_overlay(&painter, &map, &colors);

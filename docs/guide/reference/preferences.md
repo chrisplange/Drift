@@ -133,7 +133,7 @@ says in the status bar what it just did.
 | **Dimensions and notes** | Alt+D | No: shown again at each start |
 | **Hidden things (faded)** | Alt+H | Yes |
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
-| **Curvature combs** (on picked pen curves, arcs, circles and ellipses, while 50 or fewer are picked; **Normalize** and **Comb scale** are on the Pen tool's bar) | | Yes, with Normalize and Comb scale |
+| **Curvature combs** (on picked pen curves, arcs, circles and ellipses, while 50 or fewer are picked, with a tag, G0 to G3, where two curves meet; **Normalize** and **Comb scale** are on the Pen tool's bar) | | Yes, with Normalize and Comb scale |
 | **View crops** | Shift+Alt+B | Yes |
 | **Sheet guides** (the guide lines of title block masters, on sheets) | | Yes |
 | **Wall centrelines** (every wall's centreline, not only a picked or hovered wall's; command palette) | | Yes |

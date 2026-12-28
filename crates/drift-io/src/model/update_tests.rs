@@ -462,6 +462,64 @@ fn a_view_cut_where_the_model_no_longer_is_stays_as_it_was() {
     assert_eq!(v.stays, old.views[1]);
 }
 
+/// A view that stays is of the objects it was of, whatever places the file has them in now: when
+/// the model is again as it was, so is every line.
+#[test]
+fn a_view_that_stays_keeps_to_its_own_objects() {
+    let model = |long: f64, names: &[&str]| {
+        let solid = |name: &str| match name {
+            "Roof" => boxed(V(0.0, 0.0, 30.0), V(long, 40.0, 40.0)),
+            "Wall" => boxed(V(0.0, 5.0, 0.0), V(long, 35.0, 30.0)),
+            _ => boxed(V(0.0, 10.0, 10.0), V(20.0, 30.0, 20.0)),
+        };
+        let parts: Vec<_> = names.iter().map(|n| (*n, "None", solid(n))).collect();
+        super::super::test_models::obj(&parts)
+    };
+    let mut o = Options::new("m.stl");
+    o.turn = Turn::NONE;
+    o.sides = [Side::Front, Side::SectionSide].into();
+    o.cuts.insert(Side::SectionSide, 0.1);
+    let of = |source: &ModelSource, v: &drift_core::ModelView| -> Vec<Vec<String>> {
+        let names = |c: &drift_core::ModelCurve| {
+            let parts = c.origin.parts.iter();
+            let mut names: Vec<_> = parts.map(|p| source.parts[*p as usize].clone()).collect();
+            names.sort();
+            names
+        };
+        v.curves.iter().map(names).collect()
+    };
+    let whole = ["Roof", "Wall"];
+    // One more, listed first; the other way round; and one of them gone.
+    for (during, after) in [
+        (
+            &["Annex", "Roof", "Wall"][..],
+            &["Annex", "Roof", "Wall"][..],
+        ),
+        (&["Wall", "Roof"], &whole),
+        (&["Annex", "Wall"], &whole),
+    ] {
+        let old = recorded(&model(100.0, &whole), &o);
+        let was = of(&old, &old.views[1]);
+        assert!(was.iter().any(|n| *n == ["Roof"]) && was.iter().any(|n| *n == ["Wall"]));
+        // Cut at 90, where it is 60 long now.
+        let short = redrawn(&old, &model(60.0, during));
+        let v = &short.views[1];
+        assert!(v.now.is_err());
+        let left = |names: &Vec<String>| -> Vec<String> {
+            let there = names.iter().filter(|n| during.contains(&n.as_str()));
+            there.cloned().collect()
+        };
+        let left: Vec<_> = was.iter().map(left).collect();
+        assert_eq!(of(&short.source, &v.stays), left, "{during:?}");
+        let mut record = short.source.clone();
+        record.views = short.views.iter().map(|v| v.stays.clone()).collect();
+        let again = redrawn(&record, &model(100.0, after));
+        let v = now(&again.views[1]);
+        assert!(v.of.iter().all(Option::is_some), "{during:?}: {:?}", v.of);
+        assert_eq!(v.view.curves.len(), v.of.len(), "{during:?}");
+    }
+}
+
 #[test]
 fn a_section_stays_cut_where_it_was_when_the_model_grows() {
     let mut o = Options::new("m.stl");

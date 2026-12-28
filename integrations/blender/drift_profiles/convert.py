@@ -114,6 +114,24 @@ def parse(text):
     return data
 
 
+def check_symbol(symbol, what):
+    """What is in an opening, and where it stands."""
+    real = (int, float)
+    check_records(
+        [symbol],
+        "symbols of {}".format(what),
+        **{"family": str, "name": str, "layer": str, "hand": str, "facing": str},
+        **{"leaf": real, "width": real, "thickness": real, "angle": real},
+        at=list,
+        jamb=list,
+        mirror=bool,
+    )
+    if not (place_ok(symbol["at"]) and place_ok(symbol["jamb"])):
+        raise ProfileError("the symbol of {} isn't as it should be".format(what))
+    if not isinstance(symbol.get("type", ""), str):
+        raise ProfileError("the symbol of {} has no name for its type".format(what))
+
+
 def parse_link(text):
     """The link file's contents, checked."""
     data = load(text)
@@ -156,6 +174,8 @@ def parse_link(text):
                 raise ProfileError("opening {} isn't as it should be".format(o["id"]))
             if not strings(o.get("rooms", [])):
                 raise ProfileError("opening {} has no list of rooms".format(o["id"]))
+            if "symbol" in o:
+                check_symbol(o["symbol"], "opening {}".format(o["id"]))
     # (Not in a file from before Drift wrote them.)
     rooms = data.get("rooms", [])
     check_records(rooms, "rooms", id=str, name=str, number=str, outline=dict)

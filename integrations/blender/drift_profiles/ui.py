@@ -16,7 +16,7 @@ from bpy.props import (
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, plan, rooms, source
+from . import convert, curves, openings, plan, rooms, source
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -500,6 +500,8 @@ class DRIFT_PT_profiles(bpy.types.Panel):
                 self.draw_walls(layout.box(), obj)
             elif plan.is_copy(obj):
                 self.draw_copy(layout.box(), obj)
+            elif openings.is_opening(obj):
+                self.draw_opening(layout.box(), obj)
             self.draw_plan(layout.box(), plan.root_of(obj))
         elif obj is not None and obj.library is None and plan.PLAN in obj:
             layout.box().label(text="Import the drawing again to follow it", icon="INFO")
@@ -550,6 +552,12 @@ class DRIFT_PT_profiles(bpy.types.Panel):
         if symbol is not None:
             box.label(text=symbol.name, icon="OUTLINER_OB_GROUP_INSTANCE")
             box.prop(symbol, "drift_model", text="Model")
+
+    def draw_opening(self, box, obj):
+        box.label(text=obj.name, icon="OUTLINER_OB_GROUP_INSTANCE")
+        for symbol, text in zip(openings.models_for(obj), ("Model", "Model for This Type")):
+            box.label(text=symbol.name)
+            box.prop(symbol, "drift_model", text=text)
 
 
 def auto_reload():
@@ -639,8 +647,9 @@ def register():
     bpy.types.Object.drift_walls_settings = PointerProperty(type=DRIFT_PG_walls)
     bpy.types.Collection.drift_model = PointerProperty(
         name="Model",
-        description="Shown in place of the block's symbol, on every copy of it in the plan: "
-        "a collection with its origin at the block's base point",
+        description="Shown on every copy in the plan, in place of the symbol or the simple door or "
+        "window: a collection with its origin at the block's base point, or at the hinge jamb's foot "
+        "on the face it swings to",
         type=bpy.types.Collection,
         poll=may_be_model,
         update=model_changed,

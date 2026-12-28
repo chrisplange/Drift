@@ -45,6 +45,8 @@ In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profile
   lines are left out. So are texts, dimensions, fills and underlays.
 - **The block copies**, in place, on their layers.
 - **The walls**, as solids. Walls that join are one object.
+- **A door or a window in each opening**, simple ones sized from Drift, on the opening's layer and named by
+  its mark (`D01`). Doors are closed. A plain or a cased opening has nothing in it.
 - **A floor for each [room](14-walls.md)**, named as the room is (`101 Kitchen`), and a piece of floor under
   each doorway (`D01 floor`), in a collection of their own.
 
@@ -76,13 +78,31 @@ Every copy of the block shows the model, and copies you add in Drift later do to
 parametric block has a model of its own, so a Queen's doesn't stand in for a King. A copy whose
 values you changed shows its type's model.
 
+### Doors and windows
+
+A simple door or window can give way to a model of your own in the same way.
+
+1. Model the door closed, in a collection of its own. The world origin is the foot of the hinge jamb, on
+   the face the door swings to. X runs along the wall to the other jamb, Y into the wall, and Z up. For a
+   window, the origin is on its sill, on the room side.
+2. Select a door in the plan. In the **Drift** tab, set **Model** to that collection. Every door of that
+   family (**Door – Single Swing**, say) shows it, mirrored where the hinge is on the other side.
+3. If the door was placed as a type, **Model for This Type** is for those doors alone, and goes before the
+   family's.
+
+Models aren't scaled, as that would squash handles and frames. Give each type that has a size of its
+own a model of that size. An opening no model fits is best left with the simple one, which always fits.
+
+To give the simple ones materials, show the **Plan openings** collection in the Outliner and select them
+there. They keep them.
+
 ## 5. Change the plan
 
 Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
 
 - **Kept:** names, materials, modifiers, heights and sills you set, and anything you add.
-- **Copies** you move up or down stay at that height. One you move sideways stays there until it moves
-  in Drift.
+- **Copies**, doors and windows you move up or down stay at that height (a window, that far off its
+  sill). One you move sideways stays there until it moves in Drift.
 - **What you duplicate in Blender is yours.** It stays where you put it and doesn't follow Drift. A
   duplicated block copy still shows its block, model and all. To add one that follows, add it in Drift.
 - **What you delete in Blender stays deleted.** **Reload All** brings it back.

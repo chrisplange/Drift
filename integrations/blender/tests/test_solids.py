@@ -199,6 +199,7 @@ class LinkFileTest(unittest.TestCase):
             {"rooms": [dict(good["rooms"][0], id=1)]},
             {"rooms": [dict(good["rooms"][0], outline={"holes": []})]},
             {"walls": [dict(good["walls"][0], openings=[dict(door, rooms="h1")])]},
+            {"walls": [dict(good["walls"][0], openings=[dict(door, symbol={"family": "door.single"})])]},
             {"held": [3]},
         ):
             with self.assertRaises(convert.ProfileError):
@@ -207,12 +208,13 @@ class LinkFileTest(unittest.TestCase):
         with self.assertRaises(convert.ProfileError):
             convert.parse_link(json.dumps(good))
 
-    def test_a_file_from_before_there_were_rooms_is_read(self):
+    def test_a_file_from_before_rooms_and_symbols_is_read(self):
         old = json.loads(self.text())
         del old["rooms"]
         for group in old["walls"]:
             for o in group["openings"]:
                 o.pop("rooms", None)
+                o.pop("symbol", None)
         self.assertEqual(convert.parse_link(json.dumps(old)), old)
 
     def test_the_file_browser_shows_link_files(self):

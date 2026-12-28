@@ -16,7 +16,13 @@
 //!              "regions": [{"outer": …, "holes": […]}],
 //!              "openings": [{"id": "o3", "wall": "w1", "kind": "door", "mark": "D01",
 //!                            "width": 0.9, "height": 2.1, "sides": […, …],
-//!                            "rooms": ["h1", "h2"]}]}],
+//!                            "rooms": ["h1", "h2"],
+//!                            "symbol": {"family": "door.single", "name": "Door – Single Swing",
+//!                                       "type": "3′0″ × 6′8″", "layer": "l0",
+//!                                       "leaf": 0.86, "jamb": [0.02, 0.1],
+//!                                       "hand": "left", "facing": "right",
+//!                                       "at": [1.0, 0.1], "angle": 0.0, "mirror": false,
+//!                                       "width": 0.9, "thickness": 0.1}}]}],
 //!   "rooms": [{"id": "h1", "name": "Kitchen", "number": "101",
 //!              "outline": {"outer": …, "holes": […]}}]
 //! }
@@ -41,6 +47,12 @@
 //!   for the wall over (and under) it. An opening's `height` is left out where Drift doesn't
 //!   know it. Drift has no wall heights or sills: those are Blender's. Its `rooms` (left out
 //!   when empty) are those on either side of it.
+//! - **What is in an opening**: its `symbol` (none for a plain cut). Its family as Drift's
+//!   library has it, its type if it was placed as one, its leaf (a window's nominal width), and a
+//!   door's jamb, its face along the wall and its depth across it. It stands as a copy does (`at`,
+//!   `angle`, `mirror`), so that x runs along the wall from the hinge jamb to the other one,
+//!   `width` away, and y into the wall from the face it swings to (a window's room side), which is
+//!   `thickness` thick. In a curved wall x is along the chord.
 //! - **Rooms** have their outline to the wall faces (or drawn lines), with a hole for each column
 //!   or wall standing free in it, run round as a wall's regions are. The outline has a knot
 //!   wherever the wall along it does, so the two cut into the same straight pieces. A room
@@ -59,12 +71,12 @@ use std::path::{Path, PathBuf};
 use drift_core::blocks::AS_DRAWN;
 use drift_core::openings::FamilyKind;
 use drift_core::{
-    BlockId, DVec2, Document, EntityId, FaceKey, LayerId, LineKind, OpeningId, Part, Shape,
-    Station, WallId, arc_shape,
+    BlockId, DVec2, Document, EntityId, FaceKey, Hand, LayerId, LineKind, Opening, OpeningId, Part,
+    Shape, Station, Symbol, WallFace, WallId, arc_shape,
 };
 use drift_geom::regions::{Edge, Loop as EdgeLoop};
 use drift_geom::rooms::{RoomShapes, room_shapes_of};
-use drift_geom::walls::{self, Generated, Seg, WallIn};
+use drift_geom::walls::{self, Frame, Generated, Seg, WallIn};
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::{self, Chain, Loop, close, cubics, item_loops, join, knots_open, reversed};
@@ -184,6 +196,37 @@ pub struct LinkOpening {
     /// The rooms on either side of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<String>,
+    /// None for a plain cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<LinkSymbol>,
+}
+
+/// What is in an opening, and its frame there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkSymbol {
+    /// The library's id: `door.single`.
+    pub family: String,
+    /// What the library calls it.
+    pub name: String,
+    /// None if it was placed as no type.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    /// Its own, or its wall's.
+    pub layer: String,
+    pub leaf: f64,
+    /// A door's: the face width along the wall, and the depth across it.
+    pub jamb: [f64; 2],
+    /// The hinge side, standing on the face it swings to: `left` or `right`.
+    pub hand: String,
+    /// The face it swings to, looking along the wall's centreline.
+    pub facing: String,
+    /// The hinge jamb, on the face it swings to.
+    pub at: [f64; 2],
+    /// Degrees, counter-clockwise.
+    pub angle: f64,
+    pub mirror: bool,
+    pub width: f64,
+    pub thickness: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -457,6 +500,7 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
                         height: (o.height > 0.0).then(|| metres(o.height)),
                         sides: sides(&g, id, o.wall, o.seg, seg)?,
                         rooms: beside(rooms, seg, wall.offsets, o.span_on(seg.length())),
+                        symbol: symbol(doc, o, seg, wall.offsets),
                     })
                 })
                 .collect(),
@@ -464,6 +508,41 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
         })
         .collect();
     (groups, held, arcs)
+}
+
+/// What is in an opening on `seg` of a wall whose faces lie `offsets` to the left of it.
+fn symbol(doc: &Document, o: &Opening, seg: &Seg, offsets: (f64, f64)) -> Option<LinkSymbol> {
+    let Symbol::Library { family, type_name } = &o.symbol else {
+        return None;
+    };
+    let span = o.span_on(seg.length());
+    let frame = Frame::of(seg, offsets, span, o.hand, o.facing)?;
+    let (face, depth) = o.jamb_on(frame.width, frame.thickness);
+    let type_name = type_name.trim();
+    let layer = o.layer.or_else(|| doc.wall(o.wall).map(|w| w.layer));
+    Some(LinkSymbol {
+        family: family.clone(),
+        name: o.family().map_or(family.as_str(), |f| f.name).into(),
+        type_name: (!type_name.is_empty()).then(|| type_name.to_owned()),
+        layer: layer.unwrap_or(LayerId::DEFAULT).to_string(),
+        leaf: metres(o.leaf.clamp(0.0, frame.width)),
+        jamb: [metres(face), metres(depth)],
+        hand: match o.hand {
+            Hand::Left => "left",
+            Hand::Right => "right",
+        }
+        .into(),
+        facing: match o.facing {
+            WallFace::Left => "left",
+            WallFace::Right => "right",
+        }
+        .into(),
+        at: profiles::m(frame.place.at),
+        angle: (frame.place.angle * 1e9).round() / 1e9 + 0.0,
+        mirror: frame.place.mirror,
+        width: metres(frame.width),
+        thickness: metres(frame.thickness),
+    })
 }
 
 /// The rooms an opening from `u0` to `u1` along `seg` is between: those just off its wall's
@@ -628,8 +707,7 @@ fn closed(l: &EdgeLoop) -> Loop {
 #[cfg(test)]
 mod tests {
     use drift_core::{
-        Appearance, Block, BlockItem, Instance, Layer, Opening, OpeningAt, Rgb, Room, RoomId,
-        Symbol, ValueSet, Wall,
+        Appearance, Block, BlockItem, Instance, Layer, OpeningAt, Rgb, Room, RoomId, ValueSet, Wall,
     };
 
     use super::*;
@@ -706,6 +784,12 @@ mod tests {
         .unwrap()
     }
 
+    fn change(doc: &mut Document, id: OpeningId, by: impl FnOnce(&mut Opening)) {
+        let mut o = doc.opening(id).unwrap().clone();
+        by(&mut o);
+        doc.set_opening(id, o).unwrap();
+    }
+
     /// A 5 × 4 m room with a door and a window, a wall across it, a curved wall apart with a
     /// window of no known height, a rug, a step outside, and three beds. And a studio apart, a
     /// column in it, divided by a drawn line. Each part of either is a room.
@@ -733,10 +817,20 @@ mod tests {
             150.0,
             LayerId::DEFAULT,
         );
-        opening(&mut doc, room, 0, "door.single", (800.0, 900.0, 2100.0));
-        opening(&mut doc, across, 0, "door.single", (500.0, 800.0, 2100.0));
+        let front = opening(&mut doc, room, 0, "door.single", (800.0, 900.0, 2100.0));
+        change(&mut doc, front, |o| o.leaf = 840.0);
+        let inner = opening(&mut doc, across, 0, "door.single", (500.0, 800.0, 2100.0));
         opening(&mut doc, room, 2, "window.fixed", (600.0, 1200.0, 1200.0));
         opening(&mut doc, bow, 0, "window.fixed", (1000.0, 1000.0, 0.0));
+        change(&mut doc, inner, |o| {
+            o.hand = Hand::Right;
+            o.facing = WallFace::Right;
+            o.leaf = 760.0;
+            o.symbol = Symbol::Library {
+                family: "door.single".into(),
+                type_name: "760 × 2080".into(),
+            };
+        });
         walls::regenerate(&mut doc);
 
         let middle = doc.add_point(v(1500.0, 2000.0));
@@ -785,7 +879,11 @@ mod tests {
         let studio = wall(&mut doc, &c, true, None, 250.0, LayerId::DEFAULT);
         let column = [v(2000.0, -7000.0), v(2500.0, -7000.0)];
         wall(&mut doc, &column, false, None, 250.0, LayerId::DEFAULT);
-        opening(&mut doc, studio, 0, "door.double", (1000.0, 1600.0, 2100.0));
+        let double = opening(&mut doc, studio, 0, "door.double", (1000.0, 1600.0, 2100.0));
+        change(&mut doc, double, |o| {
+            o.leaf = 1500.0;
+            o.jamb_depth = Some(150.0);
+        });
         doc.add_opening(Opening {
             at: OpeningAt::from_start(1000.0),
             height: 2100.0,
@@ -1024,6 +1122,54 @@ mod tests {
                 assert!(corners.iter().any(near), "{end:?}");
             }
         }
+    }
+
+    /// Each opening's symbol, by its mark.
+    fn symbols(file: &LinkFile) -> BTreeMap<String, Option<LinkSymbol>> {
+        let all = file.walls.iter().flat_map(|w| &w.openings);
+        all.map(|o| (o.mark.clone().unwrap(), o.symbol.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn an_opening_says_what_is_in_it_and_where_it_stands() {
+        let all = symbols(&link_file(&plan(), "Plan.drift"));
+        let of = |mark: &str| all[mark].clone().unwrap();
+        // The front door: from the left face of the wall along y = 0, hinged on the left of
+        // someone in the room, so at its far jamb and running back along the wall.
+        let front = of("D01");
+        assert_eq!(front.name, "Door – Single Swing");
+        assert_eq!(front.type_name, None);
+        assert_eq!(
+            (front.hand.as_str(), front.facing.as_str()),
+            ("left", "left")
+        );
+        assert_eq!(
+            (front.at, front.angle, front.mirror),
+            ([1.7, 0.1], 180.0, false)
+        );
+        assert_eq!((front.width, front.thickness), (0.9, 0.2));
+        assert_eq!((front.leaf, front.jamb), (0.84, [0.03, 0.2]));
+        // The one between the rooms: up the wall along x = 3, from its right face, hinged on
+        // the right.
+        let inner = of("D02");
+        assert_eq!(inner.type_name.as_deref(), Some("760 × 2080"));
+        assert_eq!(
+            (inner.hand.as_str(), inner.facing.as_str()),
+            ("right", "right")
+        );
+        assert_eq!((inner.at, inner.mirror), ([3.05, 1.3], true));
+        assert_eq!((inner.leaf, inner.jamb), (0.76, [0.02, 0.1]));
+        // Mirrored, its x runs the other way from its angle: down the wall.
+        assert_eq!(inner.angle.rem_euclid(360.0), 90.0);
+        assert_eq!(of("D03").jamb, [0.05, 0.15]);
+        assert_eq!(of("D03").layer, "l0");
+        assert_eq!(all["O01"], None, "a plain cut");
+        // Curved: along the chord, on the face.
+        let bow = of("W02");
+        assert!((bow.width - 2.0 * 1.925 * 0.25f64.sin()).abs() < 1e-6);
+        let r = (bow.at[0] - 7.0).hypot(bow.at[1]);
+        assert!((r - 1.925).abs() < 1e-6, "{r}");
     }
 
     #[test]

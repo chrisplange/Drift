@@ -9,6 +9,7 @@ one for each of Drift's layers. In those, moving with the root:
   collections are in ``<plan> blocks``, left out of the view. Giving one a model (another
   collection) shows that in place of the symbol, on every copy;
 - each run of joined walls, as a solid with its openings cut;
+- what is in each door and window, simple or a model of the user's (see ``openings``);
 - a floor for each room, one under each doorway, and ceilings if they are wanted (see ``rooms``).
 
 Everything goes by Drift's ids, so an update changes what is there in place and only what has
@@ -25,6 +26,7 @@ every Ctrl+Z).
 """
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -34,14 +36,16 @@ import uuid
 import bpy
 from mathutils.geometry import tessellate_polygon
 
-from . import convert, rooms, solids, source
+from . import convert, openings, rooms, solids, source
 from .source import MISSING, MTIME, SHAPE, SOURCE
 
 # Custom properties. Which plan it belongs to, on everything of a plan's.
 PLAN = "drift_plan"
 # What it is there, on each object and collection: "root", "lines l0", "copy i4",
-# "walls", "home", "layer l0", "floor h2", "ceiling h2", "doorway o3", "floors", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values
-# of that copy's own, by the copy: Drift numbers them anew at each change).
+# "walls", "home", "layer l0", "floor h2", "ceiling h2", "doorway o3", "opening o3", "floors",
+# "ceilings", "openings", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values of that
+# copy's own, by the copy: Drift numbers them anew at each change), "symbol door.single" and
+# "symbol o3" (what is in an opening).
 PART = "drift_part"
 # The name it was given here, and the one Drift has for it.
 NAME = "drift_name"
@@ -49,7 +53,9 @@ WANTED = "drift_wanted"
 # A copy: where Drift had it, and the symbol it shows.
 PLACE = "drift_place"
 SYMBOL = "drift_symbol"
-# A symbol: the one a copy's own values change.
+# How high off the floor an opening's sill put what is in it.
+LIFT = "drift_lift"
+# A symbol: the one a copy's own values change. An opening's: its type's, and a type's its family's.
 BASE = "drift_base"
 # Walls: which, and the record they were raised from.
 WALLS = "drift_walls"
@@ -71,7 +77,7 @@ HOME = "drift_home"
 HIDDEN = "drift_hidden"
 
 OURS = (
-    PLAN, PART, NAME, WANTED, PLACE, SYMBOL, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
+    PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
     KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE,
 )
 
@@ -355,6 +361,7 @@ class Update:
             self.copy(c)
         self.walls()
         rooms.update(self)
+        openings.update(self)
         self.hide_the_rest()
         if self.make:
             self.remember(self.parts)
@@ -528,7 +535,6 @@ class Update:
         self.shown = {}
         if not self.data["blocks"]:
             return
-        library = next(iter(self.collections.get("blocks", [])), None)
         first = {}
         for c in self.data["copies"]:
             first.setdefault((c["block"], c["set"]), c["id"])
@@ -540,60 +546,70 @@ class Update:
                     key = "{}/own {}".format(block["id"], first[shown])
                 name = symbol_name(block, s)
                 self.shown[shown] = (None, key, name)
-                part = "symbol {}".format(key)
-                self.parts.add(part)
-                found = self.collections.get(part)
-                if not found:
-                    # (Deleted here or not: its copies need it.)
-                    if not self.make:
-                        self.left += 1
-                        continue
-                    if library is None:
-                        library = self.new_collection(
-                            "blocks", "{} blocks".format(stem(self.root[SOURCE])), self.home
-                        )
-                        leave_out(library)
-                    collection = self.new_collection(part, name, library)
-                else:
-                    collection = found[0]
-                    if collection.get(MISSING) and collection.get(WANTED) != name:
-                        # Another type with the number of one that was deleted: not its model.
-                        collection.drift_model = None
-                rename(collection, name)
                 base = s.get("base")
-                collection[BASE] = "{}/{}".format(block["id"], base) if base else ""
-                self.shown[shown] = (collection, key, name)
-                name = "{} symbol".format(name)
-                drawn = [
-                    o for o in self.objects.get("drawn {}".format(key), []) if o.type == "MESH"
-                ]
-                # (Unless it was deleted here, for a model in its place.)
-                if not drawn and not found:
-                    obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
-                    tag(obj, self.plan, "drawn {}".format(key))
-                    collection.objects.link(obj)
-                    drawn = [obj]
-                for obj in drawn:
-                    rename(obj, name)
-                    self.draw(obj, s["loops"])
-        self.collections = of_plan(bpy.data.collections, self.plan)
+                base = "{}/{}".format(block["id"], base) if base else ""
+                draw = functools.partial(self.draw, loops=s["loops"])
+                self.shown[shown] = (self.symbol(key, name, base, "blocks", draw), key, name)
 
-    def copy(self, record):
-        part = "copy {}".format(record["id"])
-        symbol, key, name = self.shown.get(
-            (record["block"], record["set"]), (None, "", "Drift block")
-        )
-        place = [record[k] for k in ("at", "angle", "scale", "mirror")] + [self.scale]
-        place = json.dumps(place)
+    def symbol(self, key, name, base, library, draw=None):
+        """The collection for a symbol, made in the plan's ``library`` of them if there is none.
+        ``base`` is the one whose model it goes by without one of its own. ``draw`` is given the
+        mesh object in it that is its shape."""
+        part = "symbol {}".format(key)
+        self.parts.add(part)
+        found = self.collections.get(part)
+        if not found:
+            # (Deleted here or not: what shows it needs it.)
+            if not self.make:
+                self.left += 1
+                return None
+            if library not in self.collections:
+                title = "{} {}".format(stem(self.root[SOURCE]), library)
+                kept = self.new_collection(library, title, self.home)
+                self.collections[library] = [kept]
+                leave_out(kept)
+            collection = self.new_collection(part, name, self.collections[library][0])
+            self.collections[part] = [collection]
+        else:
+            collection = found[0]
+            if collection.get(MISSING) and collection.get(WANTED) != name:
+                # Another type with the number of one that was deleted: not its model.
+                collection.drift_model = None
+        rename(collection, name)
+        if collection.get(BASE) != base:
+            collection[BASE] = base
+        if draw is None:
+            return collection
+        name = "{} symbol".format(name)
+        drawn = [o for o in self.objects.get("drawn {}".format(key), []) if o.type == "MESH"]
+        # (Unless it was deleted here, for a model in its place.)
+        if not drawn and not found:
+            obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+            tag(obj, self.plan, "drawn {}".format(key))
+            collection.objects.link(obj)
+            drawn = [obj]
+        for obj in drawn:
+            rename(obj, name)
+            draw(obj)
+        return collection
+
+    def instance(self, part, name):
+        """The object that shows a symbol, made if there is none, or None."""
         obj = self.found(part)
         if obj is None:
             if not self.may_make(part):
-                return
+                return None
             obj = self.add(part, name, None)
             obj.empty_display_size = 0.1 / self.scale
             obj.instance_type = "COLLECTION"
         rename(obj, name)
-        # Only when Drift has moved it, and never up or down: that is Blender's.
+        return obj
+
+    def stand(self, obj, record):
+        """Put a symbol where Drift has it: only when Drift has moved it, and never up or down,
+        which is Blender's."""
+        place = [record[k] for k in ("at", "angle", "scale", "mirror")] + [self.scale]
+        place = json.dumps(place)
         if self.always or obj.get(PLACE) != place:
             obj.location.x = record["at"][0] / self.scale
             obj.location.y = record["at"][1] / self.scale
@@ -601,6 +617,16 @@ class Update:
             k = record["scale"]
             obj.scale = (-k if record["mirror"] else k, k, k)
             obj[PLACE] = place
+
+    def copy(self, record):
+        part = "copy {}".format(record["id"])
+        symbol, key, name = self.shown.get(
+            (record["block"], record["set"]), (None, "", "Drift block")
+        )
+        obj = self.instance(part, name)
+        if obj is None:
+            return
+        self.stand(obj, record)
         obj[SYMBOL] = key
         if symbol is not None and obj.type == "EMPTY":
             show_model(obj, symbol, self.collections)
@@ -723,7 +749,7 @@ def leave_out(collection):
 
 
 def symbol_of(obj):
-    """The collection a copy's symbol is in."""
+    """The collection with the symbol of a copy, or of what is in an opening."""
     part = "symbol {}".format(obj.get(SYMBOL))
     plan = obj.get(PLAN)
     return next(
@@ -751,13 +777,13 @@ def show_model(obj, symbol, collections):
 
 
 def models_changed(symbol):
-    """A symbol was given a model, or lost it: show that on every copy."""
+    """A symbol was given a model, or lost it: show that on everything that goes by it."""
     plan = symbol.get(PLAN)
     if not plan:
         return
     collections = of_plan(bpy.data.collections, plan)
     for obj in source.local(bpy.data.objects):
-        if obj.get(PLAN) == plan and is_copy(obj) and obj.type == "EMPTY":
+        if obj.get(PLAN) == plan and SYMBOL in obj and obj.type == "EMPTY":
             own = collections.get("symbol {}".format(obj.get(SYMBOL)))
             if own:
                 show_model(obj, own[0], collections)
@@ -806,6 +832,26 @@ def tessellate(loops):
     return tessellate_polygon([[(x, y, 0.0) for x, y in loop] for loop in loops])
 
 
+def heights_of(walls, root):
+    """How tall a run of walls is, the sills its windows are given and the one any other has, in
+    Blender units: the plan's own for None, walls that were deleted here."""
+    settings = root.drift_plan_settings
+    height, sills = settings.wall_height, {}
+    if walls is not None:
+        own = walls.drift_walls_settings
+        height = own.height if own.own_height else height
+        sills = {w.name: w.sill if w.own_sill else settings.sill_height for w in own.windows}
+    return height, sills, settings.sill_height
+
+
+def levels_of(walls, root):
+    """A function that says where an opening in a run of walls starts and stops, in metres off
+    the floor."""
+    scale = (walls if walls is not None else root).get(SCALE) or 1.0
+    height, sills, usual = heights_of(walls, root)
+    return lambda o: solids.levels(o, height * scale, sills.get(o["id"], usual) * scale)
+
+
 def raise_solid(obj, root, always=False):
     """Make a walls object's solid from its record, at the height it is to have, if that isn't
     what it has (or ``always``). Its materials stay."""
@@ -815,18 +861,13 @@ def raise_solid(obj, root, always=False):
     except (TypeError, ValueError):
         return
     scale = obj.get(SCALE, 1.0) or 1.0
-    own = obj.drift_walls_settings
-    height = (own.height if own.own_height else root.drift_plan_settings.wall_height) * scale
-    usual = root.drift_plan_settings.sill_height
-    sills = {w.name: w.sill if w.own_sill else usual for w in own.windows}
+    height, sills, usual = heights_of(obj, root)
+    height *= scale
     shape = source.digest(text, height, sorted(sills.items()), scale)
     if obj.data.get(SHAPE) == shape and not always:
         return
 
-    def levels(opening):
-        return solids.levels(opening, height, sills.get(opening["id"], usual) * scale)
-
-    vertices, faces = solids.raise_walls(record, height, levels, tessellate)
+    vertices, faces = solids.raise_walls(record, height, levels_of(obj, root), tessellate)
     mesh = obj.data
     mesh.clear_geometry()
     mesh.from_pydata([tuple(v / scale for v in p) for p in vertices], [], faces)
@@ -837,10 +878,11 @@ def raise_solid(obj, root, always=False):
 
 
 def raise_all(root):
-    """The plan's walls and ceilings again, after a change to its heights."""
+    """The plan's walls, what is in them, and its ceilings again, after a change to its heights."""
     if _quiet:
         return
-    for part, objs in of_plan(bpy.data.objects, root.get(PLAN)).items():
+    objects = of_plan(bpy.data.objects, root.get(PLAN))
+    for part, objs in objects.items():
         raised = raise_solid if part == "walls" else rooms.raise_ceiling
         for obj in objs if part == "walls" or rooms.is_ceiling(part) else ():
             if obj.type != "MESH":
@@ -850,6 +892,10 @@ def raise_all(root):
                 _again.add(root[PLAN])
             else:
                 raised(obj, root)
+    if any(source.edited(o) for part, objs in objects.items() if part.startswith("drawn ") for o in objs):
+        _again.add(root[PLAN])
+    else:
+        openings.resize(root, objects, root.get(SCALE) or 1.0)
 
 
 def gone(root):

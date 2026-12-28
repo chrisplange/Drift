@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import drift_profiles  # noqa: E402
-from drift_profiles import convert, curves, plan, source, ui  # noqa: E402
+from drift_profiles import convert, curves, openings, plan, source, ui  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
@@ -301,8 +301,9 @@ def panel(obj):
     class Panel:
         layout = Layout([])
 
-    for name in ("draw", "draw_file", "draw_profile", "draw_plan", "draw_walls", "draw_own", "draw_copy"):
-        setattr(Panel, name, getattr(cls, name))
+    for name in dir(cls):
+        if name.startswith("draw"):
+            setattr(Panel, name, getattr(cls, name))
     Panel().draw(bpy.context)
     return Panel.layout.shown
 
@@ -362,6 +363,7 @@ def drawing():
         "Furniture",
         "Plan blocks",
         "Plan floors",
+        "Plan openings",
     ]
     assert "Bed symbol" in bpy.data.objects and "Bed symbol" not in scene_objects()
     bed = part("copy i13")
@@ -371,7 +373,7 @@ def drawing():
     shown = [
         (i.parent.original.name, i.object.original.name, i.matrix_world.copy())
         for i in dg.object_instances
-        if i.is_instance
+        if i.is_instance and plan.is_copy(i.parent.original)
     ]
     assert len(shown) == 3, shown
     # The mirrored copy, turned half round: from (4.8, 3.5), its x still to the right and its
@@ -966,6 +968,204 @@ def floors():
     shutil.rmtree(f.dir)
 
 
+def shown(obj):
+    """The corners of what an instance shows, in the scene."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    return [
+        i.matrix_world @ v.co
+        for i in dg.object_instances
+        if i.is_instance and i.parent.original == obj
+        for v in i.object.data.vertices
+    ]
+
+
+def bounds(points):
+    return [(min(p[i] for p in points), max(p[i] for p in points)) for i in range(3)]
+
+
+def doors():
+    """Something in each door and window, in its gap, or a model in its place."""
+    from mathutils import Vector
+
+    f = Following()
+    ctx = bpy.context
+    door, inner, double = f.part("opening o4"), f.part("opening o5"), f.part("opening o10")
+    window, bow = f.part("opening o6"), f.part("opening o7")
+    assert [o.name for o in (door, inner, double, window, bow)] == ["D01", "D02", "D03", "W01", "W02"]
+    assert not f.parts("opening o11"), "a plain opening has nothing in it"
+    assert door.name in bpy.data.collections["Layer 1"].objects
+
+    def fits(sill=0.9):
+        """Each within its gap, to a millimetre, and most of the way across it."""
+        scale = ctx.scene.unit_settings.scale_length
+        with open(f.path, encoding="utf-8") as file:
+            data = json.load(file)
+        for group in data["walls"]:
+            for o in group["openings"]:
+                if o["kind"] == "opening":
+                    continue
+                obj = f.part("opening {}".format(o["id"]))
+                there = obj.matrix_world.inverted()
+                low = sill if o["kind"] == "window" else 0.0
+                high = low + o.get("height", 1.2)
+                corners = [k["co"] for side in o["sides"] for k in side["knots"]]
+                gap = bounds([
+                    there @ (Vector((x, y, z)) / scale) for x, y in corners for z in (low, high)
+                ])
+                got = bounds([there @ p for p in shown(obj)])
+                for (a, b), (c, d) in zip(gap, got):
+                    assert (c - a) * scale > -1e-3 and (b - d) * scale > -1e-3, (obj.name, gap, got)
+                assert got[0][1] - got[0][0] > 0.9 * (gap[0][1] - gap[0][0]), (obj.name, gap, got)
+                assert abs(got[2][0] - gap[2][0]) * scale < 6e-3, "from its sill"
+                assert abs(got[2][1] - gap[2][1]) * scale < 1e-3, "to its head"
+
+    fits()
+    for obj in (door, inner, double, window, bow):
+        (drawn,) = plan.symbol_of(obj).objects
+        assert volume(drawn) > 0.0
+
+    def leaf(obj):
+        """Where the foot of a door's leaf is: 5 mm off the floor."""
+        return bounds([p for p in shown(obj) if abs(p.z - obj.location.z - 0.005) < 1e-4])
+
+    # Against the face it swings to: the front door's to the room, over y = 0; the other's to the
+    # bedroom, right of x = 3.
+    assert near(leaf(door)[1], (0.065, 0.1), 1e-5), leaf(door)
+    assert near(leaf(inner)[0], (3.015, 3.05), 1e-5), leaf(inner)
+    assert near(door.matrix_world.translation, (1.7, 0.1, 0.0)), "hinged at the far jamb"
+
+    # Hung on the other side, and swung the other way: the same object, mirrored, then moved.
+    door.location.z = 0.01
+    flip = lambda **to: lambda d: d["walls"][0]["openings"][0]["symbol"].update(to)  # noqa: E731
+    f.drift(flip(hand="right", at=[0.8, 0.1], mirror=True))
+    assert f.part("opening o4") == door and door.scale.x == -1.0
+    assert near(door.location, (0.8, 0.1, 0.01)), "still raised as it was here"
+    assert near(leaf(door)[1], (0.065, 0.1), 1e-5)
+    assert near(door.matrix_world @ Vector((0.9, 0.0, 0.0)), (1.7, 0.1, 0.01))
+    f.drift(flip(hand="left", facing="right", at=[0.8, -0.1], angle=0.0, mirror=False))
+    assert f.part("opening o4") == door and door.scale.x == 1.0
+    assert near(leaf(door)[1], (-0.1, -0.065), 1e-5)
+    f.back()
+    door.location.z = 0.0
+
+    # Windows go by the plan's sill, a sill of their own, and the height of their walls.
+    f.root.drift_plan_settings.sill_height = 0.5
+    fits(0.5)
+    own = f.walls("w1", "w2").drift_walls_settings
+    own.windows[0].own_sill = True
+    own.windows[0].sill = 1.0
+    assert near(bounds(shown(window))[2], (1.0, 2.2)) and near(bounds(shown(bow))[2], (0.5, 1.7))
+    own.own_height = True
+    own.height = 1.8
+    assert near(bounds(shown(window))[2], (1.0, 1.8)) and near(bounds(shown(door))[2], (0.0, 1.8))
+    own.own_height = own.windows[0].own_sill = False
+    f.root.drift_plan_settings.sill_height = 0.9
+    fits()
+
+    # Taller and wider in Drift: the same object and mesh, its material kept.
+    drawn = plan.symbol_of(window).objects[0]
+    mesh, paint = drawn.data, bpy.data.materials.new("Paint")
+    mesh.materials.append(paint)
+
+    def taller(data):
+        data["walls"][0]["openings"][2]["height"] = 1.4
+
+    f.drift(taller)
+    fits()
+    assert plan.symbol_of(window).objects[0].data == mesh and mesh.materials[0] == paint
+    f.back()
+
+    # A model for every single door, and another for a type of it, which that goes by first.
+    def model(name):
+        made = bpy.data.collections.new(name)
+        made.objects.link(bpy.data.objects.new(name, bpy.data.meshes.new(name)))
+        return made
+
+    single, narrow, paired = model("Panel door"), model("Narrow door"), model("Pair")
+    assert [c.name for c in openings.models_for(door)] == ["Door – Single Swing"]
+    family, kind = openings.models_for(inner)
+    assert kind.name == "Door – Single Swing · 760 × 2080", kind.name
+    assert {"Model", "Model for This Type", "Wall Height"} <= set(panel(inner)), panel(inner)
+    assert "Model for This Type" not in panel(door)
+    family.drift_model = single
+    assert door.instance_collection == inner.instance_collection == single
+    assert double.instance_collection != single and window.instance_collection != single
+    kind.drift_model = narrow
+    assert door.instance_collection == single and inner.instance_collection == narrow
+    openings.models_for(double)[0].drift_model = paired
+    kind.drift_model = None
+
+    def another(data):
+        group = data["walls"][0]
+        first = group["openings"][0]
+        group["openings"].append(dict(first, id="o99", mark="D09"))
+        group["openings"][-1]["symbol"] = dict(first["symbol"], at=[2.7, 0.1])
+        first["symbol"]["at"] = [1.8, 0.1]
+
+    bpy.ops.ed.undo_push(message="Models")
+    f.drift(another)
+    assert door.instance_collection == inner.instance_collection == single
+    assert near(door.location, (1.8, 0.1, 0.0)) and door.scale.x == 1.0, "not scaled to fit"
+    assert f.part("opening o99").instance_collection == single
+    # What the update made is a step of its own to undo.
+    bpy.ops.ed.undo()
+    ctx.view_layer.update()
+    assert not f.parts("opening o99")
+    for _ in range(3):
+        ui.auto_reload()
+    assert not f.parts("opening o99")
+    (f.root,) = plan.roots()
+    door, inner = f.part("opening o4"), f.part("opening o5")
+    single = bpy.data.collections["Panel door"]
+    assert door.instance_collection == inner.instance_collection == single
+    f.back()
+    assert openings.models_for(door)[0].drift_model == single
+
+    # Duplicated here, it is the user's; deleted in Drift, hidden; and its wall held, as it was.
+    mine = door.copy()
+    ctx.scene.collection.objects.link(mine)
+    f.drift(lambda data: data["walls"][0]["openings"].pop(0))
+    assert door.hide_viewport and not mine.hide_viewport and plan.PLAN not in mine
+    f.back()
+    assert f.part("opening o4") == door and not door.hide_viewport
+    f.drift(lambda data: data.update(held=["w3"]) or data["walls"].pop(1))
+    bow = f.part("opening o7")
+    assert not bow.hide_viewport and not plan.gone(f.root)
+    f.drift(lambda data: data.pop("held"))
+    assert bow.hide_viewport
+    assert bpy.ops.drift.clear_gone.poll() and plan.clear_gone(f.root) == 3, "it, its wall, its symbol"
+    f.back()
+    assert f.part("opening o7")
+    # Deleted here, it stays deleted until Reload All.
+    bpy.data.objects.remove(f.part("opening o6"))
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    assert not f.parts("opening o6")
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert f.part("opening o6")
+    family = openings.models_for(f.part("opening o4"))[0]
+    family.drift_model = None
+    openings.models_for(f.part("opening o10"))[0].drift_model = None
+    ctx.view_layer.update()
+    fits()
+
+    # In millimetres, and from a file that doesn't say what is in them.
+    ctx.scene.unit_settings.scale_length = 0.001
+    f.back()
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    ctx.view_layer.update()
+    fits()
+
+    def older(data):
+        for group in data["walls"]:
+            for o in group["openings"]:
+                o.pop("symbol", None)
+
+    f.drift(older)
+    assert f.part("opening o4").hide_viewport and not f.walls("w1", "w2").hide_viewport
+    shutil.rmtree(f.dir)
+
+
 def faults():
     """One bad file is said once, and nothing else stops following."""
     f = Following()
@@ -995,6 +1195,10 @@ def faults():
         lambda d: d["rooms"][0]["outline"].update(outer=None),
         lambda d: d["rooms"][0]["outline"]["outer"].update(knots=[]),
         lambda d: d["walls"][0]["openings"][0].update(rooms="h1"),
+        lambda d: d["walls"][0]["openings"][0].update(symbol=None),
+        lambda d: d["walls"][0]["openings"][0]["symbol"].update(jamb=[0.1]),
+        lambda d: d["walls"][0]["openings"][0]["symbol"].pop("mirror"),
+        lambda d: d["walls"][0]["openings"][1]["symbol"].update(type=5),
     )
     for change in breaks:
         f.back()
@@ -1111,6 +1315,7 @@ def everything():
         owned()
         kept()
         floors()
+        doors()
         faults()
     finally:
         drift_profiles.unregister()

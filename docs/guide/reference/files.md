@@ -195,7 +195,9 @@ drawing's coordinates. It holds:
 - `copies`: each copy's block, place, angle, scale, mirroring and layer.
 - `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
   kind, mark, width, height and the two stretches of wall face it took out, with the rooms on either side
-  of it.
+  of it. A door or a window also has a `symbol`: its family, type and layer, its leaf and jamb sizes, its
+  hand and the face it swings to, and where it stands: the hinge jamb on that face, the angle of the wall
+  there (a curved wall's chord), whether it is mirrored, and the opening's width and depth.
 - `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
   it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
 - `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which

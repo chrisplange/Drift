@@ -13,7 +13,7 @@ use drift_core::BlockItem;
 use drift_edit::block_files::BlockFile;
 
 use super::block_files_ui::{holds_blocks, read_blocks};
-use super::blocks_ui::{Tile, tile_rows};
+use super::blocks_ui::{Tile, picked_type, tile_list, type_items, type_menu};
 use crate::app::document::FolderFor;
 use crate::*;
 
@@ -427,7 +427,7 @@ impl DriftApp {
             .map(str::to_owned)
             .collect();
         let title = drift_platform::file_name(folder);
-        type Row<'a> = (&'a Found, &'a Arc<Shown>, &'a Look);
+        type Row<'a> = (&'a Found, &'a Arc<Shown>, Vec<&'a Look>);
         let mut by_category: BTreeMap<&str, Vec<Row<'_>>> = BTreeMap::new();
         let (mut waiting, mut blocks) = (0, 0);
         let mut bad: Vec<String> = Vec::new();
@@ -446,20 +446,24 @@ impl DriftApp {
             if search.is_empty() && only.as_deref().is_some_and(|c| c != f.category) {
                 continue;
             }
-            let mut any = false;
-            for look in &shown.looks {
-                let ty = look.ty.as_deref().unwrap_or_default();
-                let hay = format!("{} {} {ty} {} {title}", f.name, shown.block, f.category)
-                    .to_lowercase();
-                if words.iter().all(|w| hay.contains(w)) {
-                    by_category
-                        .entry(&f.category)
-                        .or_default()
-                        .push((f, shown, look));
-                    any = true;
-                }
+            // (Its types that match, on one tile.)
+            let looks: Vec<&Look> = shown
+                .looks
+                .iter()
+                .filter(|look| {
+                    let ty = look.ty.as_deref().unwrap_or_default();
+                    let hay = format!("{} {} {ty} {} {title}", f.name, shown.block, f.category)
+                        .to_lowercase();
+                    words.iter().all(|w| hay.contains(w))
+                })
+                .collect();
+            if !looks.is_empty() {
+                by_category
+                    .entry(&f.category)
+                    .or_default()
+                    .push((f, shown, looks));
+                blocks += 1;
             }
-            blocks += usize::from(any);
         }
         let mut refresh = false;
         ui.horizontal(|ui| {
@@ -502,6 +506,7 @@ impl DriftApp {
             .on_hover_text(bad.join("\n"));
         }
         let mut asked = None;
+        let mut remember = None;
         for (category, files) in &by_category {
             if !category.is_empty() {
                 ui.add_space(4.0);
@@ -512,33 +517,57 @@ impl DriftApp {
                         .color(ui.visuals().weak_text_color()),
                 );
             }
+            // Each file's types, and the one a click places: the last picked on its tile,
+            // else its first.
+            let types: Vec<(Vec<&str>, usize)> = files
+                .iter()
+                .map(|(f, _, looks)| {
+                    let types: Vec<&str> = looks
+                        .iter()
+                        .map(|look| look.ty.as_deref().unwrap_or("No type"))
+                        .collect();
+                    let current = picked_type(&self.block_picks, &f.path.to_string_lossy(), || {
+                        types.iter().copied()
+                    });
+                    (types, current)
+                })
+                .collect();
             // (Named as the file: a block's own name may be another.)
             let captions: Vec<String> = files
                 .iter()
-                .map(|(f, _, look)| match &look.ty {
-                    Some(ty) => format!("{} · {ty}", f.name),
-                    None => f.name.clone(),
+                .map(|(f, _, looks)| match &looks[..] {
+                    [Look { ty: Some(ty), .. }] => format!("{} · {ty}", f.name),
+                    _ => f.name.clone(),
                 })
                 .collect();
             let tiles: Vec<Tile<'_>> = files
                 .iter()
                 .zip(&captions)
-                .map(|((_, _, look), caption)| Tile {
+                .zip(&types)
+                .map(|(((_, _, looks), caption), (types, current))| Tile {
                     name: caption,
-                    items: &look.items,
+                    items: &looks[*current].items,
                     caption,
                     outlined: false,
+                    ty: (types.len() > 1).then(|| types[*current]),
                 })
                 .collect();
-            tile_rows(ui, &tiles, 62.0, |i, response| {
-                let (f, shown, look) = &files[i];
+            tile_list(ui, &tiles, self.block_tiles, |i, response, button| {
+                let ((f, shown, looks), (types, current)) = (&files[i], &types[i]);
                 let mut ask = |what| asked = Some((f.path.clone(), what));
+                let place = || Asked::Place(looks[*current].ty.clone());
+                let mut picked = type_menu(button.as_ref(), types, *current);
                 if response.clicked() {
-                    ask(Asked::Place(look.ty.clone()));
+                    ask(place());
                 }
                 response.context_menu(|ui| {
                     if ui.button("Place").clicked() {
-                        ask(Asked::Place(look.ty.clone()));
+                        ask(place());
+                    }
+                    if types.len() > 1 {
+                        ui.menu_button("Place type", |ui| {
+                            picked = picked.or(type_items(ui, types, *current));
+                        });
                     }
                     if shown.several && ui.button("Choose a block in it…").clicked() {
                         ask(Asked::Choose);
@@ -547,12 +576,18 @@ impl DriftApp {
                         ask(Asked::Open);
                     }
                 });
+                if let Some(i) = picked {
+                    ask(Asked::Place(looks[i].ty.clone()));
+                    let path = f.path.to_string_lossy().into_owned();
+                    remember = Some((path, types[i].to_owned()));
+                }
                 response.on_hover_text(format!(
                     "{}\nClick to place copies; right-click for more",
                     f.path.display()
                 ));
             });
         }
+        self.block_picks.extend(remember);
         if refresh {
             state.rescan();
         }

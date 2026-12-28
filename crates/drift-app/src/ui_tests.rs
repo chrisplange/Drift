@@ -5452,6 +5452,15 @@ fn group_and_rotate_on_the_canvas() {
     assert!(!h.state().tool.is_modal());
 }
 
+/// Pick a type from the menu of a tile of the Blocks panel, which starts placing it.
+fn place_type(h: &mut Harness<'_, DriftApp>, tile: &str, ty: &str) {
+    h.get_by_label_contains(&format!("Type of {tile}: "))
+        .click();
+    h.run();
+    h.get_by_label(ty).click();
+    h.run();
+}
+
 #[test]
 fn furniture_blocks_place_edit_and_export() {
     let Some(mut h) = harness() else { return };

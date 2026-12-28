@@ -605,9 +605,8 @@ fn blocks() {
     h.state_mut().show_panel(Panel::Blocks);
     h.state_mut().library_category = Some(library::Category::Furniture);
     h.run();
-    // The bed from its tile: it's added and placed against the head wall.
-    h.get_by_label("Bed – Queen with Nightstands").click();
-    h.run();
+    // The bed from its tile's sizes: it's added and placed against the head wall.
+    place_type(&mut h, "Bed – Two Pillows with Nightstands", "Queen");
     click_world(&mut h, DVec2::new(w / 2.0, d));
     h.key_press(Key::Escape);
     h.run();

@@ -205,17 +205,26 @@ to drawing**, **Fill drawing area**, **Move to sheet**,
 
 ## Blocks
 
+The search field and the library's category stay at the top while the blocks scroll:
+
+- A search field, over the whole library, your library folders and the drawing's own blocks.
+- **⋯** beside it:
+  - **Insert from file…**: a `.drift`, DWG or DXF file as a block.
+  - **Library folders…** opens **Preferences → Blocks** (desktop only).
+  - **Add all** adds every library block shown, in every size, without placing them.
+  - **Thumbnails**: **Small** (a list), **Medium** or **Large**.
+- The library's category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
+  **Lighting**, **Laundry and utility**, or all of them).
+
+Under them:
+
 - **New block** (a name and **Make**), when something is picked. **Make** then asks for
   the base point: click a snap point, or press Enter for the middle.
-- A search field, over the whole library, your library folders and the drawing's own blocks.
-- **Insert from file…**: a `.drift`, DWG or DXF file as a block. **Library folders…** opens
-  **Preferences → Blocks**.
+- The library's blocks, a tile for each. Click a tile to add the block (once) and place
+  copies; a block already in the drawing is outlined. A block that comes in several sizes
+  says which it places: click the size for the others. The tile keeps the size you pick.
 - Each **library folder** (desktop only): its files as tiles, by category (the folders inside it), with
   **Refresh** and a note of any file left out. Click a tile to place the block.
-- **Library:** a category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
-  **Laundry and utility**, or all of them), its families and their sizes as tiles. Click a
-  tile to add that block (once) and place copies; a tile already in the drawing is
-  outlined. **Add all** adds every block shown without placing them.
 
 A block's name, base point, **Blender profile** mark, **Select all copies**, **Save block as…** and **Replace from file…** are in the
 **Inspector**, with a copy of it picked.

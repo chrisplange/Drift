@@ -626,6 +626,7 @@ impl DriftApp {
                                 &b.block.name
                             },
                             outlined: false,
+                            ty: None,
                         }
                     })
                     .collect();
@@ -634,7 +635,7 @@ impl DriftApp {
                     .max_height(room)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        tile_rows(ui, &tiles, 88.0, |i, response| {
+                        tile_rows(ui, &tiles, 88.0, |i, response, _| {
                             if response.clicked() {
                                 chosen = Some(i);
                             }

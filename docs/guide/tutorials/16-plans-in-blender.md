@@ -115,12 +115,15 @@ its own drawing.
   go from it. Untick it to stack the plan again.
 - **To change the order**, select a storey and use the arrows beside it in the list, which has the highest at
   the top.
+- **To rename the building**, type the new name on each of its storeys. They keep their order, whichever you
+  start with. Until you have done the last one, they are two buildings, each standing on the ground.
 - **Move a storey sideways** as you like: it stays there. Raised or lowered by hand, it stays that far off
   its level, and the tab says how far. Tick or untick **Floor Level** to put it back.
 - **Delete a storey's** plan and those above it come down. Clear its **Building** and it stays where it is,
   a plan on its own.
 
-A building is of one scene. There is no thickness between storeys but what you type.
+A building is of the plans that share a scene: one with the same name in another scene is another building.
+There is no thickness between storeys but what you type.
 
 ## 5. Put models in place of symbols
 

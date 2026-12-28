@@ -80,6 +80,10 @@ SCALE = "drift_unit_scale"
 SAID = "drift_wall_height"
 # The root: the level it was put at, as a storey of a building.
 LEVEL = "drift_level"
+# The root: the building it is in, as last looked at, and the one it was in before, with its number
+# there: what is renamed on one storey after another is still one building.
+BUILDING = "drift_building"
+CAME_FROM = "drift_came_from"
 # The root: what the file had when last loaded (what isn't here any more was deleted here), and
 # the sills windows were given, by opening, through whatever becomes of their walls.
 KNOWN = "drift_known"
@@ -91,7 +95,7 @@ HIDDEN = "drift_hidden"
 
 OURS = (
     PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
-    SAID, LEVEL, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
+    SAID, LEVEL, BUILDING, CAME_FROM, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
     materials.LOOK,
 )
 

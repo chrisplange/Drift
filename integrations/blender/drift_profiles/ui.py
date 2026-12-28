@@ -147,7 +147,7 @@ def building_changed(self, _context):
 
 
 def buildings_there(_self, _context, _text):
-    return sorted({name for _, name in storeys.buildings()})
+    return sorted({name for name, _ in storeys.buildings()})
 
 
 def level_changed(self, _context):

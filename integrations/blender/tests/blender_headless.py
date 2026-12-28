@@ -1337,6 +1337,48 @@ def stacked():
     ui.auto_reload()
     assert at() == [0.0, 2.6, 5.1]
 
+    # Renamed on one storey after another, from the top, the bottom or the middle: in the same order,
+    # and among what is there already, on top.
+    for order, name in ((2, 1, 0), "Home"), ((0, 1, 2), "Villa"), ((1, 2, 0), "House"):
+        for i in order:
+            settings(("Plan", "First", "Attic")[i]).building = name
+        assert at() == [0.0, 2.6, 5.1], (order, at())
+    settings("First").building = "Barn"
+    for name in ("Attic", "Plan"):
+        settings(name).building = "Barn"
+    assert at() == [0.0, 2.6, 5.1]
+    # It is one building no more: the next to come in goes on top, whatever it was before.
+    settings("Plan").building = "House"
+    settings("Plan").building = "Barn"
+    assert at() == [4.9, 0.0, 2.5], at()
+    # (With what the timer has seen: a plan stacked before that was kept.)
+    for name in ("Plan", "First", "Attic"):
+        del root(name)[plan.BUILDING]
+    ui.auto_reload()
+    for name in ("Attic", "First", "Plan"):
+        settings(name).building = "House"
+    assert at() == [4.9, 0.0, 2.5], at()
+    for _ in range(2):
+        storeys.move(root("Plan"), -1)
+    assert at() == [0.0, 2.6, 5.1]
+
+    # One that is in another scene too stands where it does, whichever is showing; and plans that share
+    # no scene but with it are of its building.
+    other = bpy.data.scenes.new("Another")
+    other.collection.children.link(bpy.data.collections["First"])
+    before = [r.location.z for r in map(root, ("Plan", "First", "Attic"))]
+    for scene in (other, ctx.scene):
+        with ctx.temp_override(scene=scene):
+            storeys.stack()
+            assert [r.location.z for r in map(root, ("Plan", "First", "Attic"))] == before
+    attic = bpy.data.collections["Attic"]
+    ctx.scene.collection.children.unlink(attic)
+    other.collection.children.link(attic)
+    ui.auto_reload()
+    assert [r.name for r in storeys.storeys_of(root("Attic"))] == ["Plan", "First", "Attic"]
+    ctx.scene.collection.children.link(attic)
+    bpy.data.scenes.remove(other)
+
     # Another scale: each is at its level again once its sizes are, with one typed the same height.
     settings("First").level = 3.0
     ctx.scene.unit_settings.scale_length = 0.01

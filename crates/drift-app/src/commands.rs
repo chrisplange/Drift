@@ -103,6 +103,8 @@ pub(crate) enum Command {
     SelectDimensionChain,
     /// A whole grid at once, from the spaces between its lines.
     GridSystem,
+    /// The picked lines made grid lines, named on from those there are.
+    MakeGridLines,
     /// On a sheet: the next clicks add a point to the picked dimension's chain.
     AddChainPoint,
     /// On a sheet: the next clicks take a point out of it.
@@ -489,6 +491,8 @@ pub(crate) enum When {
     JoinableCorners,
     /// One straight line or block copy picked, or one set as the coordinate base.
     CoordinateBase,
+    /// A line picked that could be a grid line: not a wall's, and not one already.
+    LinesForGrid,
     /// Two or more closed shapes picked. (Or things that can't be combined with them: it says
     /// why when it is run.)
     ClosedShapes,
@@ -583,6 +587,9 @@ impl When {
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
             When::CoordinateBase => app.base_to_set().is_some() || app.base_axes().is_some(),
+            When::LinesForGrid => {
+                !app.drawing.view.sheet_preview && !ed.lines_for_grid().is_empty()
+            }
             When::ClosedShapes => app.can_combine() != Err(drift_edit::combine::NoCombine::Few),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
@@ -638,6 +645,7 @@ impl When {
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
             When::CoordinateBase => "Pick one straight line or block copy",
+            When::LinesForGrid => "Pick some lines first",
             When::ClosedShapes => "Pick two or more closed shapes",
             When::WeldToActive => "Pick two or more points, the one to weld to last",
             When::WeldPoints => "Pick two or more points",
@@ -2876,6 +2884,15 @@ fn table() -> Vec<Spec> {
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        Spec::new(
+            "annotate.make_grid_lines",
+            C::Annotate,
+            K::MakeGridLines,
+            "Make grid lines",
+            "Name the picked lines: each becomes a center line with its name in a bubble",
+        )
+        .when(When::LinesForGrid)
+        .words("grid line convert picked column axis bubble name"),
         Spec::new(
             "annotate.grid_system",
             C::Annotate,

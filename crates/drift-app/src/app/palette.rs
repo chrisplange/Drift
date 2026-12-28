@@ -354,6 +354,7 @@ impl DriftApp {
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
             Command::GridSystem => self.open_grid_system(),
+            Command::MakeGridLines => self.make_picked_grid_lines(now),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),
             Command::HideAnnotations => {

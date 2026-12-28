@@ -712,7 +712,7 @@ impl DriftApp {
             return;
         };
         self.drawing.editor.set_current_layer(layer);
-        self.show_panel(crate::dock::Panel::Layers);
+        self.open_panel(crate::dock::Panel::Layers);
         let list = &mut self.drawing.layer_list;
         if !name
             .to_lowercase()

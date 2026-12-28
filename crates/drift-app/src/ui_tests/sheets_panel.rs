@@ -622,7 +622,10 @@ fn add_view_from_the_model_stays_on_the_model() {
 }
 
 /// Views of the model on no sheet, 60 by 40 mm on paper at 1:10, named `names`.
-fn loose_views(h: &mut Harness<'_, DriftApp>, names: &[&str]) -> Vec<drift_core::ViewId> {
+pub(super) fn loose_views(
+    h: &mut Harness<'_, DriftApp>,
+    names: &[&str],
+) -> Vec<drift_core::ViewId> {
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     let ids = names

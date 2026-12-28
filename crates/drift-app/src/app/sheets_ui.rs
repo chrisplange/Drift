@@ -889,6 +889,8 @@ pub(crate) struct ViewsList {
     pub(crate) anchor: Option<ViewId>,
     /// Deleting the picked ones is waiting for a yes (some are on sheets).
     pub(crate) confirm_delete: bool,
+    /// Open the list, if it is folded, when it is next drawn.
+    pub(crate) reveal: bool,
 }
 
 impl ViewsList {
@@ -5159,11 +5161,21 @@ impl DriftApp {
         };
     }
 
+    /// Bring the Views list into sight, opening its panel and the list itself if they are
+    /// folded: for a command that makes a view, or that sends the user to the list.
+    pub(crate) fn show_views_list(&mut self) {
+        self.open_panel(crate::dock::Panel::Sheets);
+        self.drawing.views_list.reveal = true;
+    }
+
     /// The Sheets panel's Views section: every view of the model, with the sheets it is on,
     /// narrowed by the filter. Click picks one (its crop shows its grips on the canvas),
     /// Shift/Ctrl-click picks several, double-click zooms to one, and dragging the picked
     /// ones onto a sheet (its row or the paper) places them there.
     fn model_views_section(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.drawing.views_list.reveal) {
+            theme::open_fold(ui, "views_list");
+        }
         if !theme::fold_header(ui, "views_list", "Views", true) {
             // (Several picked are let go of, so Delete never takes views that aren't
             // listed. The drawing's picked view stays: its crop is on the canvas.)

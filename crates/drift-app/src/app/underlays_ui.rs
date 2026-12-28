@@ -77,7 +77,7 @@ impl DriftApp {
                     msg.push_str(&format!("; skipped {}", report.skipped));
                 }
                 self.set_status(msg, false, now);
-                self.show_panel(crate::dock::Panel::Layers);
+                self.open_panel(crate::dock::Panel::Layers);
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
             Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),

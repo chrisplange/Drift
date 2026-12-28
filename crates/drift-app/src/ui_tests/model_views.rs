@@ -2607,3 +2607,40 @@ fn the_dialogs_scroll_bar_moves_nothing_sideways() {
         assert!(bars(&h) > 0, "it scrolls");
     }
 }
+
+/// A warning that comes as a cut is dragged leaves the options where they were, the first time
+/// too: it is under them.
+#[test]
+fn a_warning_about_a_cut_moves_nothing() {
+    use drift_io::model::Side;
+    const DEPTH: &str = "Depth of the section from the front";
+    let Some(mut h) = harness_sized(1920.0, 1080.0) else {
+        return;
+    };
+    // The bracket without a facet that only a cut toward its back goes through.
+    let mut stl = BRACKET.to_vec();
+    let facets = (stl.len() - 84) / 50;
+    let facet = 84 + 56 * 50;
+    stl.drain(facet..facet + 50);
+    stl[80..84].copy_from_slice(&u32::try_from(facets - 1).unwrap().to_le_bytes());
+    h.state_mut().begin_model("bracket.stl", &stl, None, 0.0);
+    h.run();
+    pending_mut(&mut h).options.sides = [Side::Front, Side::SectionFront].into();
+    h.run();
+    let gaps = |h: &Harness<'_, DriftApp>| h.query_by_label_contains("has gaps").is_some();
+    assert!(!gaps(&h), "none where it cuts to begin with");
+    let mut seen = Vec::new();
+    let before = h.get_by_label(DEPTH).rect();
+    for k in 0..=20 {
+        pending_mut(&mut h)
+            .options
+            .cuts
+            .insert(Side::SectionFront, f64::from(k) / 20.0);
+        for frame in 0..3 {
+            h.run_steps(1);
+            assert_eq!(h.get_by_label(DEPTH).rect(), before, "{k}, frame {frame}");
+        }
+        seen.push(gaps(&h));
+    }
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+}

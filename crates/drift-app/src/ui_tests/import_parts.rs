@@ -408,7 +408,6 @@ fn text_left_out_of_a_held_block_is_said() {
     assert!(h.query_by_label_contains(said).is_none());
     click(&mut h, "TAG");
     assert!(h.query_by_label_contains(said).is_some());
-    save_png("rev_text_block.png", &mut h);
     // As geometry it does.
     click(&mut h, "Editable geometry");
     assert!(h.query_by_label_contains(said).is_none());
@@ -460,4 +459,28 @@ fn a_library_folders_drawing_asks_in_the_same_dialog() {
     place(&mut h, DVec2::ZERO);
     assert_eq!(copies(&h), [(80, 30)]);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Choosing what it comes in as makes the dialog taller or shorter, and leaves the choices
+/// under the pointer.
+#[test]
+fn the_choices_stay_put_as_the_dialog_grows_and_shrinks() {
+    let Some(mut h) = harness_sized(1280.0, 800.0) else {
+        return;
+    };
+    begin(&mut h, "shop.dxf", &shop(), ImportAs::Geometry);
+    let at = |h: &Harness<'static, DriftApp>| h.get_by_label("New drawing").rect();
+    let foot = |h: &Harness<'static, DriftApp>| h.get_by_label("Cancel").rect().bottom();
+    let (before, tall) = (at(&h), foot(&h));
+    for label in ["Block to place", "Underlay to trace", "Editable geometry"] {
+        h.get_by_label(label).click();
+        for frame in 0..5 {
+            h.run_steps(1);
+            assert_eq!(at(&h), before, "{label}, frame {frame}");
+        }
+        assert!(foot(&h) <= tall, "all of it in the window");
+    }
+    h.get_by_label("Block to place").click();
+    h.run_steps(3);
+    assert!(foot(&h) < tall - 40.0, "shorter, with less to choose");
 }

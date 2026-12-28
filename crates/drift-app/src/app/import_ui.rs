@@ -226,8 +226,8 @@ pub(crate) struct PendingImport {
     part_read: Option<(CadPart, DxfImport)>,
     /// How the views of a 3D model are laid out.
     angle: Angle,
-    /// How high the dialog was in the last frame.
-    tall: f32,
+    /// Where the dialog is.
+    top: theme::DialogTop,
 }
 
 impl PendingImport {
@@ -529,7 +529,7 @@ impl DriftApp {
             part: CadPart::Whole,
             part_read: None,
             angle: self.new_drawing.projection,
-            tall: 0.0,
+            top: theme::DialogTop::default(),
         });
     }
 
@@ -574,7 +574,9 @@ impl DriftApp {
         };
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
-        let modal = egui::Modal::new(egui::Id::new("vector_import"))
+        let modal = pending
+            .top
+            .modal(ctx, egui::Id::new("vector_import"))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(440.0);
@@ -617,13 +619,7 @@ impl DriftApp {
                     }
                 });
             });
-        // (It is centered by its last height: drawn once more when that changes, or it would
-        // move from under the next click.)
-        let tall = modal.response.rect.height();
-        if (tall - pending.tall).abs() > 0.5 {
-            pending.tall = tall;
-            ctx.request_repaint();
-        }
+        pending.top.drawn(ctx, modal.response.rect);
         if modal.should_close() && choice.is_none() {
             choice = Some(Choice::Cancel);
         }

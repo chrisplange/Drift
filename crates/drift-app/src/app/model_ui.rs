@@ -77,8 +77,8 @@ pub(crate) struct PendingModel {
     /// And the cuts' lines on it.
     #[cfg(test)]
     lines: Vec<SheetCut>,
-    /// How tall the dialog was drawn last.
-    tall: f32,
+    /// Where the dialog is.
+    top: theme::DialogTop,
     /// How tall its scrolled part has been at most, in a window of that size.
     tallest: (egui::Vec2, f32),
 }
@@ -1006,7 +1006,7 @@ impl DriftApp {
                     shown: None,
                     #[cfg(test)]
                     lines: Vec::new(),
-                    tall: 0.0,
+                    top: theme::DialogTop::default(),
                     tallest: (egui::Vec2::ZERO, 0.0),
                 });
             }
@@ -1150,7 +1150,9 @@ impl DriftApp {
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
-        let modal = egui::Modal::new(egui::Id::new("model_import"))
+        let modal = pending
+            .top
+            .modal(ctx, egui::Id::new("model_import"))
             .frame(frame)
             .show(ctx, |ui| {
                 let width = (window.x - 64.0).clamp(280.0, 860.0);
@@ -1219,13 +1221,7 @@ impl DriftApp {
         // (A cut is one step however far it was dragged: noted once the pointer lets go.)
         // (Nor while a number is being typed, which changes it at each key.)
         pending.settle_cuts(ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused());
-        // It takes a few frames to find its height: drawn until it has, or its buttons would
-        // move from under the first click.
-        let tall = modal.response.rect.height();
-        if (tall - pending.tall).abs() > 0.5 {
-            pending.tall = tall;
-            ctx.request_repaint();
-        }
+        pending.top.drawn(ctx, modal.response.rect);
         if modal.should_close() && choice.is_none() {
             choice = Some(false);
         }

@@ -79,3 +79,41 @@ fn the_rails_tiles_stay_put_when_it_scrolls() {
         assert!(tile.right() <= bar.left() + 0.5, "{tile:?} under {bar:?}");
     }
 }
+
+/// Preferences is as wide on every page, whatever keys a command has: the pages down its side
+/// stay under the pointer.
+#[test]
+fn preferences_is_as_wide_on_every_page() {
+    use crate::app::start_ui::PrefsPage;
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    // A page's row in the list, and the button at the window's right.
+    let placed = |h: &Harness<'_, DriftApp>| {
+        ["Experimental", "Close window"].map(|l| h.get_by_label(l).rect().x_range())
+    };
+    let mut before = None;
+    for page in PrefsPage::GROUPS.iter().copied().flatten() {
+        h.state_mut().show_preferences(&ctx, *page);
+        h.run_steps(4);
+        assert_eq!(placed(&h), *before.get_or_insert(placed(&h)), "{page:?}");
+    }
+    // Redo's second key changed for a longer one: a preset of the user's own, whose buttons are
+    // beside it, and a row with Reset, which is clear of the button for another key.
+    h.state_mut().show_preferences(&ctx, PrefsPage::Input);
+    h.run_steps(4);
+    let change = "Change Redo key Ctrl+Y";
+    if h.query_by_label(change).is_none() {
+        return; // (A Mac's keys are written otherwise.)
+    }
+    h.get_by_label(change).click_accesskit();
+    h.run_steps(2);
+    let held = EguiModifiers::COMMAND | EguiModifiers::SHIFT;
+    h.key_press_modifiers(held, egui::Key::F9);
+    h.run_steps(4);
+    assert!(h.query_by_label("Reset all").is_some(), "its own preset");
+    let reset = h.get_by_label("Reset").rect();
+    for add in h.query_all_by_label("+").map(|n| n.rect()) {
+        assert!(!add.intersects(reset), "{add:?} under {reset:?}");
+    }
+    assert_eq!(Some(placed(&h)), before, "with a key changed");
+}

@@ -171,7 +171,7 @@ impl DriftApp {
         let _ = self.drawing.editor.doc.set_annotation(id, linked);
         self.drawing.editor.commit("Make view");
         self.pick_view_alone(last?);
-        self.show_panel(crate::dock::Panel::Sheets);
+        self.show_views_list();
         last
     }
 

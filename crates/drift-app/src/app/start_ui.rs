@@ -1308,7 +1308,7 @@ impl PrefsPage {
     /// The pages in the sidebar, in groups as Blender's are: the app, how it looks and works,
     /// input, and what is still taking shape.
     #[cfg(not(target_arch = "wasm32"))]
-    const GROUPS: &[&[PrefsPage]] = &[
+    pub(crate) const GROUPS: &[&[PrefsPage]] = &[
         &[PrefsPage::General],
         &[PrefsPage::Interface, PrefsPage::Editing, PrefsPage::Blocks],
         &[PrefsPage::Input],

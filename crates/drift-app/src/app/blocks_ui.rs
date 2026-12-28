@@ -421,8 +421,7 @@ pub(super) fn type_items(ui: &mut egui::Ui, types: &[&str], current: usize) -> O
         }
     };
     if types.len() > 14 {
-        let area = egui::ScrollArea::vertical().max_height(320.0);
-        theme::scroll(ui, area, |ui| list(ui));
+        theme::scroll(ui, egui::ScrollArea::vertical().max_height(320.0), list);
     } else {
         list(ui);
     }

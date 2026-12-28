@@ -1242,7 +1242,7 @@ impl DriftApp {
         if std::mem::take(&mut self.drawing.add_view_back_to_sheet) {
             self.show_sheet(Some(sheet));
             self.drawing.picked_view = Some(view);
-            self.show_panel(crate::dock::Panel::Sheets);
+            self.show_views_list();
         }
         true
     }

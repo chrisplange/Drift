@@ -197,150 +197,175 @@ impl DriftApp {
                 egui::Label::new(spec.title.trim_end_matches('…')).truncate(),
             )
             .on_hover_text(spec.does());
+            // (What doesn't fit goes on under itself: a row wider than the page would widen the
+            // window as this page is shown, or as a row waits for a key.)
+            let room = egui::vec2(ui.available_width(), 26.0);
+            let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.allocate_ui_with_layout(room, wrapped, |ui| {
+                self.key_row_keys(ui, page, spec, mac, &keys, changed);
+            });
+        });
+    }
 
-            // Waiting for a key: the modifiers held so far, and how to get out.
-            if let Some((id, _)) = page.recording
-                && id == spec.id
-            {
-                let held = ui.input(|i| i.modifiers);
-                let mut so_far = String::new();
-                if held.command {
-                    so_far.push_str(if mac { "⌘" } else { "Ctrl+" });
-                }
-                if held.shift {
-                    so_far.push_str("Shift+");
-                }
-                if held.alt {
-                    so_far.push_str("Alt+");
-                }
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0, theme::accent(dark)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        ui.label(format!("{so_far}… press a key"));
-                    });
-                ui.label(
-                    egui::RichText::new("Esc cancels · Backspace removes")
-                        .small()
-                        .weak(),
-                );
-                return;
+    /// The rest of [`Self::key_row`], after the name.
+    fn key_row_keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: &mut KeysPage,
+        spec: &'static Spec,
+        mac: bool,
+        keys: &[commands::Shortcut],
+        changed: bool,
+    ) {
+        let dark = ui.visuals().dark_mode;
+        // Waiting for a key: the modifiers held so far, and how to get out.
+        if let Some((id, _)) = page.recording
+            && id == spec.id
+        {
+            let held = ui.input(|i| i.modifiers);
+            let mut so_far = String::new();
+            if held.command {
+                so_far.push_str(if mac { "⌘" } else { "Ctrl+" });
             }
-
-            // A key someone else has: asked here, on the row.
-            if let Some((id, replacing, key)) = page.clash
-                && id == spec.id
-            {
-                match keymap::with(|m| m.clash(spec, key)) {
-                    Some(Clash::Command(other)) => {
-                        let only = keymap::with(|m| m.keys_of(other)).len() <= 1;
-                        ui.label(format!(
-                            "{} is {}'s{}.",
-                            key.text(mac),
-                            other.title.trim_end_matches('…'),
-                            if only { " only key" } else { "" }
-                        ));
-                        if ui
-                            .small_button("Reassign")
-                            .on_hover_text(format!(
-                                "Give {} to {}",
-                                key.text(mac),
-                                spec.title.trim_end_matches('…')
-                            ))
-                            .clicked()
-                        {
-                            self.change_keys(page, |m| m.assign(spec, key, replacing));
-                            page.clash = None;
-                        }
-                        if ui.small_button("Cancel").clicked() {
-                            page.clash = None;
-                        }
-                    }
-                    Some(Clash::Tools(what)) => {
-                        ui.label(format!("{} is kept for {what}.", key.text(mac)));
-                        if ui.small_button("Choose another").clicked() {
-                            page.clash = None;
-                            page.recording = Some((spec.id, replacing));
-                        }
-                        if ui.small_button("Cancel").clicked() {
-                            page.clash = None;
-                        }
-                    }
-                    None => page.clash = None,
-                }
-                return;
+            if held.shift {
+                so_far.push_str("Shift+");
             }
-
-            if !spec.assignable {
-                for k in &keys {
-                    theme::keycap(ui, &k.text(mac));
-                }
-                ui.label(egui::RichText::new("System clipboard key").small().weak());
-                return;
+            if held.alt {
+                so_far.push_str("Alt+");
             }
-            for k in &keys {
-                let cap = theme::keycap(ui, &k.text(mac));
-                let cap = ui
-                    .interact(cap.rect, cap.id.with("change"), egui::Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Click, then press the new key");
-                let name = format!(
-                    "Change {} key {}",
-                    spec.title.trim_end_matches('…'),
-                    k.text(mac)
-                );
-                cap.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone())
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, theme::accent(dark)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(format!("{so_far}… press a key"));
                 });
-                if cap.hovered() {
-                    ui.painter().rect_stroke(
-                        cap.rect.expand(1.0),
-                        4.0,
-                        egui::Stroke::new(1.0, theme::accent(dark)),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-                if cap.clicked() {
-                    page.recording = Some((spec.id, Some(*k)));
-                    page.clash = None;
-                }
-            }
-            let add = if keys.is_empty() { "Set key" } else { "+" };
-            if ui
-                .small_button(add)
-                .on_hover_text(if keys.is_empty() {
-                    "Then press the key"
-                } else {
-                    "Add another key: then press it"
-                })
-                .clicked()
-            {
-                page.recording = Some((spec.id, None));
-                page.clash = None;
-            }
-            if changed {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new("Esc cancels · Backspace removes")
+                    .small()
+                    .weak(),
+            );
+            return;
+        }
+
+        // A key someone else has: asked here, on the row.
+        if let Some((id, replacing, key)) = page.clash
+            && id == spec.id
+        {
+            match keymap::with(|m| m.clash(spec, key)) {
+                Some(Clash::Command(other)) => {
+                    let only = keymap::with(|m| m.keys_of(other)).len() <= 1;
+                    ui.label(format!(
+                        "{} is {}'s{}.",
+                        key.text(mac),
+                        other.title.trim_end_matches('…'),
+                        if only { " only key" } else { "" }
+                    ));
                     if ui
-                        .small_button("Reset")
-                        .on_hover_text("Back to the preset's keys")
+                        .small_button("Reassign")
+                        .on_hover_text(format!(
+                            "Give {} to {}",
+                            key.text(mac),
+                            spec.title.trim_end_matches('…')
+                        ))
                         .clicked()
                     {
-                        keymap::update(|m| m.reset(spec));
+                        self.change_keys(page, |m| m.assign(spec, key, replacing));
+                        page.clash = None;
                     }
-                });
+                    if ui.small_button("Cancel").clicked() {
+                        page.clash = None;
+                    }
+                }
+                Some(Clash::Tools(what)) => {
+                    ui.label(format!("{} is kept for {what}.", key.text(mac)));
+                    if ui.small_button("Choose another").clicked() {
+                        page.clash = None;
+                        page.recording = Some((spec.id, replacing));
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        page.clash = None;
+                    }
+                }
+                None => page.clash = None,
             }
-        });
+            return;
+        }
+
+        if !spec.assignable {
+            for k in keys {
+                theme::keycap(ui, &k.text(mac));
+            }
+            ui.label(egui::RichText::new("System clipboard key").small().weak());
+            return;
+        }
+        for k in keys {
+            let cap = theme::keycap(ui, &k.text(mac));
+            let cap = ui
+                .interact(cap.rect, cap.id.with("change"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Click, then press the new key");
+            let name = format!(
+                "Change {} key {}",
+                spec.title.trim_end_matches('…'),
+                k.text(mac)
+            );
+            cap.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone())
+            });
+            if cap.hovered() {
+                ui.painter().rect_stroke(
+                    cap.rect.expand(1.0),
+                    4.0,
+                    egui::Stroke::new(1.0, theme::accent(dark)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if cap.clicked() {
+                page.recording = Some((spec.id, Some(*k)));
+                page.clash = None;
+            }
+        }
+        let add = if keys.is_empty() { "Set key" } else { "+" };
+        if ui
+            .small_button(add)
+            .on_hover_text(if keys.is_empty() {
+                "Then press the key"
+            } else {
+                "Add another key: then press it"
+            })
+            .clicked()
+        {
+            page.recording = Some((spec.id, None));
+            page.clash = None;
+        }
+        if changed {
+            let reset = |ui: &mut egui::Ui| {
+                let button = ui.small_button("Reset");
+                if button.on_hover_text("Back to the preset's keys").clicked() {
+                    keymap::update(|m| m.reset(spec));
+                }
+            };
+            // At the right, where the keys leave it the room.
+            if ui.available_size_before_wrap().x > 60.0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), reset);
+            } else {
+                reset(ui);
+            }
+        }
     }
 
     /// The preset in use, to choose; the user's own renamed, reset or deleted.
     fn preset_row(&mut self, ui: &mut egui::Ui, page: &mut KeysPage) {
         let map = keymap::current();
+        // (The user's own has buttons beside it, which the page is no wider for.)
+        let own = matches!(map.active, Active::User(_));
+        let wide = if own { 150.0 } else { 220.0 };
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("keymap_preset")
                 .icon(theme::combo_icon)
                 .selected_text(map.active_name())
-                .width(220.0)
+                .width(wide)
                 .show_ui(ui, |ui| {
                     ui.label(egui::RichText::new("Built in").small().weak());
                     for b in BuiltIn::ALL {

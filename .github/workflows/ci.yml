@@ -104,7 +104,9 @@ jobs:
             echo "::notice::The macOS tests passed on $TESTED, which has the same contents; not run again."
           fi
           if [ "${{ github.event_name }}" = pull_request ] && command -v gh >/dev/null; then
-            files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only -R "${{ github.repository }}")
+            # (The list of files, not `gh pr diff`: GitHub refuses a diff over 20,000 lines. If the
+            # list can't be had, the tests run.)
+            files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --jq '.[].filename') || files=
             if [ -n "$files" ] && ! echo "$files" | grep -qv '\.md$'; then
               code=false
               echo "::notice::Only Markdown files changed; skipping the tests."

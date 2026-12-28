@@ -676,7 +676,24 @@ fn the_link_file_leaves_out_what_came_from_the_model() {
     let before = file_of(&ed);
     update(&mut ed, &model, b"1");
     let after = file_of(&ed);
-    assert_eq!((after.curves, after.walls), (before.curves, before.walls));
+    let was = (&before.curves, &before.walls);
+    assert_eq!((&after.curves, &after.walls), was);
+    // Nor the second part of a line of it that was split, which its record knows nothing of.
+    let line = |c: &&ModelCurve| c.shape.bounds().size().max_element() > 1000.0;
+    let curve = source(&ed).curves().find(line).unwrap().id.unwrap();
+    let middle = ed.doc.shape(curve).unwrap().bounds().center();
+    let piece = ed.split_at(curve, middle).unwrap();
+    assert!(source(&ed).curves().all(|c| c.id != Some(piece)));
+    let after = file_of(&ed);
+    assert_eq!((&after.curves, &after.walls), was);
+    // What the user draws beside it is sent.
+    let layer = ed.doc.get(curve).unwrap().layer;
+    ed.doc.begin();
+    let ends = [P(-9e4, 0.0), P(-9e4, 500.0)].map(|p| ed.doc.add_point(p));
+    let own = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    ed.doc.set_entity_layer(own, layer).unwrap();
+    ed.commit("Draw");
+    assert_eq!(file_of(&ed).curves.len(), before.curves.len() + 1);
 }
 
 /// The text of a model as the add-on writes it.

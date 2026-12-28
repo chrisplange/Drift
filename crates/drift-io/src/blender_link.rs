@@ -97,8 +97,8 @@ use std::path::{Path, PathBuf};
 use drift_core::blocks::AS_DRAWN;
 use drift_core::openings::FamilyKind;
 use drift_core::{
-    Annotation, BlockId, DVec2, Document, EntityId, FaceKey, FillKind, Hand, LayerId, LineKind,
-    Opening, OpeningId, Part, Shape, Station, Symbol, WallFace, WallId, arc_shape,
+    Annotation, BlockId, Bounds, DVec2, Document, EntityId, FaceKey, FillKind, Hand, LayerId,
+    LineKind, Opening, OpeningId, Part, Shape, Station, Symbol, WallFace, WallId, arc_shape,
 };
 use drift_geom::regions::{Edge, Loop as EdgeLoop, Region};
 use drift_geom::rooms::{RoomEdge, RoomShapes, RoomWalls, room_shapes_of};
@@ -414,6 +414,29 @@ pub fn unlink(drawing: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The views at marks that are drawn from the model: where each is, and the layers its lines are on.
+/// A line of one that was split is two, of which the record has only the one, so what is on
+/// those layers there is taken for the view's too.
+struct MarkViews(Vec<(Bounds, BTreeSet<LayerId>)>);
+
+impl MarkViews {
+    fn of(doc: &Document) -> Self {
+        let marks = doc.models().filter(|(_, m)| m.at_marks());
+        let views = marks.flat_map(|(_, m)| &m.views).filter_map(|v| {
+            let crop = doc.view(v.view?)?.crop();
+            let own = v.curves.iter().filter_map(|c| doc.get(c.id?));
+            Some((crop, own.map(|e| e.layer).collect()))
+        });
+        Self(views.collect())
+    }
+
+    fn have(&self, layer: LayerId, shape: &Shape) -> bool {
+        let b = shape.bounds();
+        let mut views = self.0.iter();
+        views.any(|(crop, layers)| layers.contains(&layer) && crop.contains(&b))
+    }
+}
+
 /// Each layer's solid curves, without the faces and centrelines of walls.
 fn curves(doc: &Document) -> Vec<LinkCurves> {
     // (A jamb is the wall's edge too, though it picks its opening.)
@@ -434,6 +457,7 @@ fn curves(doc: &Document) -> Vec<LinkCurves> {
     let drawn: BTreeSet<EntityId> = marks
         .flat_map(|(_, m)| m.curves().filter_map(|c| c.id))
         .collect();
+    let pieces = MarkViews::of(doc);
     let mut by_layer: BTreeMap<LayerId, Vec<Shape>> = BTreeMap::new();
     for (id, e) in doc.iter() {
         if e.style != LineKind::Solid
@@ -443,7 +467,9 @@ fn curves(doc: &Document) -> Vec<LinkCurves> {
         {
             continue;
         }
-        if let Some(shape) = doc.shape(id) {
+        if let Some(shape) = doc.shape(id)
+            && !pieces.have(e.layer, &shape)
+        {
             by_layer.entry(e.layer).or_default().push(shape);
         }
     }

@@ -3256,11 +3256,26 @@ impl Editor {
         Some(r.outer.curves().into_iter().map(|i| ids[i]).collect())
     }
 
+    /// The layer a new fill of `boundary` goes on: its boundary's, so a shape and its fill
+    /// are shown, hidden and exported together; the current layer where the boundary is on
+    /// more layers than one.
+    fn new_fill_layer(&self, boundary: &[EntityId]) -> LayerId {
+        let mut layers = boundary
+            .iter()
+            .filter_map(|id| self.doc.get(*id))
+            .map(|e| e.layer);
+        match layers.next() {
+            Some(first) if layers.all(|l| l == first) => first,
+            _ => self.doc.current_layer(),
+        }
+    }
+
     /// Fill the closed area around `p` with the current fill style, and select the fill.
     pub fn add_fill_at(&mut self, p: DVec2) -> Result<FillId, String> {
         let boundary = self
             .boundary_at(p)
             .ok_or("Click inside a closed area to fill it")?;
+        let layer = self.new_fill_layer(&boundary);
         let mut fill = Fill::new(boundary, p, FillKind::Solid);
         self.prefs.fill_style.apply(&mut fill);
         // Inside a shape drawn as one (the area is its inside): the fill is the shape's.
@@ -3293,7 +3308,7 @@ impl Editor {
             id
         } else {
             self.doc.begin();
-            let id = self.doc.add_fill(fill);
+            let id = self.doc.add_fill_on(fill, layer);
             let label = match self.prefs.fill_style.kind {
                 FillKind::Solid | FillKind::Paper => "Fill",
                 FillKind::Hatch(_) => "Hatch",
@@ -3325,7 +3340,8 @@ impl Editor {
             let mut fill = Fill::new(curves.to_vec(), seed, FillKind::Solid);
             fill.path = Some(path);
             self.prefs.fill_style.apply(&mut fill);
-            self.doc.add_fill(fill);
+            let layer = self.new_fill_layer(curves);
+            self.doc.add_fill_on(fill, layer);
         }
         Some(path)
     }
@@ -4538,6 +4554,34 @@ mod tests {
         assert!(ed.fill_shapes()[&id].lost);
         ed.undo();
         assert!(!ed.fill_shapes()[&id].lost);
+    }
+
+    /// A new fill is on its boundary's layer, whatever the current one is; where the boundary
+    /// is on two layers, on the current one.
+    #[test]
+    fn a_new_fill_goes_on_its_boundarys_layer() {
+        let (mut ed, lines) = plate();
+        let walls = ed.add_layer("Walls");
+        let notes = ed.add_layer("Notes");
+        ed.doc.begin();
+        for id in &lines {
+            ed.doc.set_entity_layer(*id, walls).unwrap();
+        }
+        ed.commit("Move to layer");
+        ed.set_current_layer(notes);
+        let fill = ed.add_fill_at(DVec2::new(5.0, 5.0)).unwrap();
+        assert_eq!(ed.doc.fill(fill).unwrap().layer, walls);
+        // The disc's circle is still on the first layer: so is its fill.
+        let disc = ed.add_fill_at(DVec2::new(20.0, 11.0)).unwrap();
+        assert_eq!(ed.doc.fill(disc).unwrap().layer, LayerId::DEFAULT);
+        // A boundary on two layers: the current layer.
+        ed.undo();
+        ed.undo();
+        ed.doc.begin();
+        ed.doc.set_entity_layer(lines[0], LayerId::DEFAULT).unwrap();
+        ed.commit("Move to layer");
+        let mixed = ed.add_fill_at(DVec2::new(5.0, 5.0)).unwrap();
+        assert_eq!(ed.doc.fill(mixed).unwrap().layer, notes);
     }
 
     #[test]

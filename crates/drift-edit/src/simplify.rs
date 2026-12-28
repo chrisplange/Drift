@@ -24,6 +24,22 @@ use crate::editor::Editor;
 const REPAIR: f64 = 1e-3;
 pub const REPAIR_MOST_MM: f64 = 1.0;
 
+/// How many tolerances Repair moves an end that still meets nothing
+/// ([`Options::stretch`]): the few last gaps of a drawing from another program are often
+/// a little wider than the rest.
+pub const REPAIR_STRETCH: f64 = 3.0;
+
+/// The options Repair simplifies with, within `tolerance` (see
+/// [`Editor::repair_tolerance`]): every pass, points nothing uses removed, and the ends
+/// that still meet nothing looked round farther for.
+pub fn repair_options(tolerance: f64) -> Options {
+    Options {
+        strays: true,
+        stretch: REPAIR_STRETCH,
+        ..Options::new(tolerance)
+    }
+}
+
 /// What a Simplify did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Simplified {
@@ -348,6 +364,7 @@ impl Editor {
             }
             plan.welds.clear();
             plan.snaps.clear();
+            plan.stretched = 0;
         }
     }
 
@@ -403,6 +420,7 @@ impl Editor {
     fn carry_out(&mut self, plan: &Plan) -> Plan {
         let mut done = Plan {
             mirror: plan.mirror,
+            stretched: plan.stretched,
             ..Plan::default()
         };
         let mut doomed: Vec<EntityId> = Vec::new();
@@ -732,6 +750,15 @@ pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
         return "Nothing to simplify".into();
     }
     let mut text = format!("Simplified: {}.", parts.join(", "));
+    match plan.stretched {
+        0 => {}
+        1 => text += " 1 of those ends met nothing within the tolerance and was moved farther.",
+        n => {
+            text += &format!(
+                " {n} of those ends met nothing within the tolerance and were moved farther."
+            );
+        }
+    }
     // (Less than rounding is nothing.)
     if plan.moved() > tolerance::SAME {
         text += &format!(" Nothing moved more than {}.", length(plan.moved()));

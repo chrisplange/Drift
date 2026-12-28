@@ -36,10 +36,7 @@ const REPAIR_FEWEST: usize = 8;
 
 /// The options Repair simplifies with: every pass, points on their own too.
 fn repair_options(tolerance: f64) -> Options {
-    Options {
-        strays: true,
-        ..Options::new(tolerance)
-    }
+    drift_edit::simplify::repair_options(tolerance)
 }
 
 /// How many curves a plan takes away.
@@ -537,6 +534,7 @@ impl DriftApp {
                                     if reset.clicked() {
                                         sliding = default_tolerance;
                                         options.strays = false;
+                                        options.stretch = 1.0;
                                         slid = true;
                                     }
                                     let repair = ui

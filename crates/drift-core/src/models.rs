@@ -63,6 +63,9 @@ pub struct ModelSource {
     /// How sections hatch what is made of each material, by its name, where one was chosen.
     pub hatches: BTreeMap<String, Hatch>,
     pub views: Vec<ModelView>,
+    /// Where marks stood that this file drew nothing for: not asked for again until the mark or
+    /// the file is another.
+    pub undrawn: Vec<MarkCut>,
 }
 
 /// One of the views: where it is, and the curves it was drawn as.
@@ -217,6 +220,7 @@ impl ModelSource {
             && self.size.is_finite()
             && self.size.cmpge(DVec3::ZERO).all()
             && self.views.iter().all(ModelView::is_valid)
+            && self.undrawn.iter().all(MarkCut::is_valid)
     }
 
     /// Whether its views are drawn at the drawing's own marks.

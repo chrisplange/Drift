@@ -127,6 +127,7 @@ impl Model {
             left_out: options.left_out.clone(),
             hatches: options.hatches.clone(),
             views,
+            undrawn: Vec::new(),
         };
         doc.add_model(source).ok()
     }
@@ -188,6 +189,7 @@ impl Model {
             left_out: old.left_out.clone(),
             hatches: old.hatches.clone(),
             views: Vec::new(),
+            undrawn: Vec::new(),
         };
         if recentered {
             source.middle = posed.frame.middle;

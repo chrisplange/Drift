@@ -2696,15 +2696,20 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
     let second = view("section_front", v(140.0, 0.0), Some(-2.5), cut, pieces);
     // One at a mark: the second way of one the drawing has, which stood elsewhere then.
     let mut third = view(drift_core::MARK_SIDE, v(300.0, 0.0), None, at_mark, vec![]);
+    let mark = (doc.annotations().find(|(_, a)| a.set().is_some())).map(|(id, _)| id);
     third.mark = Some(drift_core::MarkCut {
-        mark: doc
-            .annotations()
-            .find(|(_, a)| a.set().is_some())
-            .map(|(id, _)| id),
+        mark,
         arm: 1,
         line: vec![v(-10.0, 5.0), v(40.0, 5.0), v(40.0, 25.0), v(90.0, 25.0)],
         look: v(0.0, 1.0),
     });
+    // And a way of it the file drew nothing for.
+    let undrawn = drift_core::MarkCut {
+        mark,
+        arm: 0,
+        line: vec![v(-10.0, 5.0)],
+        look: v(-1.0, 0.0),
+    };
     let mut brick = Hatch::new("ANSI32");
     brick.scale = 0.5;
     drift_core::ModelSource {
@@ -2722,6 +2727,7 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         left_out: ["Site".to_owned()].into(),
         hatches: [("Brick".to_owned(), brick)].into(),
         views: vec![first, second, third],
+        undrawn: vec![undrawn],
     }
 }
 

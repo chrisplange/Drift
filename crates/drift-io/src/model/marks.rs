@@ -63,6 +63,7 @@ impl Model {
             left_out: Default::default(),
             hatches: Default::default(),
             views: Vec::new(),
+            undrawn: Vec::new(),
         }
     }
 
@@ -92,12 +93,13 @@ impl Model {
         let by = options.turn.apply(from_middle) + posed.frame.off - old.off;
         posed.mesh = std::mem::take(&mut posed.mesh).mapped(|v| v + by);
         let near = (old.size.length().max(posed.across) * super::update::SAME_PLACE).max(1e-9);
-        let source = ModelSource {
+        let mut source = ModelSource {
             file: file.name.clone(),
             hash: file.hash,
             size: posed.size,
             parts: self.named_parts(),
             views: Vec::new(),
+            undrawn: Vec::new(),
             ..old.clone()
         };
         let parts = Parts::new(&old.parts, &source.parts);
@@ -156,10 +158,18 @@ impl Model {
         for at in &wanted.new {
             match draw(at, &blank(&at.cut)) {
                 Ok(now) => new.push(now),
-                Err(why) => undrawn.push(format!("{}: no view of it was drawn: {why}", at.name)),
+                Err(why) => {
+                    undrawn.push(format!("{}: no view of it was drawn: {why}", at.name));
+                    source.undrawn.push(at.cut.clone());
+                }
             }
         }
         notes.extend(undrawn);
+        for (v, at) in views.iter().zip(&wanted.views) {
+            if let (Err(_), Ok(at)) = (&v.now, at) {
+                source.undrawn.push(at.cut.clone());
+            }
+        }
         Ok(Redrawn {
             source,
             views,

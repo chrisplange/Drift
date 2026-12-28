@@ -151,13 +151,50 @@ impl Editor {
         let source = self.model_at_marks().map(|(_, m)| m);
         let Wanted { views, new } = asked(&self.doc, source).wanted;
         let was = source.iter().flat_map(|m| &m.views);
+        // (What this file drew nothing for, it won't now.)
+        let tried = source.filter(|m| m.hash == hash);
+        let tried = |cut: &MarkCut| {
+            let mut undrawn = tried.iter().flat_map(|m| &m.undrawn);
+            undrawn.any(|u| (u.mark, u.arm) == (cut.mark, cut.arm) && u.is_as(cut))
+        };
         let moved = was.zip(&views).any(|(v, at)| match (&v.mark, at) {
-            (Some(was), Ok(at)) => !was.is_as(&at.cut),
+            (Some(was), Ok(at)) => !was.is_as(&at.cut) && !tried(&at.cut),
             _ => false,
         });
         let another = source.is_some_and(|m| m.hash != hash) && views.iter().any(Result::is_ok);
+        let unseen = new.iter().any(|at| !tried(&at.cut));
         let drawn = views.into_iter().flatten();
-        (another || moved || !new.is_empty()).then(|| drawn.chain(new).map(|at| at.cut).collect())
+        (another || moved || unseen).then(|| drawn.chain(new).map(|at| at.cut).collect())
+    }
+
+    /// Whether some mark asks for a view that the file last drawn from had nothing for.
+    pub fn marks_undrawn(&self) -> bool {
+        let source = self.model_at_marks();
+        source.is_some_and(|(_, m)| !m.undrawn.is_empty())
+    }
+
+    /// Why no model is drawn at a mark, if none is and there is nothing to draw one at.
+    pub fn no_marks_to_draw(&self) -> Option<String> {
+        if self.model_at_marks().is_some() {
+            return None;
+        }
+        let Asked { wanted, notes } = asked(&self.doc, None);
+        if !wanted.new.is_empty() {
+            return None;
+        }
+        Some(match &notes[..] {
+            [] => NO_MARK.into(),
+            [first, more @ ..] => {
+                let more = match more.len() {
+                    0 => String::new(),
+                    n => format!(", nor for {n} more that do"),
+                };
+                format!(
+                    "{first}{more}. Take the view away from the mark in the Inspector to have it \
+                     drawn"
+                )
+            }
+        })
     }
 
     /// What [`update_at_marks`](Self::update_at_marks) would do, or why it can't.
@@ -178,7 +215,7 @@ impl Editor {
         let known = self.model_at_marks().map(|(id, m)| (id, m.clone()));
         let Asked { wanted, notes } = asked(&self.doc, known.as_ref().map(|(_, m)| m));
         if wanted.new.is_empty() && !wanted.views.iter().any(Result::is_ok) {
-            return Err("the drawing has no section or elevation mark to draw it at".into());
+            return Err(NO_MARK.into());
         }
         let source = match &known {
             Some((_, m)) => m.clone(),
@@ -295,6 +332,8 @@ impl Editor {
 
 /// As long as what a dimension or a callout says.
 const SOME_LABEL: &str = "00000 mm";
+
+const NO_MARK: &str = "the drawing has no section or elevation mark to draw it at";
 
 /// Millimeters to one unit of the file the add-on writes.
 const METER: f64 = 1000.0;

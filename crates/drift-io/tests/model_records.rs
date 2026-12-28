@@ -337,3 +337,22 @@ fn a_view_at_a_mark_far_away_is_drawn_or_refused() {
         assert_eq!(new.views.len(), 10);
     }
 }
+
+/// Where the file drew nothing for a mark is kept while the mark is there.
+#[test]
+fn a_mark_the_file_had_nothing_for_is_kept_while_it_is_there() {
+    let undrawn = |field: &str, value: Value| {
+        let (doc, _) = at_mark(|_| ()).unwrap();
+        let mut file: Value = serde_json::from_str(&text(&doc)).unwrap();
+        assert!(file["models"][0].get("undrawn").is_none());
+        let mut mark = file["models"][0]["views"][0]["mark"].clone();
+        mark[field] = value;
+        file["models"][0]["undrawn"] = json!([mark]);
+        let (doc, _) = load(&file.to_string())?;
+        assert_eq!(load(&text(&doc)).unwrap().0, doc);
+        Ok::<_, LoadError>(doc.models().next().unwrap().1.undrawn.len())
+    };
+    assert_eq!(undrawn("arm", json!(1)).unwrap(), 1);
+    assert_eq!(undrawn("id", json!("n999")).unwrap(), 0);
+    assert!(undrawn("look", json!([0.0, 0.0])).is_err());
+}

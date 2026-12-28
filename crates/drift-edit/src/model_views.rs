@@ -269,6 +269,9 @@ impl<'a> Work<'a> {
             let (now, by) = match how {
                 Ok(how) => how,
                 Err(why) => {
+                    // (Drawn, but not put here: not asked for again either.)
+                    let cut = new.now.as_ref().ok().and_then(|now| now.view.mark.clone());
+                    record.undrawn.extend(cut);
                     // (One said to stay before has no more to say.)
                     if !why.is_empty() {
                         let of = label(doc, was);

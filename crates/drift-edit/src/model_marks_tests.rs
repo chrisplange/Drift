@@ -457,6 +457,44 @@ fn a_line_that_turns_back_or_slants_is_not_drawn() {
     assert!(ed.update_at_marks(&model, &file(b"1")).is_err());
 }
 
+/// A mark the file has nothing for is asked for once: again when it or the file is another, not
+/// each time the drawing is opened.
+#[test]
+fn a_mark_that_gets_nothing_is_not_asked_for_again() {
+    let slants = section(P(-1.0, 500.0), &[P(1500.0, 500.0)], P(3000.0, 900.0), "S");
+    let across = |y: f64| section(P(-1.0, y), &[], P(5000.0, y), "G");
+    let (mut ed, ids) = marked(vec![slants, across(500.0)]);
+    let model = obj(&[("Block", "", block(1.0))]);
+    let reopened = |ed: &Editor| {
+        let (doc, _) = drift_io::load(&drift_io::save(&ed.doc, &Default::default())).unwrap();
+        assert_eq!(doc, ed.doc);
+        Editor::new(doc)
+    };
+    assert!(!ed.marks_undrawn());
+    update(&mut ed, &model, b"1");
+    let sum = file(b"1").hash;
+    assert!(ed.marks_undrawn());
+    assert_eq!(reopened(&ed).marks_behind(sum), None);
+    assert!(ed.marks_behind(file(b"2").hash).is_some());
+    // The one with a view is moved off the block: its view stays, and that is said once too.
+    // (The other is set right, so there is something to draw.)
+    set_mark(&mut ed, ids[1], |a| *a = with_view(across(9000.0), a));
+    set_mark(&mut ed, ids[0], |a| *a = across(700.0));
+    assert_eq!(ed.marks_behind(sum).unwrap().len(), 2);
+    let report = update(&mut ed, &model, b"1");
+    assert!(
+        report.notes[0].contains("nothing of the model"),
+        "{report:?}"
+    );
+    assert_eq!(source(&ed).undrawn.len(), 1);
+    assert_eq!(reopened(&ed).marks_behind(sum), None);
+    // Moved again, it is asked for.
+    set_mark(&mut ed, ids[1], |a| *a = with_view(across(600.0), a));
+    assert!(ed.marks_behind(sum).is_some());
+    update(&mut ed, &model, b"1");
+    assert!(!ed.marks_undrawn());
+}
+
 /// The views go clear of what is written and of what is on a layer that is off.
 #[test]
 fn a_new_view_is_clear_of_notes_texts_and_hidden_layers() {

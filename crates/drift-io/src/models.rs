@@ -15,6 +15,7 @@
 //! and a `mark`: `{"id": "n1", "arm": 1, "line": [[-1000,1000],[6000,1000]], "look": [0,1]}`.
 //! The mark (left out once it was deleted) and which of its ways (left out for the first), and
 //! where it stood and which way it looked when the view was drawn, in the drawing's millimeters.
+//! `undrawn` has marks spelled the same way, that the file drew nothing for.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -50,6 +51,8 @@ pub(crate) struct ModelRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hatches: Vec<HatchRecord>,
     views: Vec<ModelViewRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undrawn: Vec<MarkRecord>,
 }
 
 /// How a material is hatched, spelled as a hatch in `fills` is.
@@ -151,6 +154,21 @@ fn record(doc: &Document, id: ModelId, m: &ModelSource) -> ModelRecord {
         left_out: m.left_out.iter().cloned().collect(),
         hatches: m.hatches.iter().map(|(of, h)| hatch(of, h)).collect(),
         views: m.views.iter().map(|v| view(doc, v)).collect(),
+        undrawn: (m.undrawn.iter().map(|m| mark(doc, m)))
+            .filter(|m| m.id.is_some())
+            .collect(),
+    }
+}
+
+fn mark(doc: &Document, m: &MarkCut) -> MarkRecord {
+    MarkRecord {
+        id: m
+            .mark
+            .filter(|a| doc.annotation(*a).is_some())
+            .map(|a| a.to_string()),
+        arm: m.arm,
+        line: m.line.iter().map(|p| p.to_array()).collect(),
+        look: m.look.to_array(),
     }
 }
 
@@ -170,15 +188,7 @@ fn view(doc: &Document, v: &ModelView) -> ModelViewRecord {
     let (lo, hi) = (v.bounds.min, v.bounds.max);
     ModelViewRecord {
         side: v.side.clone(),
-        mark: v.mark.as_ref().map(|m| MarkRecord {
-            id: m
-                .mark
-                .filter(|a| doc.annotation(*a).is_some())
-                .map(|a| a.to_string()),
-            arm: m.arm,
-            line: m.line.iter().map(|p| p.to_array()).collect(),
-            look: m.look.to_array(),
-        }),
+        mark: v.mark.as_ref().map(|m| mark(doc, m)),
         at: v.at.to_array(),
         scale: v.scale,
         bounds: [lo.x, lo.y, hi.x, hi.y],
@@ -299,24 +309,7 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
         if Side::named(&v.side).is_none() && v.side != MARK_SIDE {
             return Err(bad("side"));
         }
-        let mark = match v.mark {
-            Some(m) => {
-                let id = match m.id {
-                    Some(a) => Some(AnnotationId(parse_prefixed(&a, 'n')?)),
-                    None => None,
-                };
-                // (Another kind of annotation is no more of a mark than none is.)
-                let is_mark =
-                    |a: &AnnotationId| doc.annotation(*a).is_some_and(|a| a.set().is_some());
-                Some(MarkCut {
-                    mark: id.filter(is_mark),
-                    arm: m.arm,
-                    line: m.line.into_iter().map(DVec2::from_array).collect(),
-                    look: DVec2::from_array(m.look),
-                })
-            }
-            None => None,
-        };
+        let mark = v.mark.map(|m| cut_at(doc, m)).transpose()?;
         let mut curves = Vec::with_capacity(v.curves.len());
         for CurveRecord(id, ink, numbers, beside, parts) in v.curves {
             let id = match id {
@@ -380,6 +373,10 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
             hatches: pieces,
         });
     }
+    let undrawn: Result<Vec<MarkCut>, _> = r.undrawn.into_iter().map(|m| cut_at(doc, m)).collect();
+    // (One of a mark that is gone says nothing.)
+    let mut undrawn = undrawn?;
+    undrawn.retain(|m| m.mark.is_some());
     Ok(ModelSource {
         file: r.file,
         // (One that can't be read is one that isn't known, as a linked file's is.)
@@ -398,6 +395,22 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
         left_out: r.left_out.into_iter().collect(),
         hatches,
         views,
+        undrawn,
+    })
+}
+
+fn cut_at(doc: &Document, m: MarkRecord) -> Result<MarkCut, LoadError> {
+    let id = match m.id {
+        Some(a) => Some(AnnotationId(parse_prefixed(&a, 'n')?)),
+        None => None,
+    };
+    // (Another kind of annotation is no more of a mark than none is.)
+    let is_mark = |a: &AnnotationId| doc.annotation(*a).is_some_and(|a| a.set().is_some());
+    Ok(MarkCut {
+        mark: id.filter(is_mark),
+        arm: m.arm,
+        line: m.line.into_iter().map(DVec2::from_array).collect(),
+        look: DVec2::from_array(m.look),
     })
 }
 

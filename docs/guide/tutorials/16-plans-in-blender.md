@@ -188,8 +188,8 @@ Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
   that has most of its walls.
 - **Editing by hand** the shape of walls or lines lasts until that shape next changes in Drift. Use a
   modifier for what should last.
-- **Ctrl+Z in Blender** may first take back what Drift last added. That stays undone until Drift next
-  changes the drawing, or until **Reload All**.
+- **Ctrl+Z in Blender** may first take back what Drift last added, or moved to another layer. That stays
+  undone until Drift next changes the drawing, or until **Reload All**.
 
 A plan waits while any part of it is open in Edit Mode, and while something is being moved or a render
 runs. **Reload All**, and importing the file again, put everything back to what Drift has: copies you

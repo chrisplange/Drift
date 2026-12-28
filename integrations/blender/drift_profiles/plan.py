@@ -22,12 +22,15 @@ then for the plan; else by the file, first for the wall or the opening and then 
 it is a usual height. The fields here always have the height there is, set here (``own_height``,
 ``own_sill``) or not.
 
-**Blender's undo.** Updates come from a timer, outside any undo step. Changing what is there is
-fine: after an undo it is looked over and put right. Making something isn't: undoing past it with no
-step of its own crashes Blender (collections it takes to be unchanged point at objects that have
-gone). So whoever calls :func:`reload` from a timer pushes a step when :data:`made` has gone up,
-and an update the user undoes isn't made again until its file changes (or it would be there after
-every Ctrl+Z).
+**Blender's undo.** Updates come from a timer, outside any undo step. Changing the values of what is
+there (where it is, its shape, its properties) is fine: after an undo it is looked over and put
+right. Making something isn't, and nor is having what is there refer to something else (what is in a
+collection, what an instance shows, what is in a material slot). Undo leaves alone what didn't
+change between two steps, so with no step of its own the reference stays when what it is to has
+gone, and Blender crashes. So whoever calls :func:`reload` from a timer pushes a step when
+:data:`made` has gone up (see ``Update.may_make`` and ``Update.may_refer``), and neither is done again
+once the user undoes it, until its file changes: each Ctrl+Z would only take back the step
+that did it again.
 """
 
 import contextlib
@@ -92,7 +95,8 @@ OURS = (
     materials.LOOK,
 )
 
-#: How many objects, meshes, collections and materials updates have made.
+#: How many objects, meshes, collections and materials updates have made, and how often they had
+#: what was there refer to something else.
 made = 0
 
 # What each plan was last brought up to date with (its file's modification time), in this session
@@ -397,6 +401,16 @@ class Update:
             self.left += 1
         return self.make
 
+    def may_refer(self):
+        """Whether what is there may be made to refer to something else: as much in need of an undo
+        step as making something."""
+        global made
+        if self.make:
+            made += 1
+        else:
+            self.left += 1
+        return self.make
+
     def rescale(self):
         """Sizes kept here stay the same size when the scene's unit scale changes."""
         adopt(self.root)
@@ -494,8 +508,9 @@ class Update:
         materials.ready(obj, len(wanted))
         if self.always or SHAPE not in obj.data:
             for slot, material in zip(obj.material_slots, wanted):
-                if slot.material is None:
-                    slot.material = material()
+                found = material() if slot.material is None else None
+                if found is not None and self.may_refer():
+                    slot.material = found
 
     def group(self, part, name):
         """A collection of the plan's own beside its layers, for :meth:`place` to put things in
@@ -557,6 +572,8 @@ class Update:
         """Put an object in its layer's collection, when it is new or Drift has moved it to
         another layer."""
         if obj.get(LAYER) == layer and obj.users_collection:
+            return
+        if not self.may_refer():
             return
         old = self.layers.get(obj.get(LAYER))
         if old is not None and obj.name in old.objects:
@@ -633,8 +650,13 @@ class Update:
             self.collections[part] = [collection]
         else:
             collection = found[0]
-            if collection.get(MISSING) and collection.get(WANTED) != name:
+            other = collection.get(MISSING) and collection.get(WANTED) != name
+            if other and collection.drift_model is not None:
                 # Another type with the number of one that was deleted: not its model.
+                if not self.may_refer():
+                    # (Still missing until then, or it would be taken for the same.)
+                    self.parts.discard(part)
+                    return None
                 collection.drift_model = None
         rename(collection, name)
         if collection.get(BASE) != base:
@@ -690,7 +712,7 @@ class Update:
         self.stand(obj, record)
         obj[SYMBOL] = key
         if symbol is not None and obj.type == "EMPTY":
-            show_model(obj, symbol, self.collections)
+            show_model(obj, symbol, self.collections, self.may_refer)
         self.place(obj, record["layer"])
 
     def walls(self):
@@ -838,9 +860,9 @@ def model_of(symbol, collections):
     return None
 
 
-def show_model(obj, symbol, collections):
+def show_model(obj, symbol, collections, may_refer=lambda: True):
     shown = model_of(symbol, collections) or symbol
-    if obj.instance_collection != shown:
+    if obj.instance_collection != shown and may_refer():
         obj.instance_collection = shown
 
 

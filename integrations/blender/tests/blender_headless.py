@@ -548,6 +548,29 @@ def drawing():
     shutil.rmtree(tmp)
 
 
+def references():
+    """What everything here refers to: undo leaves alone what is the same in two steps, so none of this
+    may change without a step (see ``plan``)."""
+    uid = lambda x: x and x.session_uid  # noqa: E731
+    out = {}
+    for o in bpy.data.objects:
+        slots = [uid(s.material) for s in o.material_slots]
+        out[uid(o)] = uid(o.data), uid(o.parent), uid(o.instance_collection), slots
+    for m in bpy.data.meshes:
+        out[uid(m)] = [uid(x) for x in m.materials]
+    for c in bpy.data.collections:
+        within = [{uid(x) for x in xs} for xs in (c.objects, c.children)]
+        out[uid(c)] = within, uid(c.drift_model)
+    return out
+
+
+def tick():
+    """The timer, which pushes an undo step if it is needed."""
+    made, before = plan.made, references()
+    ui.auto_reload()
+    assert plan.made != made or references() == before, "no undo step for that"
+
+
 class Following:
     """A plan just imported into an empty .blend, and its file."""
 
@@ -567,7 +590,7 @@ class Following:
     def drift(self, change):
         """Drift changes the drawing, and the timer runs."""
         rewrite(self.path, change)
-        ui.auto_reload()
+        tick()
 
     def back(self):
         self.drift(lambda d: d.update(self.first))
@@ -667,6 +690,85 @@ def undo():
             break
         ui.auto_reload()
         bpy.context.view_layer.update()
+    shutil.rmtree(f.dir)
+
+
+def undone_references():
+    """Undoing updates that made nothing, but had what was there refer to something newer than it.
+    Without a step of their own, each of these crashed Blender."""
+    ctx = bpy.context
+
+    def back_once(f):
+        """The user's Ctrl+Z, and the timer after it, which is not to do it again."""
+        bpy.ops.ed.undo()
+        ctx.view_layer.update()
+        ctx.evaluated_depsgraph_get().update()
+        made = plan.made
+        for _ in range(3):
+            tick()
+        assert plan.made == made, "a step for every Ctrl+Z, so none before it can be undone"
+        ctx.view_layer.update()
+
+    # A door set to a type that has a model of the user's.
+    f = Following()
+    kind = openings.models_for(f.part("opening o5"))[1]
+    handmade = bpy.data.collections.new("Model")
+    handmade.objects.link(bpy.data.objects.new("Leaf", bpy.data.meshes.new("Leaf")))
+    bpy.ops.ed.undo_push(message="Before")
+    kind.drift_model = handmade
+    bpy.ops.ed.undo_push(message="Model")
+
+    def typed(data):
+        data["walls"][0]["openings"][0]["symbol"]["type"] = kind.name.split(" · ")[1]
+
+    f.drift(typed)
+    assert f.part("opening o4").instance_collection.name == "Model"
+    back_once(f)
+    assert f.part("opening o4").instance_collection.name == "D01"
+    assert f.part("opening o5").instance_collection.name == "Model"
+    back_once(f)
+    assert f.part("opening o5").instance_collection.name == "D02"
+    # Until Drift next changes something.
+    f.drift(lambda d: d["copies"][0].update(angle=5.0))
+    kind = openings.models_for(f.part("opening o4"))[1]
+    kind.drift_model = bpy.data.collections["Model"]
+    assert f.part("opening o4").instance_collection.name == "Model"
+    shutil.rmtree(f.dir)
+
+    # A copy and walls that are new, then moved to a layer that was there before them.
+    f = Following()
+
+    def add(data):
+        data["copies"].append(dict(data["copies"][0], id="i99", layer="l1"))
+        data["walls"].append(dict(data["walls"][1], walls=["w99"], openings=[], layer="l1"))
+
+    def move(data):
+        data["copies"][-1]["layer"] = data["walls"][-1]["layer"] = "l0"
+
+    where = lambda o: [c.name for c in o.users_collection]  # noqa: E731
+    f.drift(add)
+    assert where(f.part("copy i99")) == where(f.walls("w99")) == ["Furniture"]
+    f.drift(move)
+    assert where(f.part("copy i99")) == where(f.walls("w99")) == ["Layer 1"]
+    back_once(f)
+    assert where(f.part("copy i99")) == where(f.walls("w99")) == ["Furniture"]
+    back_once(f)
+    assert not f.parts("copy i99")
+
+    # While a mesh of the user's is being edited there is no step to make: that waits too.
+    f.back()
+    f.drift(add)
+    own = bpy.data.objects.new("Own", bpy.data.meshes.new("Own"))
+    ctx.scene.collection.objects.link(own)
+    ctx.view_layer.objects.active = own
+    bpy.ops.object.mode_set(mode="EDIT")
+    made = plan.made
+    f.drift(move)
+    assert plan.made == made and where(f.part("copy i99")) == ["Furniture"]
+    assert not plan.changed(ctx.scene, make=False), "not over and over"
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ui.auto_reload()
+    assert where(f.part("copy i99")) == where(f.walls("w99")) == ["Layer 1"]
     shutil.rmtree(f.dir)
 
 
@@ -2256,6 +2358,7 @@ def everything():
         profiles()
         drawing()
         undo()
+        undone_references()
         owned()
         kept()
         heights()

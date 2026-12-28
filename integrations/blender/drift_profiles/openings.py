@@ -63,7 +63,7 @@ def opening(u, record, walls):
             u.dress(drawn, [u.layer_material(symbol["layer"])] * 2)
         size(obj, own, plan.levels_of(walls, u.root), u.scale, u.always)
         if obj.type == "EMPTY":
-            plan.show_model(obj, own, u.collections)
+            plan.show_model(obj, own, u.collections, u.may_refer)
     u.place(obj, symbol["layer"])
 
 

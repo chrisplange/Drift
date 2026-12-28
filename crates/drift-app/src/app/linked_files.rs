@@ -1279,10 +1279,12 @@ impl DriftApp {
                     );
                 }
                 let room = (ctx.content_rect().height() - 220.0).clamp(140.0, 480.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .auto_shrink([false, true]),
+                    |ui| {
                         for (k, b) in linked.iter().enumerate() {
                             if k > 0 {
                                 ui.separator();
@@ -1413,7 +1415,8 @@ impl DriftApp {
                                 }
                             });
                         }
-                    });
+                    },
+                );
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Close").clicked() {
                         close = true;

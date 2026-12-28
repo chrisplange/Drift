@@ -499,9 +499,10 @@ impl DriftApp {
                     ui.data_mut(|d| d.insert_temp(seen, true));
                 }
                 let query = filter.trim().to_lowercase();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical().auto_shrink([false, false]),
+                    |ui| {
                         let mut any = false;
                         // The command registry's keys, then the keys tools take.
                         let sections =
@@ -551,7 +552,8 @@ impl DriftApp {
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("No shortcut matches").weak());
                         }
-                    });
+                    },
+                );
             });
         self.show_shortcuts = open && !close;
         if !self.show_shortcuts {
@@ -727,15 +729,13 @@ impl DriftApp {
                              and the dimension picked here becomes a reference."
                         ));
                         ui.add_space(6.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for (i, n) in many.iter().enumerate() {
-                                    if theme::radio(ui, prompt.pick == i, n).clicked() {
-                                        prompt.pick = i;
-                                    }
+                        theme::scroll(ui, egui::ScrollArea::vertical().max_height(220.0), |ui| {
+                            for (i, n) in many.iter().enumerate() {
+                                if theme::radio(ui, prompt.pick == i, n).clicked() {
+                                    prompt.pick = i;
                                 }
-                            });
+                            }
+                        });
                     }
                 }
                 theme::dialog_buttons(ui, |ui| {

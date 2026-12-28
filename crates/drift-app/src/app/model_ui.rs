@@ -79,6 +79,8 @@ pub(crate) struct PendingModel {
     lines: Vec<SheetCut>,
     /// How tall the dialog was drawn last.
     tall: f32,
+    /// How tall its scrolled part has been at most, in a window of that size.
+    tallest: (egui::Vec2, f32),
 }
 
 /// What tells the time, in seconds from whenever.
@@ -972,6 +974,7 @@ impl DriftApp {
                     #[cfg(test)]
                     lines: Vec::new(),
                     tall: 0.0,
+                    tallest: (egui::Vec2::ZERO, 0.0),
                 });
             }
             Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),
@@ -1117,30 +1120,43 @@ impl DriftApp {
         let modal = egui::Modal::new(egui::Id::new("model_import"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width((window.x - 64.0).clamp(280.0, 860.0));
+                let width = (window.x - 64.0).clamp(280.0, 860.0);
+                ui.set_width(width);
                 theme::dialog_title(ui, &format!("Drawing views from {}", pending.name), false);
                 // The preview takes what a small window has left; past that, all but the title
                 // and the buttons scrolls.
                 let mut ready = false;
                 let most = (window.y - 140.0).max(80.0);
-                // (A bar that stays: a small window may cut the options off between two rows,
-                // where nothing else shows there are more.)
-                ui.spacing_mut().scroll.floating = false;
-                let output = egui::ScrollArea::vertical()
-                    .max_height(most)
-                    // (Or it takes only the room the dialog had last frame, and the dialog grows
-                    // to its height bit by bit.)
-                    .min_scrolled_height(most)
-                    .show(ui, |ui| {
+                let output = theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(most)
+                        // (Or it takes only the room the dialog had last frame, and the dialog grows
+                        // to its height bit by bit.)
+                        .min_scrolled_height(most),
+                    |ui| {
                         // (Side by side the options are short, and the pictures get the room.)
-                        let wide = ui.available_width() >= TWO_COLUMNS;
+                        let wide = width - theme::SCROLL_GUTTER >= TWO_COLUMNS;
                         let options = if wide { 420.0 } else { 480.0 };
                         let tall = (window.y - options).clamp(140.0, 420.0);
                         ready = previews(ui, &mut pending, tall, animate, units);
-                        about(ui, &mut pending, units, &off);
                         choices(ui, &mut pending, units, wide);
-                    });
-                theme::fade_bottom(ui, &output, frame.fill);
+                        // (Last, so that one coming or going moves none of the options.)
+                        notes(ui, &mut pending, &off);
+                        // It keeps the height it has had: the dialog is centered, and would
+                        // move the options under the pointer as a warning went.
+                        if !ui.is_sizing_pass() {
+                            let height = ui.min_rect().height();
+                            let kept = &mut pending.tallest;
+                            if kept.0 != window || kept.1 < height {
+                                *kept = (window, height);
+                            }
+                            let top = ui.min_rect().top();
+                            ui.expand_to_include_y(top + kept.1);
+                        }
+                    },
+                );
+                theme::fade_bottom(ui, &output, frame.fill, theme::SCROLL_GUTTER);
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Cancel").clicked() {
                         choice = Some(false);
@@ -1281,13 +1297,12 @@ fn size_said(size: drift_core::DVec3, units: drift_core::Units) -> String {
     format!("{w} × {d} × {h}{unit} (wide × deep × high)")
 }
 
-/// What needs looking at before drawing, if anything does: a size that looks wrong, with what
-/// would put it right, and what the views will lack.
-fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units, off: &[String]) {
+/// A size that looks wrong for the file's unit, with what would put it right.
+fn unit_guess(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
     let Ok(set) = pending.views() else {
         return;
     };
-    let (size, notes, count) = (set.size, set.notes.clone(), set.curve_count());
+    let size = set.size;
     let amber = theme::amber(ui.visuals().dark_mode);
     let imperial = !units.length.is_metric();
     let longest = size.max_element();
@@ -1312,6 +1327,15 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
             }
         });
     }
+}
+
+/// What needs looking at before drawing, if anything does: what the views will lack.
+fn notes(ui: &mut egui::Ui, pending: &mut PendingModel, off: &[String]) {
+    let Ok(set) = pending.views() else {
+        return;
+    };
+    let (notes, count) = (set.notes.clone(), set.curve_count());
+    let amber = theme::amber(ui.visuals().dark_mode);
     for note in &notes {
         ui.colored_label(amber, note);
     }
@@ -1399,6 +1423,7 @@ fn model_choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_cor
             });
         followed(menu.response).on_hover_text("OBJ and STL files don't say what unit they are in");
     });
+    unit_guess(ui, pending, units);
     labelled(ui, "Make front", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);

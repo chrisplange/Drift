@@ -285,6 +285,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`
 - Colour picker: preview, hex, HSL / RGB / OKLCH sliders with typed numbers, an eyedropper for anything in the window, and swatch groups (this drawing, recent, Tailwind, Material, Apple, RAL Classic, AutoCAD colour index, Drift's own palettes, the user's own groups kept in settings), always led by the unset swatch (Ink, By layer, Match stroke). `crates/drift-app/src/colour/picker.rs`
 - Preferences and drawing settings. `crates/drift-app/src/app/start_ui.rs`
+- Scroll bars that show without pointing at them, in every look. They have a strip of their own, kept clear when there is nothing to scroll, so nothing shifts as one comes or goes. `crates/drift-app/src/theme.rs`
 - Update check. `crates/drift-app/src/app/update_ui.rs`
 - Report a problem; show logs folder. `crates/drift-app/src/commands.rs`
 - Web version, on the website at `/app/`: the full app without the AI link. It opens and saves files through the browser and keeps the drawing between visits. `apps/web/src/main.rs`, `.github/workflows/website.yml`

@@ -591,8 +591,9 @@ impl DriftApp {
                 let row_height = ui.fonts_mut(|f| f.row_height(&font));
                 let lines: Vec<&str> = NOTICES.lines().collect();
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::both().auto_shrink(false).show_rows(
+                theme::scroll_both_rows(
                     ui,
+                    egui::ScrollArea::both().auto_shrink(false),
                     row_height,
                     lines.len(),
                     |ui, rows| {
@@ -665,14 +666,17 @@ impl DriftApp {
                         egui::vec2(width, room),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("preferences", page))
-                                .max_height(room)
-                                .min_scrolled_height(room)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                            theme::scroll(
+                                ui,
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("preferences", page))
+                                    .max_height(room)
+                                    .min_scrolled_height(room)
+                                    .auto_shrink([false, false]),
+                                |ui| {
                                     ui.push_id("preferences", |ui| self.settings(ui, page));
-                                });
+                                },
+                            );
                         },
                     );
                 });
@@ -741,17 +745,19 @@ impl DriftApp {
                         egui::vec2(width, room),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("drawing_settings", page))
-                                .max_height(room)
-                                .min_scrolled_height(room)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                            theme::scroll(
+                                ui,
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("drawing_settings", page))
+                                    .max_height(room)
+                                    .min_scrolled_height(room)
+                                    .auto_shrink([false, false]),
+                                |ui| {
                                     ui.push_id("drawing_settings", |ui| {
-                                        ui.set_max_width(ui.available_width() - 10.0);
                                         self.drawing_settings_page(ui, page);
                                     });
-                                });
+                                },
+                            );
                         },
                     );
                 });

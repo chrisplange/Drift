@@ -941,12 +941,14 @@ fn swatch_section(
                 theme::hint(ui, empty);
                 return;
             }
-            egui::ScrollArea::vertical()
-                .id_salt("colour_swatches")
-                .max_height(max_height)
-                .min_scrolled_height(max_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
+            theme::scroll(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("colour_swatches")
+                    .max_height(max_height)
+                    .min_scrolled_height(max_height)
+                    .auto_shrink([false, true]),
+                |ui| {
                     ui.spacing_mut().item_spacing = vec2(CELL_GAP, CELL_GAP);
                     for row in rows {
                         for line in row.chunks(PER_ROW) {
@@ -959,7 +961,8 @@ fn swatch_section(
                             });
                         }
                     }
-                });
+                },
+            );
         });
     });
     keep_room(ui);
@@ -1046,12 +1049,14 @@ fn group_list(
         let step = (count / 6).max(1);
         (count, all.into_iter().step_by(step).take(6).collect())
     };
-    egui::ScrollArea::vertical()
-        .id_salt("colour_groups")
-        .max_height(330.0)
-        .min_scrolled_height(330.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
+    theme::scroll(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt("colour_groups")
+            .max_height(330.0)
+            .min_scrolled_height(330.0)
+            .auto_shrink([false, true]),
+        |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let groups = all_groups(user);
             for (i, k) in groups.iter().enumerate() {
@@ -1103,7 +1108,8 @@ fn group_list(
                     w.choosing = false;
                 }
             }
-        });
+        },
+    );
     ui.horizontal(|ui| {
         if ui.button("New group").clicked() {
             let name = new_group_name(user);

@@ -464,12 +464,7 @@ fn style(s: &mut egui::Style, dark: bool) {
     sp.window_margin = Margin::same(16);
     sp.combo_width = 120.0;
     sp.icon_spacing = 6.0;
-    // Thin scroll bars that widen on hover, in a strip of their own so they never sit on
-    // the content.
-    sp.scroll = egui::style::ScrollStyle {
-        floating_allocated_width: 8.0,
-        ..egui::style::ScrollStyle::floating()
-    };
+    sp.scroll = scroll_style();
     s.interaction.tooltip_delay = 0.35;
     // Quick: a fold or a hover settles before the eye follows it. None at all when the
     // system asks for less motion.
@@ -1554,13 +1549,16 @@ pub fn button_row(
 
 /// A fade over the bottom of a scrolled list when there is more below it, so a cut-off
 /// row reads as "scroll for more" rather than a clipped edge. `solid` is the colour behind
-/// the list.
+/// the list, and `strip` how wide the scroll bar's own strip at its right is, which stays
+/// clear of the fade.
 pub fn fade_bottom(
     ui: &egui::Ui,
     output: &egui::scroll_area::ScrollAreaOutput<()>,
     solid: Color32,
+    strip: f32,
 ) {
     let view = output.inner_rect;
+    let view = view.with_max_x(view.right() - strip);
     let below = output.content_size.y - (output.state.offset.y + view.height());
     if below < 1.0 {
         return;
@@ -1754,6 +1752,129 @@ pub fn us(label: &str) -> &str {
 /// Space either side of a dock panel's contents: one margin, whatever the panel shows.
 pub const PANE_MARGIN: f32 = 12.0;
 
+/// The strip a scroll bar has to itself beside what it scrolls.
+pub const SCROLL_GUTTER: f32 = 10.0;
+
+/// Scroll bars that can be seen without looking for them, a little wider and stronger under
+/// the pointer.
+fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 8.0,
+        floating_width: 6.0,
+        bar_outer_margin: 2.0,
+        handle_min_length: 28.0,
+        // (For egui's own menus. Everything else goes through [`scroll`] and its like, which
+        // keep the strip clear whether or not there is a bar.)
+        floating_allocated_width: SCROLL_GUTTER,
+        dormant_handle_opacity: 0.6,
+        active_handle_opacity: 0.75,
+        interact_handle_opacity: 1.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.4,
+        interact_background_opacity: 0.7,
+        ..egui::style::ScrollStyle::floating()
+    }
+}
+
+/// A scrolled list or page, with a strip kept clear for its bar whether or not there is one:
+/// what is in it is as wide when it scrolls as when it fits, so nothing moves sideways as a
+/// bar comes or goes. Every scroll area goes through this or one of its like
+/// ([`scroll_rows`], [`scroll_both`], [`scroll_both_rows`], [`pane_scroll`]), never
+/// `ScrollArea::show`.
+pub fn scroll<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    with_gutter(ui, area, false, |ui, area, style| {
+        area.show(ui, |ui| {
+            ui.spacing_mut().scroll = style;
+            add(ui)
+        })
+    })
+}
+
+/// [`scroll`] for many rows of one height, of which only those in view are laid out.
+pub fn scroll_rows<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    row_height: f32,
+    rows: usize,
+    add: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    with_gutter(ui, area, false, |ui, area, style| {
+        area.show_rows(ui, row_height, rows, |ui, range| {
+            ui.spacing_mut().scroll = style;
+            add(ui, range)
+        })
+    })
+}
+
+/// [`scroll`] for what scrolls both ways, with a strip under it as well.
+pub fn scroll_both<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    with_gutter(ui, area, true, |ui, area, style| {
+        area.show(ui, |ui| {
+            ui.spacing_mut().scroll = style;
+            clear_of_bars(ui);
+            add(ui)
+        })
+    })
+}
+
+/// [`scroll_rows`] for rows that scroll sideways too.
+pub fn scroll_both_rows<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    row_height: f32,
+    rows: usize,
+    add: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    with_gutter(ui, area, true, |ui, area, style| {
+        area.show_rows(ui, row_height, rows, |ui, range| {
+            ui.spacing_mut().scroll = style;
+            clear_of_bars(ui);
+            add(ui, range)
+        })
+    })
+}
+
+/// Keep what scrolls both ways out of the strips at the right and the bottom: past the edge that
+/// way, it would show under the bars.
+fn clear_of_bars(ui: &mut egui::Ui) {
+    let mut clip = ui.clip_rect();
+    clip.max -= Vec2::splat(SCROLL_GUTTER);
+    ui.set_clip_rect(clip);
+}
+
+/// Show `area` with a bar that takes no room, over a margin of the contents that is always
+/// there (`under`: below them too). `show` is given the usual style, for what is inside.
+fn with_gutter<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    under: bool,
+    show: impl FnOnce(
+        &mut egui::Ui,
+        egui::ScrollArea,
+        egui::style::ScrollStyle,
+    ) -> egui::scroll_area::ScrollAreaOutput<R>,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let strip = SCROLL_GUTTER as i8;
+    let area = area.content_margin(Margin {
+        right: strip,
+        bottom: if under { strip } else { 0 },
+        ..Margin::ZERO
+    });
+    let style = ui.spacing().scroll;
+    ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+    let output = show(ui, area, style);
+    ui.spacing_mut().scroll = style;
+    output
+}
+
 /// A scrolled part of a dock panel. The area reaches into the pane's right margin, so its
 /// bar floats there: the contents are as wide scrolled as not, and nothing is laid out
 /// around the bar.
@@ -1765,14 +1886,45 @@ pub fn pane_scroll<R>(
     pane_scroll_viewport(ui, area, |ui, _| add(ui))
 }
 
+/// [`pane_scroll`] for a column with a margin of its own, `margin` wide: too narrow to hold
+/// the bar off the edge, or for it to widen past what is there.
+pub fn margin_scroll<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    margin: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let style = ui.spacing().scroll;
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.bar_outer_margin = 0.0;
+    scroll.bar_width = scroll.bar_width.min(margin);
+    scroll.floating_width = scroll.floating_width.min(margin);
+    let output = scroll_in_margin(ui, area, margin, |ui, _| {
+        ui.spacing_mut().scroll = style;
+        add(ui)
+    });
+    ui.spacing_mut().scroll = style;
+    output
+}
+
 /// [`pane_scroll`], told which part of the contents is in view.
 pub fn pane_scroll_viewport<R>(
     ui: &mut egui::Ui,
     area: egui::ScrollArea,
     add: impl FnOnce(&mut egui::Ui, egui::Rect) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
+    scroll_in_margin(ui, area, PANE_MARGIN, add)
+}
+
+/// Show `area` reaching `margin` past the right of what it scrolls, where its bar goes.
+fn scroll_in_margin<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    margin: f32,
+    add: impl FnOnce(&mut egui::Ui, egui::Rect) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
     let room = ui.available_rect_before_wrap();
-    let wide = room.with_max_x(room.right() + PANE_MARGIN);
+    let wide = room.with_max_x(room.right() + margin);
     let scroll = ui.spacing().scroll;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -2470,6 +2622,225 @@ mod tests {
             let [r, g, b, _] = drift_render::Palette::themed(dark).background;
             assert_eq!(drift_edit::underlays::background(dark), [r, g, b]);
         }
+    }
+
+    /// What is scrolled is as wide with a bar as without one, on every frame: a list that grows
+    /// past its room doesn't shift or wrap what is in it.
+    #[test]
+    fn what_is_scrolled_is_as_wide_with_a_bar_as_without() {
+        type Shown = fn(&mut egui::Ui, f32) -> (f32, f32);
+        let widths: [(&str, Shown); 4] = [
+            ("scroll", |ui, tall| {
+                let out = scroll(ui, egui::ScrollArea::vertical(), |ui| {
+                    ui.allocate_space(vec2(10.0, tall));
+                    ui.available_width()
+                });
+                (out.inner, out.content_size.y - out.inner_rect.height())
+            }),
+            ("scroll_rows", |ui, tall| {
+                let rows = (tall / 10.0) as usize;
+                let area = egui::ScrollArea::vertical();
+                let out = scroll_rows(ui, area, 10.0, rows, |ui, _| ui.available_width());
+                (out.inner, out.content_size.y - out.inner_rect.height())
+            }),
+            ("scroll_both", |ui, tall| {
+                let out = scroll_both(ui, egui::ScrollArea::both(), |ui| {
+                    ui.allocate_space(vec2(10.0, tall));
+                    ui.available_width()
+                });
+                (out.inner, out.content_size.y - out.inner_rect.height())
+            }),
+            ("scroll_both_rows", |ui, tall| {
+                let rows = (tall / 10.0) as usize;
+                let area = egui::ScrollArea::both();
+                let out = scroll_both_rows(ui, area, 10.0, rows, |ui, _| ui.available_width());
+                (out.inner, out.content_size.y - out.inner_rect.height())
+            }),
+        ];
+        for (name, shown) in widths {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.spacing.scroll = scroll_style());
+            for (frame, tall) in [50.0, 50.0, 500.0, 500.0, 500.0, 50.0, 50.0]
+                .into_iter()
+                .enumerate()
+            {
+                let mut got = (0.0, 0.0);
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let room = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+                    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                    got = shown(&mut ui, tall);
+                    // (And what comes after it has the usual style again.)
+                    assert_eq!(ui.spacing().scroll, scroll_style());
+                });
+                out.textures_delta.clear();
+                assert_eq!(got.0, 200.0 - SCROLL_GUTTER, "{name}, frame {frame}");
+                assert_eq!(got.1 > 0.0, tall > 100.0, "{name}: whether it scrolls");
+            }
+        }
+    }
+
+    /// What is wider and taller than its room stays out from under both bars, wherever it is
+    /// scrolled to.
+    #[test]
+    fn what_scrolls_both_ways_is_not_drawn_under_its_bars() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let mut got = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let room = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                let area = egui::ScrollArea::both().max_height(100.0);
+                let out = scroll_both(&mut ui, area, |ui| {
+                    ui.allocate_space(vec2(500.0, 500.0));
+                    ui.clip_rect()
+                });
+                got = (out.inner, out.inner_rect);
+            });
+            out.textures_delta.clear();
+            let (clip, view) = got;
+            assert_eq!(clip.max, view.max - Vec2::splat(SCROLL_GUTTER));
+        }
+    }
+
+    /// A scroll bar left alone is seen (3:1, what WCAG asks of a control) on a pane and on
+    /// what floats above one, in each look.
+    #[test]
+    fn a_resting_scroll_bar_shows_in_every_look() {
+        for skin in Skin::ALL {
+            let n = skin.neutrals();
+            for (surface, fill) in [("panel", n.panel), ("raised", n.raised)] {
+                // (As `style` colours a control at rest, and egui a bar.)
+                let handle = n
+                    .text
+                    .gamma_multiply(0.92)
+                    .gamma_multiply(scroll_style().dormant_handle_opacity);
+                let ratio = contrast(fill.blend(handle), fill);
+                assert!(ratio >= 3.0, "{skin:?}: {ratio:.2}:1 on {surface}");
+            }
+        }
+    }
+
+    /// The end of a bracketed part of `code` that starts at `at`. (Good enough for the
+    /// arguments of a scroll area's settings, which have no brackets in quotes.)
+    fn past_brackets(code: &str, at: usize) -> usize {
+        let mut depth = 0;
+        for (i, c) in code[at..].char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return at + i + 1;
+            }
+        }
+        code.len()
+    }
+
+    /// Where `code` shows a scroll area itself, rather than through [`scroll`] and its like:
+    /// the lines, from 1.
+    fn raw_scrolls(code: &str) -> Vec<usize> {
+        // (Without its comments, or one could stand inside a chain of calls, or name one.)
+        let lines: Vec<&str> = code
+            .lines()
+            .map(|l| l.split_once("//").map_or(l, |(before, _)| before))
+            .collect();
+        let code = lines.join("\n");
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut found = Vec::new();
+        let ways = [".show_rows(", ".show_viewport(", ".vscroll(", ".hscroll("];
+        for way in ways {
+            found.extend(code.match_indices(way).map(|(at, _)| at));
+        }
+        for (at, start) in code.match_indices("ScrollArea::") {
+            let mut end = at + start.len();
+            end += code[end..].find(|c| !word(c)).unwrap_or(0);
+            // Along the calls made on it.
+            let mut shown = false;
+            loop {
+                end = past_brackets(&code, end);
+                let rest = code[end..].trim_start();
+                let Some(call) = rest.strip_prefix('.') else {
+                    break;
+                };
+                let name = &call[..call.find(|c| !word(c)).unwrap_or(call.len())];
+                shown |= name == "show";
+                end = code.len() - call.len() + name.len();
+                if !code[end..].starts_with('(') {
+                    break;
+                }
+            }
+            // Kept under a name, and shown by that.
+            let before = code[..at].trim_end_matches("egui::").trim_end();
+            let kept = before.strip_suffix('=').and_then(|b| {
+                let name = b.trim_end().rsplit(|c| !word(c)).next()?;
+                (!name.is_empty()).then(|| format!("{name}.show("))
+            });
+            shown |= kept.is_some_and(|kept| {
+                code.match_indices(&kept)
+                    .any(|(i, _)| !code[..i].ends_with(word))
+            });
+            if shown {
+                found.push(at);
+            }
+        }
+        let mut found: Vec<usize> = found
+            .into_iter()
+            .map(|at| code[..at].matches('\n').count() + 1)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Every scrolled part of the app goes through [`scroll`] or one of its like: a scroll
+    /// area shown by itself takes the bar's room from its contents only while there is a bar,
+    /// and they jump as it comes and goes.
+    #[test]
+    fn nothing_scrolls_but_through_the_themes_helpers() {
+        // It finds them, however they are written.
+        for raw in [
+            "egui::ScrollArea::vertical().show(ui, |ui| {});",
+            "ScrollArea::both()\n    .max_height(f(2.0))\n    // (Why.)\n    .show(ui, |ui| {});",
+            "let area = egui::ScrollArea::vertical().id_salt((1, 2));\narea.show(ui, |ui| {});",
+            "list.show_rows(ui, 10.0, 5, |ui, rows| {});",
+            "area\n    .show_viewport(ui, |ui, _| {});",
+            "theme::dialog(ctx, title).vscroll(true)",
+        ] {
+            assert_eq!(raw_scrolls(raw).len(), 1, "{raw}");
+        }
+        for right in [
+            "let area = egui::ScrollArea::vertical();\ntheme::scroll(ui, area, |ui| {});",
+            "theme::scroll(ui, egui::ScrollArea::vertical().max_height(9.0), |ui| popup.show(ui));",
+            "output: &egui::scroll_area::ScrollAreaOutput<()>,",
+            "// egui::ScrollArea::vertical().show(ui, |ui| {});",
+        ] {
+            assert!(raw_scrolls(right).is_empty(), "{right}");
+        }
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut folders, mut raw, mut read) = (vec![src.clone()], Vec::new(), 0);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && path != src.join("theme.rs")
+                {
+                    read += 1;
+                    let name = path.strip_prefix(&src).unwrap().display();
+                    let lines = raw_scrolls(&std::fs::read_to_string(&path).unwrap());
+                    raw.extend(lines.iter().map(|line| format!("{name}:{line}")));
+                }
+            }
+        }
+        assert!(read > 100, "the app's own files: {read}");
+        assert!(
+            raw.is_empty(),
+            "use theme::scroll, scroll_rows, scroll_both, scroll_both_rows or pane_scroll, so \
+             that a scroll bar never moves what is beside it: {raw:#?}"
+        );
     }
 
     #[test]

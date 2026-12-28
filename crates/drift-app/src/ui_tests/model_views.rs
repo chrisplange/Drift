@@ -2541,3 +2541,70 @@ fn section_marks_are_whole_within_their_views() {
         }
     }
 }
+
+/// The options stay where they are as warnings, sections and the scroll bar come and go.
+#[test]
+fn the_section_fields_stay_put() {
+    const DEPTH: &str = "Depth of the section from the front";
+    for (w, tall) in [(1280.0, 800.0), (1024.0, 600.0), (690.0, 700.0)] {
+        let Some(mut h) = harness_sized(w, tall) else {
+            return;
+        };
+        dialog(&mut h, 1.0);
+        pending_mut(&mut h).options.sides = drift_io::model::Side::ALL.into();
+        h.run();
+        let at = |h: &Harness<'_, DriftApp>| h.get_by_label(DEPTH).rect();
+        // As tall as it gets: with the question about the unit.
+        let unit = pending(&h).options.unit_mm;
+        pending_mut(&mut h).options.unit_mm = unit * 0.001;
+        h.run();
+        assert!(h.query_by_label_contains("Is the file in").is_some());
+        let before = at(&h);
+        let step = |h: &mut Harness<'_, DriftApp>, what: &str| {
+            for frame in 0..6 {
+                h.run_steps(1);
+                assert_eq!(at(h), before, "{w} x {tall}: {what}, frame {frame}");
+            }
+        };
+        // (The question is above the sections in one column, and moves them as it goes.)
+        if w > 700.0 {
+            pending_mut(&mut h).options.unit_mm = unit;
+            step(&mut h, "the question about the unit went");
+            assert!(h.query_by_label_contains("Is the file in").is_none());
+        }
+        pending_mut(&mut h)
+            .options
+            .sides
+            .remove(&drift_io::model::Side::SectionSide);
+        step(&mut h, "a section less");
+        h.get_by_label("Turn clockwise").click();
+        step(&mut h, "the model turned");
+    }
+}
+
+/// A shorter window scrolls the dialog: the bar takes no width from the options, whose columns
+/// are the same on every frame.
+#[test]
+fn the_dialogs_scroll_bar_moves_nothing_sideways() {
+    for w in [1280.0, 690.0] {
+        let Some(mut h) = harness_sized(w, 1300.0) else {
+            return;
+        };
+        dialog(&mut h, 1.0);
+        let bars = |h: &Harness<'_, DriftApp>| {
+            let cancel = h.get_by_label("Cancel").rect();
+            h.query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ScrollBar))
+                .filter(|n| (n.rect().right() - cancel.right()).abs() < 12.0)
+                .count()
+        };
+        let at = |h: &Harness<'_, DriftApp>| h.get_by_label("Hidden lines").rect().x_range();
+        let (before, none) = (at(&h), bars(&h));
+        assert_eq!(none, 0, "all of it shows at {w} wide");
+        h.set_size(egui::vec2(w, 520.0));
+        for frame in 0..12 {
+            h.run_steps(1);
+            assert_eq!(at(&h), before, "{w} wide, frame {frame}");
+        }
+        assert!(bars(&h) > 0, "it scrolls");
+    }
+}

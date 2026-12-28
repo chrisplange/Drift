@@ -503,3 +503,35 @@ fn a_keynote_placed_while_a_block_is_edited_is_on_the_page() {
     assert_eq!(words.iter().filter(|w| *w == "B7").count(), 2, "{words:?}");
     assert!(words.iter().any(|w| w == "A3"), "{words:?}");
 }
+
+#[test]
+fn the_window_keeps_its_height_as_a_search_narrows_the_list() {
+    let Some((mut h, _)) = on_sheet(|p| {
+        for i in 0..30 {
+            add(p, &format!("A{i}"), &format!("Board {i}"), "");
+        }
+    }) else {
+        return;
+    };
+    h.state_mut().open_keynotes();
+    h.run();
+    h.run();
+    let placed_at = |h: &Harness<'_, DriftApp>| {
+        (
+            h.get_by_label("Close window").rect(),
+            h.get_by_label("Copy list").rect(),
+        )
+    };
+    let before = placed_at(&h);
+    // One found, then none.
+    for typed in ["Board 17", "zz"] {
+        let mut window = h.state_mut().drawing.keynotes_window.take().unwrap();
+        window.search = typed.into();
+        h.state_mut().drawing.keynotes_window = Some(window);
+        for frame in 0..4 {
+            h.run_steps(1);
+            assert_eq!(placed_at(&h), before, "{typed}, frame {frame}");
+        }
+    }
+    assert!(h.query_by_label("No keynote matches").is_some());
+}

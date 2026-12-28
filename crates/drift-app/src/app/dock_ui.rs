@@ -1285,7 +1285,7 @@ impl DriftApp {
         } else {
             ui.visuals().panel_fill
         };
-        theme::fade_bottom(ui, output, behind);
+        theme::fade_bottom(ui, output, behind, theme::PANE_MARGIN);
         self.dock_view.content.insert(p, output.content_size.y);
         // Wider than it is shown (scrolled only up and down, the rest is cut off). The area
         // takes in the pane's right margin (see `theme::pane_scroll`), which the Inspector

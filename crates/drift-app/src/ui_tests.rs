@@ -125,6 +125,8 @@ mod relations_shown;
 mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;
+/// Scroll bars that come and go without moving anything.
+mod scroll_bars;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.
 mod selection_move;
 /// A filled shape as one object in the Inspector: Stroke and Fill.

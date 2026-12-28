@@ -279,9 +279,10 @@ impl DriftApp {
                             p.cursor = 0;
                         }
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(list_height)
-                            .show(ui, |ui| {
+                        theme::scroll(
+                            ui,
+                            egui::ScrollArea::vertical().max_height(list_height),
+                            |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 if shown.is_empty() {
                                     theme::hint(ui, "No type matches");
@@ -497,7 +498,8 @@ impl DriftApp {
                                         act = Some(Action::Pick(row.id));
                                     }
                                 }
-                            });
+                            },
+                        );
                         ui.add_space(4.0);
                         ui.separator();
                         match &mut p.mode {

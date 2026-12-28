@@ -2035,21 +2035,19 @@ impl DriftApp {
                 }
             });
         });
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .show(ui, |ui| {
-                for (id, label) in &sheets {
-                    let mut on = !self.drawing.pdf_left_out.contains(id);
-                    if crate::theme::checkbox(ui, &mut on, label).changed() {
-                        if on {
-                            self.drawing.pdf_left_out.remove(id);
-                        } else {
-                            self.drawing.pdf_left_out.insert(*id);
-                        }
-                        self.drawing.output_once = false;
+        theme::scroll(ui, egui::ScrollArea::vertical().max_height(height), |ui| {
+            for (id, label) in &sheets {
+                let mut on = !self.drawing.pdf_left_out.contains(id);
+                if crate::theme::checkbox(ui, &mut on, label).changed() {
+                    if on {
+                        self.drawing.pdf_left_out.remove(id);
+                    } else {
+                        self.drawing.pdf_left_out.insert(*id);
                     }
+                    self.drawing.output_once = false;
                 }
-            });
+            }
+        });
         let left_out = &self.drawing.pdf_left_out;
         let chosen = sheets.iter().filter(|(id, _)| !left_out.contains(id));
         let chosen = chosen.count();

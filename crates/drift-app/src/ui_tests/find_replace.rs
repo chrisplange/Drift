@@ -758,3 +758,27 @@ fn match_properties_gives_a_model_dimension_anothers_arrows() {
     h.run();
     assert!(!h.state().matching_properties());
 }
+
+#[test]
+fn the_window_keeps_its_height_as_the_words_are_typed() {
+    let Some((mut h, _, _)) = on_sheet(words) else {
+        return;
+    };
+    run(&mut h, Command::FindReplace);
+    look_in(&mut h, "The whole drawing");
+    let placed_at = |h: &Harness<'_, DriftApp>| {
+        (
+            h.get_by_label("Close window").rect(),
+            h.get_by_label("Close").rect(),
+        )
+    };
+    let before = placed_at(&h);
+    for typed in ["t", "typ", "typ joint", "typ jointed"] {
+        h.state_mut().drawing.find.find.words = typed.into();
+        for frame in 0..4 {
+            h.run_steps(1);
+            assert_eq!(placed_at(&h), before, "{typed}, frame {frame}");
+        }
+    }
+    assert!(h.query_by_label("Nothing found").is_some());
+}

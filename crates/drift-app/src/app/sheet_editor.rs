@@ -382,15 +382,13 @@ impl DriftApp {
             blocks.sort();
             if !blocks.is_empty() {
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for (name, id) in blocks {
-                            if ui.button(name).clicked() {
-                                pick = Some(SymbolPick::Block(id));
-                            }
+                theme::scroll(ui, egui::ScrollArea::vertical().max_height(260.0), |ui| {
+                    for (name, id) in blocks {
+                        if ui.button(name).clicked() {
+                            pick = Some(SymbolPick::Block(id));
                         }
-                    });
+                    }
+                });
             }
         });
         if let Some(pick) = pick {

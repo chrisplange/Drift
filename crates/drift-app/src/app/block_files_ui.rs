@@ -630,16 +630,19 @@ impl DriftApp {
                     })
                     .collect();
                 let room = (ctx.content_rect().height() - 240.0).clamp(120.0, 420.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .auto_shrink([false, true]),
+                    |ui| {
                         tile_rows(ui, &tiles, 88.0, |i, response| {
                             if response.clicked() {
                                 chosen = Some(i);
                             }
                         });
-                    });
+                    },
+                );
                 if file.whole && !file.left_out.is_empty() {
                     ui.add_space(4.0);
                     theme::hint(

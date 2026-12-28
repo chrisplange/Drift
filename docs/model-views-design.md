@@ -200,8 +200,9 @@ nine rows is four groups under Drift's section headers, each under the picture i
 **Model** (size, file's unit, make front) and **Sheet** (new sheet, third or first angle as a
 segmented control) under the model; **Views** (with hidden lines) and **Sections** (tick, number,
 what it is from, in columns) under the sheet. Under 620 points wide they are one column. What needs
-looking at first (an unlikely size and what would put it right, gaps in a cut, a layer that is off)
-is one line above the groups, and isn't there otherwise. The pictures have the room that saves: up
+looking at first isn't there otherwise: an unlikely size, and what would put it right, is under the
+file's unit, and the rest (gaps in a cut, a layer that is off) is below the groups, so that a warning
+coming or going doesn't move the sections. The dialog keeps the most height it has had. The pictures have the room that saves: up
 to 420 points high.
 
 Turned down:

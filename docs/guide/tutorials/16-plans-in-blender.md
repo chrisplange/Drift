@@ -213,8 +213,9 @@ sections and elevations from it.
 From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
 without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
 
-- **What goes:** all in the **Plan** collection and in the one in **With**, as it renders: with modifiers,
-  curves and text as they show, and your models in place of the symbols, doors and windows.
+- **What goes:** all in the **Plan** collection and in the one in **With**, as it renders: with
+  modifiers as they are set for renders (whatever is off or coarser in the 3D view), curves and text as they
+  show, and your models in place of the symbols, doors and windows.
 - **What stays out:** objects and collections whose camera icon is off in the Outliner, collections that
   are unticked there, and what has no faces, such as the layers' lines. A block copy without a model has
   only lines. What you only hide in the 3D view (**H**) still goes.

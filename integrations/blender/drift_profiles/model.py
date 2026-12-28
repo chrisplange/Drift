@@ -9,10 +9,12 @@ rendered stays out: what has its camera icon off, and collections that are untic
 hidden in the 3D view goes, or a roof lifted off to look inside would be missing from the next
 section. Lines without faces have nothing to cut, so a layer's lines and block symbols never go.
 
-**As it shows.** With modifiers, and with instances as what they show, relative to the plan's root:
-in the drawing's own coordinates, wherever the plan was put. For that Blender has to work out things that
-are hidden, which it doesn't in the user's own view layer. They are put in a scene of their own for the
-moment, which is gone again before anything else happens: no undo step sees it.
+**As it renders.** With modifiers as they are in a render, and with instances as what they show, relative
+to the plan's root: in the drawing's own coordinates, wherever the plan was put. For that Blender has to
+work out things that are hidden, which it doesn't in the user's own view layer. They are put in a scene
+of their own for the moment, which is gone again before anything else happens: no undo step sees it. It
+is a copy of the plan's scene, as drivers go by what a scene has: one that doesn't find it there is
+broken in the user's scene too, until the .blend is opened again.
 
 **Names.** An object has its own. What a block copy, a door or a window shows has that of the copy, and
 where that is a model of the user's, the object's in it too (``D01 Handle``), as each of them is cut by
@@ -26,6 +28,15 @@ import traceback
 import bpy
 
 from . import curves, obj, plan, source, storeys
+
+# What a modifier has for the 3D view and, by itself, for renders; in every one, and by its type.
+IN_VIEW_AND_RENDER = {
+    "": ("show_viewport", "show_render"),
+    "SUBSURF": ("levels", "render_levels"),
+    "MULTIRES": ("levels", "render_levels"),
+    "SCREW": ("steps", "render_steps"),
+    "OCEAN": ("viewport_resolution", "resolution"),
+}
 
 # What each plan's last failure was, to say it once.
 _said = {}
@@ -195,23 +206,53 @@ def shown_by(thing):
 
 
 @contextlib.contextmanager
-def scene_of_their_own(objects, frame):
-    """A depsgraph with these objects in it, hidden in the 3D view or not."""
-    hidden = [x for x in with_their_models(objects) if x.hide_viewport]
-    scene = bpy.data.scenes.new("Drift model")
+def scene_of_their_own(like, objects):
+    """A depsgraph with these objects in it, hidden in the 3D view or not, as the scene ``like`` renders
+    them."""
+    before = []
+
+    def put(x, name, value):
+        was = getattr(x, name)
+        if was != value:
+            before.append((x, name, was))
+            setattr(x, name, value)
+
+    scene = like.copy()
     try:
-        scene.frame_current = frame
-        for x in hidden:
-            x.hide_viewport = False
-        for x in objects:
-            scene.collection.objects.link(x)
-        layer = scene.view_layers[0]
+        inside = scene.collection
+        for x in list(inside.children):
+            inside.children.unlink(x)
+        for x in list(inside.objects):
+            inside.objects.unlink(x)
+        inside.hide_viewport = False
+        scene.background_set = None
+        scene.render.simplify_subdivision = scene.render.simplify_subdivision_render
+        layer = scene.view_layers.get(bpy.context.view_layer.name) or scene.view_layers[0]
+        # (Emptied first, or what is hidden with the eye there would be here.)
         layer.update()
+        for x in with_their_models(objects):
+            put(x, "hide_viewport", False)
+        for x in objects:
+            inside.objects.link(x)
+        # Those of what cuts one of them or is strewn by it, too: Blender only looks at that once the
+        # modifier is on, and then lists what it is made of, not the object.
+        seen, new = set(), True
+        while new:
+            layer.update()
+            there = {x.original for x in layer.depsgraph.ids}
+            new = [x for x in bpy.data.objects if x.data in there and x not in seen]
+            seen.update(new)
+            for x in new:
+                for modifier in x.modifiers:
+                    for kind in ("", modifier.type):
+                        if kind in IN_VIEW_AND_RENDER:
+                            shown, rendered = IN_VIEW_AND_RENDER[kind]
+                            put(modifier, shown, getattr(modifier, rendered))
         yield layer.depsgraph
     finally:
         bpy.data.scenes.remove(scene)
-        for x in hidden:
-            x.hide_viewport = True
+        for x, name, was in reversed(before):
+            setattr(x, name, was)
 
 
 def with_their_models(objects):
@@ -233,24 +274,16 @@ def shapes(root):
     """What goes, for :func:`obj.write`: the pieces of each object by its name, and the libraries it is from."""
     chosen = things(root)
     scale = storeys.scale_of(root)
-    instanced, meshes, out = Instanced(), {}, {}
-    frame = source.scene_of(root, bpy.context.scene).frame_current
-    with scene_of_their_own(list(dict.fromkeys([root] + chosen)), frame) as dg:
-        chosen = set(chosen)
+    meshes, out = {}, {}
+    scene = source.scene_of(root, bpy.context.scene)
+    with scene_of_their_own(scene, list(dict.fromkeys([root] + chosen))) as dg:
         try:
             home = root.evaluated_get(dg).matrix_world.inverted()
         except ValueError:
             raise ModelError("the plan is scaled to nothing") from None
-        # (Each is only good until the next one is asked for.)
-        for i in dg.object_instances:
-            thing = i.object
-            what = thing.original
-            top = i.parent.original if i.is_instance else what
-            if top not in chosen or (i.is_instance and instanced.left_out(top, what)):
-                continue
-            key = (what, thing.type, thing.data.as_pointer()) if thing.data is not None else None
-            if key is None:
-                continue
+        chosen = set(chosen)
+        for i, thing, what, top in rendered(dg, chosen):
+            key = key_of(thing)
             if key not in meshes:
                 meshes[key] = mesh_of(thing)
             if meshes[key] is None:
@@ -274,15 +307,45 @@ def shapes(root):
     return out
 
 
-def mesh_of(thing):
-    """An evaluated object's vertices, faces and each face's material, or None if it has no faces."""
+def rendered(dg, chosen):
+    """Each thing that is rendered of the objects ``chosen``, or of what they show: ``(its instance, the
+    evaluated object, its own object, the one of the chosen it is of)``. Each is only good until the next
+    one is asked for."""
+    instanced = Instanced()
+    for i in dg.object_instances:
+        thing = i.object
+        what = thing.original
+        top = i.parent.original if i.is_instance else what
+        if thing.data is None or top not in chosen:
+            continue
+        if not (i.is_instance and instanced.left_out(top, what)):
+            yield i, thing, what, top
+
+
+def key_of(thing):
+    """What tells an evaluated object's shape from others: nodes can give one object several."""
+    return thing.original, thing.type, thing.data.as_pointer()
+
+
+@contextlib.contextmanager
+def as_mesh(thing):
+    """An evaluated object as a mesh, for as long as this lasts, or None if it has no faces."""
     try:
         mesh = thing.to_mesh()
     except RuntimeError:
         # A light, a camera, hair…
-        return None
+        yield None
+        return
     try:
-        if mesh is None or not mesh.polygons:
+        yield mesh if mesh is not None and mesh.polygons else None
+    finally:
+        thing.to_mesh_clear()
+
+
+def mesh_of(thing):
+    """An evaluated object's vertices, faces and each face's material, or None if it has no faces."""
+    with as_mesh(thing) as mesh:
+        if mesh is None:
             return None
         slots = [s.material for s in thing.material_slots] or list(mesh.materials)
         slots = [m.name if m is not None else None for m in slots] or [None]
@@ -291,5 +354,3 @@ def mesh_of(thing):
         # (A face in a slot there isn't shows the last.)
         materials = [slots[min(p.material_index, len(slots) - 1)] for p in mesh.polygons]
         return vertices, faces, materials
-    finally:
-        thing.to_mesh_clear()

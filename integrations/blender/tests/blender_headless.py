@@ -2344,6 +2344,67 @@ def sent_as_shown():
     shutil.rmtree(f.dir)
 
 
+def sent_as_rendered():
+    """In what shape: a render's, not the 3D view's; and with nothing broken here by looking."""
+    f = Following()
+    ctx, path = bpy.context, model.path_of(f.root)
+    scene, home = ctx.scene, bpy.data.collections["Plan"]
+
+    def modified(name, kind, collection=home, **values):
+        modifier = put(box(1.0, 1.0, 1.0), name, collection).modifiers.new(kind, kind)
+        for key, value in values.items():
+            setattr(modifier, key, value)
+        return modifier
+
+    # Tiles off in the 3D view, a guide off in renders, and a smoother roof in renders.
+    off = modified("Tiles", "ARRAY", count=3, show_viewport=False)
+    guide = modified("Guide", "ARRAY", count=3, show_render=False)
+    smooth = modified("Smooth", "SUBSURF", levels=0, render_levels=2)
+    # What cuts another, and is no part of the model itself: as long as in a render, too.
+    outside = scene.collection
+    cutter = modified("Cutter", "ARRAY", outside, count=2, show_viewport=False)
+    cutter.id_data.hide_render = True
+    cutter.id_data.location = (0.0, 0.0, 0.5)
+    cut = put(box(3.0, 1.0, 1.0), "Cut", home).modifiers.new("Cut", "BOOLEAN")
+    cut.object, cut.show_viewport = cutter.id_data, False
+    # In a model shown as an instance.
+    kit = bpy.data.collections.new("Bed model")
+    legs = modified("Legs", "ARRAY", kit, count=4, show_viewport=False)
+    bed = f.part("copy i13")
+    plan.symbol_of(bed).drift_model = kit
+    # Driven by the scene, and in the middle of a frame.
+    scene["height"] = 5.0
+    lamp = put(box(1.0, 1.0, 1.0), "Lamp", home)
+    raised = lamp.driver_add("location", 2).driver
+    height = raised.variables.new()
+    height.name, height.type = "height", "CONTEXT_PROP"
+    height.targets[0].context_property = "ACTIVE_SCENE"
+    height.targets[0].data_path = '["height"]'
+    raised.expression = "height"
+    put(box(1.0, 1.0, 1.0), "Slide", home).driver_add("location", 0).driver.expression = "frame"
+    scene.frame_set(3, subframe=0.5)
+
+    before = ids()
+    model.send(f.root)
+    assert ids() == before
+    got = Read(path)
+    assert near(got.size("Tiles")[1], (3.0, 1.0, 1.0)) and near(got.size("Guide")[1], (1.0,) * 3)
+    assert len(got.objects["Smooth"]) == 6 * 4 * 4, len(got.objects["Smooth"])
+    assert abs(got.volume("Cut") - 2.0) < 1e-4, got.volume("Cut")
+    assert "Cutter" not in got.objects
+    assert len(got.objects[bed.name + " Legs"]) == 4 * 6
+    assert near([got.size("Lamp")[0][2], got.size("Slide")[0][0]], (5.0, 3.5))
+    assert not any(m.show_viewport for m in (off, cutter, cut, legs)), "as they were"
+    assert guide.show_viewport and smooth.levels == 0
+    # The user's own scene goes on as it did.
+    scene["height"] = 6.0
+    scene.frame_set(4)
+    assert raised.is_valid
+    lamp = lamp.evaluated_get(ctx.evaluated_depsgraph_get())
+    assert near((lamp.matrix_world.translation.z,), (6.0,)), lamp.matrix_world
+    shutil.rmtree(f.dir)
+
+
 def linked():
     """A plan in another .blend, linked from the one that follows Drift: it is as that one has it,
     whatever was made of the link here. (Its shapes can't be made anew here: Blender crashes.)"""
@@ -2598,6 +2659,7 @@ def everything():
         faults()
         sent()
         sent_as_shown()
+        sent_as_rendered()
         sent_on_saving()
     finally:
         drift_profiles.unregister()

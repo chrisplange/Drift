@@ -113,6 +113,9 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
   file has changed, the views drawn from it change in place. Dimensions, notes and hatches stay on
   what is still there, and what can't be kept is listed before anything changes. Views drawn before
   this version can't be updated.
+- **Sections and elevations from Blender** (experimental, with views from 3D models): the model the add-on
+  keeps beside a linked drawing is drawn at the drawing's own section and elevation marks. When it or a mark
+  changes, a notice offers **Update views**, or Drift does it by itself if you tick that in Preferences.
 
 ## Opening and saving
 

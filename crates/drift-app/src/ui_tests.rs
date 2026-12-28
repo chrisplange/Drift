@@ -90,6 +90,8 @@ mod mark_styles;
 /// Jogged sections and elevations that look several ways (#805).
 mod mark_ways;
 mod measure;
+/// The model that comes back from Blender, drawn at the marks (#968).
+mod model_follow;
 /// Views of a 3D model changed to what its changed file draws (#968).
 mod model_update;
 /// Views drawn from a 3D model (drift-releases#35).
@@ -11817,7 +11819,8 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
-    // (And views from 3D models since: off, its default.)
+    // (And views from 3D models since: off, its default. And their following Blender since #968:
+    // off too.)
     // (And what a click picks since #924: the one curve, its default.)
     // (And what sheets' paper looks like on screen since: white, its default.)
     // (And sheets' guide lines since #805: shown, their default.)
@@ -11838,6 +11841,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
+        .replace("modelfollows=0;", "")
         .replace("chainpick=0;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")

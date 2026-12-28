@@ -77,17 +77,28 @@ impl DriftApp {
     /// The models the drawing has views of, with their files' names.
     fn drawn_models(&self) -> Vec<(ModelId, String)> {
         let doc = &self.drawing.editor.doc;
-        let drawn = doc.models().filter(|(id, _)| doc.model_is_drawn(*id));
+        // (Those at the drawing's marks follow the file beside it: see `model_follow`.)
+        let own = doc.models().filter(|(_, m)| !m.at_marks());
+        let drawn = own.filter(|(id, _)| doc.model_is_drawn(*id));
         drawn.map(|(id, m)| (id, m.file.clone())).collect()
     }
 
     /// Whether there are views to update.
     pub(crate) fn has_model_views(&self) -> bool {
-        self.model_views && !self.drawn_models().is_empty()
+        #[cfg(not(target_arch = "wasm32"))]
+        let follows = self.drawing.model_follow.is_there();
+        #[cfg(target_arch = "wasm32")]
+        let follows = false;
+        self.model_views && (follows || !self.drawn_models().is_empty())
     }
 
     /// Read the model's file again if it is known where that is, or ask for it.
     pub(crate) fn start_model_update(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.drawing.model_follow.is_there() && self.drawn_models().is_empty() {
+            self.update_at_marks_now();
+            return;
+        }
         let what = Picking::Model {
             of: self.drawing.id,
         };
@@ -267,15 +278,19 @@ impl DriftApp {
                 self.set_status(said, false, now);
             }
             Err(e) => {
-                // (A panic leaves its step open.)
-                let ed = &mut self.drawing.editor;
-                if ed.doc.in_transaction() {
-                    ed.doc.rollback();
-                    ed.doc.set_constants([]);
-                    ed.sync();
-                }
+                self.take_back_views();
                 self.set_status(format!("Could not update the views: {e}"), true, now);
             }
+        }
+    }
+
+    /// After an update that failed: one that panicked has left its step open.
+    pub(crate) fn take_back_views(&mut self) {
+        let ed = &mut self.drawing.editor;
+        if ed.doc.in_transaction() {
+            ed.doc.rollback();
+            ed.doc.set_constants([]);
+            ed.sync();
         }
     }
 }
@@ -309,7 +324,7 @@ fn unit_menu(ui: &mut egui::Ui, unit_mm: &mut f64) {
 }
 
 /// `12 lines changed, 3 new and 2 gone`.
-fn counts(r: &ModelReport) -> String {
+pub(super) fn counts(r: &ModelReport) -> String {
     let lines = if r.changed == 1 { "line" } else { "lines" };
     let mut said = format!("{} {lines} changed", r.changed);
     match (r.added, r.gone) {
@@ -322,7 +337,7 @@ fn counts(r: &ModelReport) -> String {
 }
 
 /// What there is to say of an update, by what it is about.
-fn lists(r: &ModelReport) -> Vec<(&'static str, &[String])> {
+pub(super) fn lists(r: &ModelReport) -> Vec<(&'static str, &[String])> {
     let all: [(&str, &[String]); 5] = [
         ("Can't be kept", &r.lost),
         ("Read differently now", &r.reads),
@@ -383,6 +398,19 @@ fn comes_to(ui: &mut egui::Ui, plan: &Plan, same_file: bool) {
             ui.label("Nothing on them is lost.");
         }
     }
+    show_lists(ui, r);
+    if r.dimensions_kept > 0 && !r.is_nothing() {
+        ui.add_space(6.0);
+        theme::hint(
+            ui,
+            "Drift goes by where lines are. If something is now exactly where another like it \
+             was, it can't tell them apart: check the dimensions that matter.",
+        );
+    }
+}
+
+/// All there is to say of an update.
+pub(super) fn show_lists(ui: &mut egui::Ui, r: &ModelReport) {
     for (title, lines) in lists(r) {
         theme::section(ui, title);
         for line in lines.iter().take(MOST_SHOWN) {
@@ -394,13 +422,5 @@ fn comes_to(ui: &mut egui::Ui, plan: &Plan, same_file: bool) {
         if lines.len() > MOST_SHOWN {
             ui.label(format!("and {} more", lines.len() - MOST_SHOWN));
         }
-    }
-    if r.dimensions_kept > 0 && !r.is_nothing() {
-        ui.add_space(6.0);
-        theme::hint(
-            ui,
-            "Drift goes by where lines are. If something is now exactly where another like it \
-             was, it can't tell them apart: check the dimensions that matter.",
-        );
     }
 }

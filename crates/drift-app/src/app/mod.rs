@@ -51,6 +51,8 @@ pub(crate) mod mark_views;
 pub(crate) mod match_props;
 mod measure_ui;
 pub(crate) mod model_3d;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod model_follow;
 pub(crate) mod model_ui;
 pub(crate) mod model_update;
 pub(crate) mod named_styles_ui;

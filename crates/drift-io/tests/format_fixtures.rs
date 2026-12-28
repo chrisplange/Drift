@@ -2620,7 +2620,7 @@ fn fixture_drawing() -> Document {
     doc
 }
 
-/// Where a view and a section of a 3D model came from (54.25): one kind of curve each, one of
+/// Where a view and a section of a 3D model came from, and a view at a mark (54.25): one kind of curve each, one of
 /// them deleted since, and two hatches, one of them deleted. (The curves are the first the
 /// drawing has, which are none of a model's; the record keeps to what it says they were.)
 fn fixture_model(doc: &Document) -> drift_core::ModelSource {
@@ -2670,8 +2670,10 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         curve(ModelInk::Cut, ellipse, 0, &[0]),
         curve(ModelInk::Cut, bezier, 0, &[0]),
     ];
+    let at_mark = vec![curve(ModelInk::Visible, line, CurveOrigin::RIGHT, &[1])];
     let view = |side: &str, at, cut, curves, hatches| ModelView {
         side: side.into(),
+        mark: None,
         at,
         scale: 2.0,
         bounds: drift_core::Bounds {
@@ -2692,6 +2694,17 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
     let fill = doc.fills().map(|(id, _)| id).next();
     let pieces = vec![piece(fill), piece(None)];
     let second = view("section_front", v(140.0, 0.0), Some(-2.5), cut, pieces);
+    // One at a mark: the second way of one the drawing has, which stood elsewhere then.
+    let mut third = view(drift_core::MARK_SIDE, v(300.0, 0.0), None, at_mark, vec![]);
+    third.mark = Some(drift_core::MarkCut {
+        mark: doc
+            .annotations()
+            .find(|(_, a)| a.set().is_some())
+            .map(|(id, _)| id),
+        arm: 1,
+        line: vec![v(-10.0, 5.0), v(40.0, 5.0), v(40.0, 25.0), v(90.0, 25.0)],
+        look: v(0.0, 1.0),
+    });
     let mut brick = Hatch::new("ANSI32");
     brick.scale = 0.5;
     drift_core::ModelSource {
@@ -2708,7 +2721,7 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         parts: vec!["Wall".into(), "Roof".into(), "Site".into()],
         left_out: ["Site".to_owned()].into(),
         hatches: [("Brick".to_owned(), brick)].into(),
-        views: vec![first, second],
+        views: vec![first, second, third],
     }
 }
 

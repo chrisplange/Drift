@@ -21,6 +21,7 @@ The window's pages are listed down its left side:
 | **Drawing aids** | [While drawing](#while-drawing) and [Picked geometry](#picked-geometry). |
 | **Layers** | [When I select an object](#when-i-select-an-object). |
 | **Blocks** | [Library folders](#library-folders) and the built-in library (desktop only). |
+| **Experimental** | [3D models](#3d-models): still taking shape. |
 | **Updates & Labs** | [Updates](#updates) and [Labs](#labs) (desktop only). |
 
 ## Appearance
@@ -105,6 +106,18 @@ newest one Drift finds (5.0 or later), or one you choose with **Browse…** (on 
 
 **Check for updates when Drift starts**, **Check now**, and a skipped version to offer
 again. See [Getting started](../getting-started.md).
+
+## 3D models
+
+On the **Experimental** page. **Draw views from 3D models** lets **File → Import…** draw the views of an OBJ
+or STL file, and Drift draw the sections and elevations of
+[the model that comes back from Blender](../tutorials/16-plans-in-blender.md#back-in-drift-sections-and-elevations).
+With it on:
+
+| Setting | What it does |
+|---|---|
+| **Update the views from Blender by itself** | Off (the default): when that model or a section or elevation mark changes, a notice offers to draw the views again. On: they are drawn without asking, unless a dimension or a note on them would be lost (desktop only). |
+| **Layout** | Whether imported views are set out in third angle or in first. |
 
 ## Labs
 

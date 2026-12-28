@@ -6,11 +6,13 @@
 //! from ([`drift_core::ModelSource`]), to draw them again when the file has changed.
 
 mod arcs;
+mod beside;
 pub mod cad;
 mod cut;
 mod edges;
 mod faces;
 mod lines;
+mod marks;
 mod matching;
 mod mesh;
 #[cfg(test)]
@@ -37,9 +39,11 @@ use drift_core::{
     LineType, LineWeight, Shape, View, ViewId,
 };
 
+pub use beside::{Beside, path_beside};
 pub use cut::{Cut, CutLine, Framing, Pane};
 pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
+pub use marks::{AtMark, Wanted};
 pub use matching::{same_curve, turned};
 pub use mesh::{MAX_TRIANGLES, Mesh};
 pub use parts::{Model, Of};
@@ -51,6 +55,7 @@ pub use update::{ModelFile, Redrawn, RedrawnView, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
 use parts::Solids;
+use project::Stretch;
 
 /// The model file types that can be read.
 pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
@@ -395,9 +400,8 @@ impl Posed {
     fn view(&self, side: Side, cut: Option<f64>, hidden: bool) -> (DVec2, Drawn) {
         let camera = side.camera();
         let hidden = hidden && !side.is_section() && side != Side::Isometric;
-        let (mesh, solids) = (&self.mesh, &self.solids);
-        let drawn =
-            project::draw_solids(mesh, solids, &self.parts, self.across, &camera, cut, hidden);
+        let cut: Vec<Stretch> = cut.map(Stretch::whole).into_iter().collect();
+        let drawn = self.drawn(&camera, &cut, hidden);
         // Its box on the view, whatever is drawn: views of one model line up by it.
         let half = if side == Side::Isometric {
             let corner = |s: DVec3| camera.flat(self.size * 0.5 * s).abs();
@@ -409,6 +413,11 @@ impl Posed {
             camera.flat(self.size * 0.5).abs()
         };
         (half, drawn)
+    }
+
+    fn drawn(&self, camera: &Camera, cut: &[Stretch], hidden: bool) -> Drawn {
+        let (mesh, solids) = (&self.mesh, &self.solids);
+        project::draw_solids(mesh, solids, &self.parts, self.across, camera, cut, hidden)
     }
 
     fn views(&self, materials: &[String], options: &Options) -> ViewSet {

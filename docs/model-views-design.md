@@ -277,7 +277,50 @@ was. Lost, and so named: up to 12 of some 190 for a stretch, and 39 for the wors
 Not done: views drawn before this have no record and can't be updated, views can't be added in an
 update, and the views aren't laid out again when they grow into each other (it says so). Section marks stay
 where they are, which is right but when the whole model is another size. An update
-isn't offered when a file changes: that comes with the link.
+isn't offered when an imported file changes, only for the one [from Blender](#at-the-drawings-marks).
+
+## At the drawing's marks
+
+*#968, slice 4. The model the Blender add-on writes beside a drawing, drawn where the drawing's own
+section and elevation marks say.*
+
+**The file** (`beside.rs`) is `Plan.drift-model.obj`, known by its first lines: `# Drift model 1`, `# unit: m`,
+`# up: Z`. It is in the drawing's coordinates, so nothing is asked, and a mark says all there is to say. Every
+couple of seconds it is looked at, on a thread of its own that also reads it (`model_follow.rs`).
+
+**Cutting** (`marks.rs`, `project.rs`)
+
+- **One stretch at a time.** Seen square on, only the depth of the cut at a place matters there. So each stretch
+  of a jogged line is drawn by itself with the code a straight cut uses, across its own part of the view, and
+  the lines meet where the stretches do. A test compares 12 heaps of boxes with straight cuts on either side.
+- **Where it jogs** nothing is drawn, as is usual, if a solid is cut on both sides: its two outlines are made
+  one, so it is one hatch. Cut on one side only, its outline runs up the jog, since the solid is not cut past it.
+- **Not drawn, and said:** a line with a corner that isn't square (it has no one way it looks), and one that goes
+  back on itself (it would draw something twice).
+- **A section ends where its line does**, as its line in the plan says and as Make view crops it. Going on past
+  the ends was tried first: the test plan's curved wall, well outside the house, turned up in the house's section.
+- **An elevation is a cut where its mark stands**, without ends. Outside, that cuts nothing. In a room it cuts the
+  walls beside it, which is how an interior elevation is drawn. What is behind the mark isn't drawn either way.
+- **No hidden lines** in either. A floor without a thickness is a line where it is cut, not a gap to warn of.
+
+**Whose view it is** (`drift_edit::model_marks`)
+
+- A mark's way that points nowhere gets a view: right of all there is, in a row, at the drawing's scale if that
+  fits 180 × 120 mm of paper. All have one middle, so their floors are in line.
+- A view is its mark's while the mark points at it. A mark that points at a view the user made is left alone: what
+  is in it is theirs, and to point the mark elsewhere would change their sheets. It says so.
+- A deleted mark's view stays, said once. A mark pointed at that view later takes it over.
+- A mark that turned past 15° has its view drawn afresh, matching nothing: the back of a house has lines where the
+  front has, and a dimension on one isn't of the other.
+
+**When.** The notice comes when the file's sum isn't the record's, when a mark has no view, or when a mark isn't
+where the record has it; answered, or undone, not again until one of those changes. By itself is a preference, off:
+then only where nothing is lost, and never in the middle of something of the user's. With the experiment off Drift
+says once where to turn it on.
+
+Not done: a mark that sees only so deep (Drift's marks have no depth), cutting at a slant, choosing objects or
+hatches for these views (a hatch changed by hand stays), and drawing off the interface's thread: a very large model
+holds the window up while its views are drawn.
 
 ## The panel
 
@@ -323,14 +366,15 @@ a part filed askew.
 
 - **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
 - **Follow the model by itself.** A changed file updates the views when asked
-  ([above](#updating-the-views)), not when it is saved.
+  ([above](#updating-the-views)), not when it is saved. The one that comes back from Blender beside its
+  drawing is offered, or [follows](#at-the-drawings-marks).
 - **Free-form outlines as smooth curves.** The outline of a sphere or a sculpted surface comes in as
   short lines. Only circles are recognised.
 - **True widths of round shapes seen from the side.** A cylinder's outline is where the mesh's
   corners are, so it can be narrower than the real one by up to r·(1 − cos(π/n)): 0.06 mm for
   r = 50 at 64 steps. The circle seen end-on is right.
 - **Lines where parts pass through each other** without being joined in the modeller.
-- **Center lines and center marks**, or sections that jog.
+- **Center lines and center marks**, or imported sections that jog (those at marks do).
 - **Keep the drawing true.** The curves are free: a driving dimension put on one would change it.
   Dimensions on the sheet only measure.
 - **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred
@@ -338,7 +382,8 @@ a part filed askew.
 
 ## Proposed next: a live link from Blender
 
-*Asked for by the owner; the first slice is [done](#updating-the-views).* Save in Blender, and the views in Drift follow. Two
+*Asked for by the owner. Drift's side is done: [updating](#updating-the-views), and
+[following](#at-the-drawings-marks).* Save in Blender, and the views in Drift follow. Two
 slices, in this order:
 
 1. **Update the views in place**, from any changed OBJ or STL file. This is the hard part, and a link is

@@ -6,7 +6,7 @@
 //! one part.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::mesh::{Mesh, WELD, read_obj, read_stl};
 
@@ -127,6 +127,20 @@ impl Model {
             0 | 1 => Vec::new(),
             _ => self.of.iter().map(|of| of.part).collect(),
         }
+    }
+
+    /// The parts that are level sheets without a thickness, as a plan's floors are.
+    pub(super) fn flat_parts(&self) -> BTreeSet<u32> {
+        let mut heights: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+        for (t, of) in self.mesh.triangles.iter().zip(&self.of) {
+            let (lo, hi) = heights.entry(of.part).or_insert((f64::MAX, f64::MIN));
+            for z in t.map(|v| self.mesh.vertices[v as usize].z) {
+                (*lo, *hi) = (lo.min(z), hi.max(z));
+            }
+        }
+        let thin = self.mesh.diagonal() * WELD;
+        let flat = heights.into_iter().filter(|(_, (lo, hi))| hi - lo <= thin);
+        flat.map(|(part, _)| part).collect()
     }
 
     /// Its solids, to cut each by itself.

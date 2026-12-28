@@ -387,6 +387,9 @@ struct Drawing {
     blender: app::blender_link::LiveFiles,
     /// The files its blocks follow, as seen since it was opened here.
     links: app::linked_files::Links,
+    /// The model that comes back from Blender.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_follow: app::model_follow::ModelFollow,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1158,6 +1161,12 @@ pub struct DriftApp {
     ai_link: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
+    /// The views at the drawing's marks are updated from Blender's model without asking (a
+    /// preference, off).
+    model_by_itself: bool,
+    /// It was said that there is a model from Blender while [`Self::model_views`] is off.
+    #[cfg(not(target_arch = "wasm32"))]
+    said_model_views_off: bool,
     /// The unit (in mm) of the last 3D model views were drawn from.
     model_unit: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1402,6 +1411,9 @@ impl DriftApp {
             updates: Default::default(),
             ai_link: false,
             model_views: false,
+            model_by_itself: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            said_model_views_off: false,
             model_unit: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
@@ -1685,6 +1697,8 @@ impl eframe::App for DriftApp {
         self.follow_in_blender(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_linked_files(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_model(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

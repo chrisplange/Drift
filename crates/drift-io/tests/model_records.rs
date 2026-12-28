@@ -231,3 +231,109 @@ fn a_record_no_build_would_write_is_refused() {
         assert_eq!(new.views.len(), 10);
     }
 }
+
+/// The bracket's front view, said to be at a section mark the drawing has.
+fn at_mark(change: impl FnOnce(&mut Value)) -> Result<(Document, drift_io::Metadata), LoadError> {
+    use drift_core::{Annotation, MarkCut, MarkSet};
+    let (mut doc, id) = drawn(true);
+    let id = id.unwrap();
+    doc.begin();
+    let mark = Annotation::Section {
+        a: DVec2::new(-10.0, 5.0),
+        b: DVec2::new(90.0, 25.0),
+        via: vec![DVec2::new(40.0, 5.0), DVec2::new(40.0, 25.0)],
+        label: "A".into(),
+        sheet: String::new(),
+        flip: true,
+        view: None,
+        set: MarkSet::default(),
+    };
+    let cut = MarkCut::of(doc.add_annotation(mark.clone()).unwrap(), &mark);
+    let mut source = doc.model(id).unwrap().clone();
+    source.views[0].side = drift_core::MARK_SIDE.into();
+    source.views[0].mark = cut.into_iter().next();
+    doc.set_model(id, source).unwrap();
+    doc.commit("Mark");
+    let saved = text(&doc);
+    assert_eq!(load(&saved).unwrap().0, doc);
+    let mut file: Value = serde_json::from_str(&saved).unwrap();
+    change(&mut file["models"][0]["views"][0]);
+    load(&file.to_string())
+}
+
+#[test]
+fn a_view_at_a_mark_says_which_and_where_it_stood() {
+    let (doc, _) = at_mark(|v| {
+        let id = v["mark"]["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with('n'));
+        // (The first way isn't worth a word.)
+        let said = json!({
+            "id": id,
+            "line": [[-10.0, 5.0], [40.0, 5.0], [40.0, 25.0], [90.0, 25.0]],
+            "look": [0.0, -1.0],
+        });
+        assert_eq!((&v["side"], &v["mark"]), (&json!("mark"), &said));
+    })
+    .unwrap();
+    assert!(doc.models().next().unwrap().1.at_marks());
+    // A mark deleted since, or that is no mark now, is none.
+    for change in [json!("n999999"), Value::Null] {
+        let (doc, _) = at_mark(|v| v["mark"]["id"] = change).unwrap();
+        let m = doc.models().next().unwrap().1;
+        assert_eq!(m.views[0].mark.as_ref().unwrap().mark, None);
+        assert_eq!(load(&text(&doc)).unwrap().0, doc);
+    }
+    // A way it hasn't got is kept: it may have had it.
+    assert!(at_mark(|v| v["mark"]["arm"] = json!(4_000_000_000u32)).is_ok());
+}
+
+#[test]
+fn a_mark_no_build_would_write_is_refused() {
+    let points = |n: usize| -> Value { (0..n).map(|k| json!([k, 0])).collect() };
+    let changes: [(&str, Value); 10] = [
+        ("id", json!("e1")),
+        ("arm", json!(-1)),
+        ("line", json!([])),
+        ("line", points(53)),
+        ("line", json!([[0.0]])),
+        ("line", json!([[null, 0.0]])),
+        ("look", json!([0.0, 0.0])),
+        ("look", json!([1.0, 1.0])),
+        ("look", json!("up")),
+        ("look", Value::Null),
+    ];
+    for (what, value) in changes {
+        let said = format!("{what} {value}");
+        assert!(at_mark(|v| v["mark"][what] = value).is_err(), "{said}");
+    }
+    assert!(at_mark(|v| v["mark"]["line"] = points(52)).is_ok());
+    // The side and the mark go together.
+    assert!(at_mark(|v| v["side"] = json!("front")).is_err());
+    assert!(at_mark(|v| drop(v.as_object_mut().unwrap().remove("mark"))).is_err());
+}
+
+/// Every other place it may stand or way it may look is drawn or refused, not a crash.
+#[test]
+fn a_view_at_a_mark_far_away_is_drawn_or_refused() {
+    use drift_io::model::Wanted;
+    let model = Model::read("bracket.stl", BRACKET).unwrap();
+    let file = ModelFile::new("bracket.stl", BRACKET);
+    for line in [
+        json!([[1e300, 0.0], [-1e300, 0.0]]),
+        json!([[0.0, 0.0], [1e-300, 0.0]]),
+        json!([[0.0, 0.0], [0.0, 1.0], [0.0, 0.0]]),
+    ] {
+        let (doc, _) = at_mark(|v| v["mark"]["line"] = line).unwrap();
+        let (_, m) = doc.models().next().unwrap();
+        let cut = m.views[0].mark.clone().unwrap();
+        let name = "A".to_owned();
+        let mut views = vec![Err(String::new()); m.views.len()];
+        views[0] = Ok(drift_io::model::AtMark { name, cut });
+        let wanted = Wanted {
+            views,
+            ..Default::default()
+        };
+        let new = model.redraw_at_marks(m, &file, &wanted).unwrap();
+        assert_eq!(new.views.len(), 10);
+    }
+}

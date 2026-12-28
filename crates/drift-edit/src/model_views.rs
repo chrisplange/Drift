@@ -20,6 +20,7 @@ use drift_io::model::{
 };
 
 use crate::editor::Editor;
+use crate::model_marks::{mark_name, view_at_mark};
 
 /// What the step is called.
 const LABEL: &str = "Update 3D views";
@@ -86,7 +87,19 @@ impl Editor {
     /// Change the views of model `id` to `to`, which was drawn from their record as it is, in
     /// one step. Refused, nothing changes.
     pub fn update_model(&mut self, id: ModelId, to: &Redrawn) -> Result<ModelReport, String> {
-        let source = self.doc.model(id).ok_or(NO_RECORD)?.clone();
+        self.put_model_views(Some(id), to)
+    }
+
+    /// [`Self::update_model`], or with no `id` the first views of a model.
+    pub(crate) fn put_model_views(
+        &mut self,
+        id: Option<ModelId>,
+        to: &Redrawn,
+    ) -> Result<ModelReport, String> {
+        let source = match id {
+            Some(id) => self.doc.model(id).ok_or(NO_RECORD)?.clone(),
+            None => to.source.clone(),
+        };
         if source.views.len() != to.views.len() {
             return Err(NO_RECORD.into());
         }
@@ -97,7 +110,10 @@ impl Editor {
         let changed = work.change(&mut self.doc);
         let pinned = match changed.and_then(|record| {
             let pinned = work.settle_relations(&mut self.doc, &before, &record);
-            self.doc.set_model(id, record)?;
+            match id {
+                Some(id) => self.doc.set_model(id, record)?,
+                None => drop(self.doc.add_model(record)?),
+            }
             Ok(pinned)
         }) {
             Ok(pinned) => pinned,
@@ -148,9 +164,17 @@ fn counted(n: usize, what: &str) -> String {
     }
 }
 
-/// What a view of the record is called.
-fn label(v: &ModelView) -> &'static str {
-    Side::named(&v.side).map_or("", Side::label)
+/// What a view of the record is called: at a mark, as the mark is (or the view there was of it).
+fn label(doc: &Document, v: &ModelView) -> String {
+    let Some(cut) = &v.mark else {
+        return Side::named(&v.side).map_or("", Side::label).to_owned();
+    };
+    let own = cut.mark.and_then(|m| doc.annotation(m));
+    match (own, v.view.and_then(|w| doc.view(w))) {
+        (Some(a), _) => mark_name(a, cut.arm as usize),
+        (None, Some(view)) => view.name.clone(),
+        (None, None) => "mark\u{2019}s".to_owned(),
+    }
 }
 
 /// What a curve of the drawing is to its model's new views.
@@ -245,15 +269,21 @@ impl<'a> Work<'a> {
             let (now, by) = match how {
                 Ok(how) => how,
                 Err(why) => {
-                    let of = label(was);
-                    self.report
-                        .notes
-                        .push(format!("The {of} view stays as it is: {why}"));
+                    // (One said to stay before has no more to say.)
+                    if !why.is_empty() {
+                        let of = label(doc, was);
+                        self.report
+                            .notes
+                            .push(format!("The {of} view stays as it is: {why}"));
+                    }
                     record.views.push(new.stays.clone());
                     continue;
                 }
             };
-            let view = self.change_view(doc, was, now, was.at + by, &mut gone)?;
+            let mut view = self.change_view(doc, was, now, was.at + by, &mut gone)?;
+            if view.view.is_none_or(|w| doc.view(w).is_none()) {
+                view_at_mark(doc, &mut view)?;
+            }
             let at = |b: Bounds| Bounds {
                 min: b.min + view.at,
                 max: b.max + view.at,
@@ -261,8 +291,18 @@ impl<'a> Work<'a> {
             grew.push((record.views.len(), at(was.bounds), at(view.bounds)));
             record.views.push(view);
         }
+        for now in &to.new {
+            let none = ModelView {
+                curves: Vec::new(),
+                hatches: Vec::new(),
+                ..now.view.clone()
+            };
+            let mut view = self.change_view(doc, &none, now, now.view.at, &mut gone)?;
+            view_at_mark(doc, &mut view)?;
+            record.views.push(view);
+        }
         doc.delete(gone);
-        self.note_overlaps(&record, &grew);
+        self.note_overlaps(doc, &record, &grew);
         self.note_locked(doc, &record);
         Ok(record)
     }
@@ -375,7 +415,10 @@ impl<'a> Work<'a> {
             Some(_) => "is as the model has it",
             None => "is gone",
         };
-        let mut said = format!("A {kind} changed by hand in the {} view {what}", label(was));
+        let mut said = format!(
+            "A {kind} changed by hand in the {} view {what}",
+            label(doc, was)
+        );
         let layer = doc.get(id).map(|e| e.layer);
         // (A piece's end may have gone with the corner it is at: it is along what it is now.)
         let along = [Some(c), new].into_iter().flatten();
@@ -476,7 +519,7 @@ impl<'a> Work<'a> {
                 "Lines on a locked layer that end at {} of the {} view stay where they are, no \
                  longer joined to it",
                 counted(held_back, "corner"),
-                label(was)
+                label(doc, was)
             ));
         }
         Points { of, at, loose }
@@ -599,15 +642,20 @@ impl<'a> Work<'a> {
 
     /// Views that have grown into each other. (They are left where they are: they may have been
     /// put there.)
-    fn note_overlaps(&mut self, record: &ModelSource, grew: &[(usize, Bounds, Bounds)]) {
+    fn note_overlaps(
+        &mut self,
+        doc: &Document,
+        record: &ModelSource,
+        grew: &[(usize, Bounds, Bounds)],
+    ) {
         let over = |a: &Bounds, b: &Bounds| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all();
         for (n, (i, was, is)) in grew.iter().enumerate() {
             for (j, was_too, is_too) in &grew[n + 1..] {
                 if over(is, is_too) && !over(was, was_too) {
                     self.report.notes.push(format!(
                         "The {} view has grown into the {} view: move one of them",
-                        label(&record.views[*i]),
-                        label(&record.views[*j])
+                        label(doc, &record.views[*i]),
+                        label(doc, &record.views[*j])
                     ));
                 }
             }
@@ -1152,7 +1200,7 @@ fn place(source: &ModelSource, doc: &Document, of: impl Iterator<Item = EntityId
         })
     };
     match source.views.iter().find(in_view) {
-        Some(v) => format!(" in the {} view", label(v)),
+        Some(v) => format!(" in the {} view", label(doc, v)),
         None => String::new(),
     }
 }

@@ -87,7 +87,10 @@ pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
 };
-pub use models::{CurveOrigin, ModelCurve, ModelHatch, ModelId, ModelInk, ModelSource, ModelView};
+pub use models::{
+    CurveOrigin, MARK_SIDE, MarkCut, ModelCurve, ModelHatch, ModelId, ModelInk, ModelSource,
+    ModelView,
+};
 pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
 pub use note_runs::{NoteRun, RunKind};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};

@@ -312,6 +312,7 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("modelfollows", self.model_by_itself),
             ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
@@ -501,6 +502,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]

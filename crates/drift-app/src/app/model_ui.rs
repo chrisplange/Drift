@@ -10,8 +10,8 @@ use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
 use drift_edit::fills::PatternLibrary;
 use drift_io::model::{
-    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Model, ModelFile, Options, Seen, Side,
-    Solid, Target, Turn, ViewSet,
+    self, Angle, Beside, Cut, Faces, Features, Ink, Level, Mesh, Model, ModelFile, Options, Seen,
+    Side, Solid, Target, Turn, ViewSet,
 };
 
 use eframe::egui::Color32;
@@ -40,6 +40,8 @@ pub(crate) struct PendingModel {
     pub options: Options,
     /// Whether Blender wrote the file.
     blender: bool,
+    /// The file says its unit and which way is up, as the one the Drift add-on writes does.
+    said: bool,
     pub new_drawing: bool,
     /// Put the views on a new sheet, at one scale.
     pub sheet: bool,
@@ -961,6 +963,17 @@ impl DriftApp {
             ui,
             "Import an OBJ or STL file to draw its front, top and other views on a sheet.",
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        theme::checkbox(
+            ui,
+            &mut self.model_by_itself,
+            super::model_follow::BY_ITSELF,
+        )
+        .on_hover_text(
+            "When the model beside a drawing linked to Blender changes, or a section or elevation \
+             mark does, draw the views again without asking. If a dimension or a note on them \
+             would be lost, Drift asks",
+        );
         let angles = [
             (Angle::Third, "Third angle (ASME)"),
             (Angle::First, "First angle (ISO)"),
@@ -995,18 +1008,22 @@ impl DriftApp {
             return;
         }
         let read = || {
+            let said = Beside::said(bytes).transpose()?;
             let model = Model::read(name, bytes)?;
             let faces = Faces::new(&model.mesh);
             let solid = Solid::new(&model.mesh, &faces);
-            Ok((model, faces, solid))
+            Ok((said, model, faces, solid))
         };
         match reading(read) {
-            Ok((model, faces, solid)) => {
+            Ok((said, model, faces, solid)) => {
                 let mut options = Options::new(name);
                 options.angle = self.new_drawing.projection;
                 let blender = from_blender(name, bytes);
                 let (lo, hi) = model.mesh.bounds();
                 options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
+                if let Some(said) = said {
+                    (options.unit_mm, options.turn) = (said.unit_mm, said.turn);
+                }
                 let new_drawing = as_ == Some(ImportAs::NewDrawing);
                 let mut patterns = PatternLibrary::default();
                 if !new_drawing {
@@ -1040,6 +1057,7 @@ impl DriftApp {
                     patterns,
                     options,
                     blender,
+                    said: said.is_some(),
                     new_drawing,
                     sheet: true,
                     drawn: None,
@@ -1336,7 +1354,9 @@ impl DriftApp {
         pending
             .model
             .remember(doc, file, options, &set, (&added, at));
-        self.model_unit = Some(pending.options.unit_mm);
+        if !pending.said {
+            self.model_unit = Some(pending.options.unit_mm);
+        }
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
             return;
@@ -1399,7 +1419,11 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
     let amber = theme::amber(ui.visuals().dark_mode);
     let imperial = !units.length.is_metric();
     let longest = size.max_element();
-    let likelier = likelier_units(longest, pending.options.unit_mm, imperial, pending.blender);
+    let likelier = if pending.said {
+        Vec::new()
+    } else {
+        likelier_units(longest, pending.options.unit_mm, imperial, pending.blender)
+    };
     if !likelier.is_empty() {
         let names: Vec<&str> = likelier.iter().map(|(name, _)| *name).collect();
         ui.horizontal_wrapped(|ui| {
@@ -1605,7 +1629,12 @@ fn model_choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_cor
         let size = size_said(set.size, units);
         ui.add(egui::Label::new(size).truncate());
     }
+    let said = pending.said;
     labelled(ui, "File's unit", |ui| {
+        if said {
+            ui.label("Meters, as the file says");
+            return;
+        }
         let options = &mut pending.options;
         let named = |name: &str| format!("{}{}", name[..1].to_uppercase(), &name[1..]);
         let now = UNITS.iter().find(|(.., mm)| *mm == options.unit_mm);

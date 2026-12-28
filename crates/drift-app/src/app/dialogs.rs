@@ -394,6 +394,8 @@ impl DriftApp {
         self.simplify_review_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.model_notice(ctx);
         self.picker_notice(ctx);
         self.swap_prompt(ctx);
 

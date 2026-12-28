@@ -162,7 +162,8 @@ pub(super) fn read_obj(text: &str) -> Result<Model, String> {
     let mut material = None;
     let mut of: Vec<(u32, u32, Option<u32>)> = Vec::new();
     // (Blender writes each object's own material after its name, and nothing for one without
-    // any: that one isn't made of what the last one was. In others a material goes on.)
+    // any: that one isn't made of what the last one was. In others, Drift's add-on's too, a material
+    // goes on.)
     let own_materials = unmarked(text).starts_with("# Blender");
     // (A long face may be carried over lines with a backslash.)
     let text = unmarked(text).replace("\\\r\n", " ").replace("\\\n", " ");

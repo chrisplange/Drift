@@ -34,7 +34,7 @@ impl ModelFile {
 
 /// How far apart what is in one place may be, as a share of the model's size: its file's
 /// rounding, and what joining ends in the drawing moves them.
-const SAME_PLACE: f64 = 1e-5;
+pub(super) const SAME_PLACE: f64 = 1e-5;
 
 /// What a drawing's views of a model are now, to change them to.
 pub struct Redrawn {
@@ -42,6 +42,9 @@ pub struct Redrawn {
     pub source: ModelSource,
     /// The views the record had, in its order.
     pub views: Vec<RedrawnView>,
+    /// Views there were none of, whose place and scale are still to be said. (Only
+    /// [at marks](Model::redraw_at_marks).)
+    pub new: Vec<ViewNow>,
     /// How far apart what is in one place may be (mm).
     pub near: f64,
     /// How many times as large the whole model is, if that is all that changed of its box.
@@ -96,6 +99,7 @@ impl Model {
             let side = v.side;
             ModelView {
                 side: side.key().to_owned(),
+                mark: None,
                 at: at + middle,
                 scale: placed.scale,
                 bounds: moved(v.bounds, -middle),
@@ -128,7 +132,7 @@ impl Model {
     }
 
     /// The names of its parts, or none for a model of one part, whose name says nothing.
-    fn named_parts(&self) -> Vec<String> {
+    pub(super) fn named_parts(&self) -> Vec<String> {
         if self.parts.len() > 1 {
             self.parts.clone()
         } else {
@@ -194,7 +198,7 @@ impl Model {
         let mut views = Vec::with_capacity(old.views.len());
         for (v, drawn) in old.views.iter().zip(laid.drawn) {
             let by = laid.by;
-            let mut stays = v.clone();
+            let mut stays = renamed(v, &old.parts, &source.parts);
             // (Its curves stay where they are in the drawing, whatever the middle is now.)
             if recentered
                 && laid.scale == 1.0
@@ -227,6 +231,7 @@ impl Model {
         Ok(Redrawn {
             source,
             views,
+            new: Vec::new(),
             near,
             scale: laid.scale,
             notes,
@@ -370,8 +375,28 @@ impl Placed {
     }
 }
 
+/// A view with its curves' parts by their places among the names as they are now. (One that is no
+/// more says nothing.)
+pub(super) fn renamed(v: &ModelView, was: &[String], is: &[String]) -> ModelView {
+    let mut v = v.clone();
+    if was != is {
+        let place: HashMap<&String, u32> = is.iter().zip(0..).collect();
+        let now = |p: &u32| place.get(was.get(*p as usize)?).copied();
+        for c in &mut v.curves {
+            c.origin.parts = c.origin.parts.iter().filter_map(now).collect();
+            c.origin.parts.sort_unstable();
+        }
+    }
+    v
+}
+
 /// A view in a drawing of its own, and its record: where `old` was, as `scale` has it.
-fn alone(placed: Placed, old: &ModelView, scale: f64, size: DVec3) -> (Document, ModelView) {
+pub(super) fn alone(
+    placed: Placed,
+    old: &ModelView,
+    scale: f64,
+    size: DVec3,
+) -> (Document, ModelView) {
     let mut doc = Document::new();
     let set = ViewSet {
         views: vec![placed],
@@ -383,6 +408,7 @@ fn alone(placed: Placed, old: &ModelView, scale: f64, size: DVec3) -> (Document,
     let (curves, hatches) = read_back(&doc, v, DVec2::ZERO, DVec2::ZERO, added.curves, added.fills);
     let view = ModelView {
         side: old.side.clone(),
+        mark: old.mark.clone(),
         at: old.at,
         scale: old.scale,
         bounds: moved(v.bounds, DVec2::ZERO),
@@ -394,7 +420,7 @@ fn alone(placed: Placed, old: &ModelView, scale: f64, size: DVec3) -> (Document,
     (doc, view)
 }
 
-fn as_curve(c: &ModelCurve) -> Curve<'_> {
+pub(super) fn as_curve(c: &ModelCurve) -> Curve<'_> {
     Curve {
         shape: c.shape,
         ink: c.ink,
@@ -416,7 +442,7 @@ fn scaled(v: &ModelView, scale: f64) -> Vec<Shape> {
         .collect()
 }
 
-fn curves<'a>(v: &'a ModelView, shapes: &[Shape]) -> Vec<Curve<'a>> {
+pub(super) fn curves<'a>(v: &'a ModelView, shapes: &[Shape]) -> Vec<Curve<'a>> {
     let all = v.curves.iter().zip(shapes);
     all.map(|(c, shape)| Curve {
         shape: *shape,

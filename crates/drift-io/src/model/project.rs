@@ -5,7 +5,7 @@
 //! mesh was cut. Each edge is then cut against every triangle in front of it, exactly (not on
 //! a grid of pixels), so the ends of its visible parts are where they are in the model.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use drift_core::{CurveOrigin, DVec2, DVec3, Shape};
 
@@ -50,6 +50,8 @@ pub struct Drawn {
     pub cut_of: Vec<Option<u32>>,
     /// The section's outlines don't close: the mesh has gaps there, so it isn't hatched whole.
     pub open_cut: bool,
+    /// Which parts' outlines those are.
+    pub open_of: BTreeSet<u32>,
 }
 
 /// A straight edge to draw, and the circle it is a facet of.
@@ -62,151 +64,491 @@ struct Edge {
     circle: Option<usize>,
 }
 
+/// A stretch of a section's cut: how deep it is (along [`Camera::toward`]) from one side of the
+/// view to another. A cut that isn't jogged is one, without an end. One [without a
+/// depth](Self::nothing) draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub from: f64,
+    pub to: f64,
+    pub depth: f64,
+}
+
+impl Stretch {
+    pub fn whole(depth: f64) -> Self {
+        Self {
+            from: f64::NEG_INFINITY,
+            to: f64::INFINITY,
+            depth,
+        }
+    }
+
+    /// One where there is nothing: past the end of a cut.
+    pub fn nothing(from: f64, to: f64) -> Self {
+        Self {
+            from,
+            to,
+            depth: f64::NEG_INFINITY,
+        }
+    }
+
+    /// The parts (0 to 1) of `p` to `q` that are across it, as spans to leave out: what is
+    /// before it and what is after.
+    fn beyond(&self, p: DVec2, q: DVec2) -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        for (to, before) in [(self.from, true), (self.to, false)] {
+            let (a, b) = (p.x - to, q.x - to);
+            let outside = |v: f64| if before { v < 0.0 } else { v > 0.0 };
+            match (outside(a), outside(b)) {
+                (true, true) => out.push((0.0, 1.0)),
+                (true, false) => out.push((0.0, a / (a - b))),
+                (false, true) => out.push((a / (a - b), 1.0)),
+                (false, false) => {}
+            }
+        }
+        out
+    }
+}
+
 /// Draw `mesh` from `camera`. `cut` takes away all that is nearer the looker than it (a depth
 /// along [`Camera::toward`]) and draws what is cut through.
 #[cfg(test)]
 pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Drawn {
     let size = mesh.diagonal();
-    draw_solids(mesh, &Solids::default(), &[], size, camera, cut, hidden)
+    let cut: Vec<Stretch> = cut.map(Stretch::whole).into_iter().collect();
+    draw_solids(mesh, &Solids::default(), &[], size, camera, &cut, hidden)
 }
 
 /// [`draw`], each of the `solids` cut by itself. `size` is the whole model's: `mesh` may be
 /// only some of its parts. `parts` is which part each triangle is of, if there is more than one.
+///
+/// A jogged cut is several `cut`s, left to right with no gap between. Each is drawn by itself
+/// across its own stretch of the view, and what meets where two do is joined: where it jogs
+/// there is no line but where what is cut ends there.
 pub fn draw_solids(
     mesh: &Mesh,
     solids: &Solids,
     parts: &[u32],
     size: f64,
     camera: &Camera,
-    cut: Option<f64>,
+    cut: &[Stretch],
     hidden: bool,
 ) -> Drawn {
     let mut out = Drawn::default();
     let mut work = Linework::new(size);
-    let section = cut.map(|depth| section(mesh, solids, camera, depth, size));
-    let mesh = section.as_ref().map_or(mesh, |s| &s.kept);
-    let outlines = section.iter().flat_map(|s| s.outlines.values());
-    let capped: Vec<Outline> = outlines.map(|sides| Outline::new(sides)).collect();
-    let normals = normals(mesh, size);
-    let (edges, circles, sharp) = edges(mesh, &normals, camera, size, section.as_ref());
-    let ellipses: Vec<Option<usize>> = circles
+    let whole = PartsOf {
+        mesh,
+        solids,
+        parts,
+    };
+    let look = Look {
+        camera,
+        size,
+        hidden,
+    };
+    let mut owned = Vec::new();
+    if cut.is_empty() {
+        look.stretch(&whole, None, &mut work, &mut owned);
+    }
+    let cuts = snapped(cut, mesh, camera, size);
+    let sections = cuts
         .iter()
-        .map(|c| Ellipse::of(c, |p| camera.flat(p)).map(|e| work.ellipse(e)))
-        .collect();
-    let mut front = Front::new(mesh, camera, size);
-    let nearest = nearest(mesh, camera, &edges);
-    let round = edges.iter().any(|e| e.round.is_some());
-    let surfaces = round.then(|| Surfaces::new(mesh, &normals));
-    let (mut near, mut own) = (Vec::new(), Vec::new());
-    let shown = edges.iter().enumerate().zip(nearest);
-    for (i, e) in shown.filter_map(|(e, n)| n.then_some(e)) {
-        let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
-        let (p, q) = (camera.flat(a), camera.flat(b));
-        let length = p.distance(q);
-        if length <= size * 1e-6 {
-            continue;
+        .map(|s| look.stretch(&whole, Some(s), &mut work, &mut owned));
+    let mut sections: Vec<Section> = sections.flatten().collect();
+    out.open_of = sections.iter().flat_map(|s| s.open.clone()).collect();
+    let loops = match &mut sections[..] {
+        [] => Vec::new(),
+        [one] => std::mem::take(&mut one.loops),
+        many => {
+            let loops: Vec<_> = many
+                .iter_mut()
+                .map(|s| std::mem::take(&mut s.loops))
+                .collect();
+            jogged(&loops, &cuts, size, &mut out.open_of)
         }
-        let depth = (a.dot(camera.toward), b.dot(camera.toward));
-        near.clear();
-        // The surfaces it is an outline of: one it is within, or that ends in it edge-on.
-        own.clear();
-        if let Some(s) = &surfaces {
-            let outline =
-                |t: &usize| e.round.is_some() || normals[*t].dot(camera.toward).abs() < EDGE_ON;
-            own.extend(s.beside(e).filter(outline).map(|t| s.of[t]));
-        }
-        front.hides(p, q, depth, &mut near, |t| {
-            let tri = mesh.triangles[t];
-            if let Some((beside, _)) = e.round
-                && (tri.contains(&e.a) || tri.contains(&e.b))
-                // (The same way: the face a bore breaks out through at a slant may be
-                // near level with its wall, but looks the other way, and hides it.)
-                && beside.iter().any(|n| n.dot(normals[t]) > CREASE)
-            {
-                Hides::Nothing
-            } else if surfaces.as_ref().is_some_and(|s| own.contains(&s.of[t])) {
-                Hides::Within
-            } else {
-                Hides::ToBorder
+    };
+    out.open_cut = !out.open_of.is_empty();
+    for (a, b, circle) in loops.iter().flat_map(|l| &l.sides) {
+        work.cut(*a, *b, circle.as_ref());
+    }
+    for l in &loops {
+        for (a, b, circle) in &l.sides {
+            let on = circle.as_ref().and_then(|c| work.round(c));
+            if on.is_none() {
+                // (A face's cut is walked with the solid on its right.)
+                work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT);
             }
-        });
-        if let Some(cut) = cut {
-            // An edge that lies in the cut itself (the cut is on a face that looks away, and
-            // this is a side of it) is under the cut solid only clear inside its outline: along
-            // the outline it is the outline.
-            let behind = depth.0.min(depth.1) < cut - size * 1e-6;
-            let clear = if behind { 0.0 } else { size * 1e-6 };
-            for outline in &capped {
-                outline.hides(p, q, clear, &mut near);
+            if !parts.is_empty() {
+                work.part_of(*a, *b, on, &[l.solid]);
             }
-        }
-        let scrap = (size * 3e-5 / length).min(0.4);
-        // Bits seen or hidden for less than this are the mesh's own unevenness.
-        let dark: Vec<_> = joined(std::mem::take(&mut near), size * 1e-6 / length)
-            .into_iter()
-            .filter(|(s, t)| t - s > scrap)
-            .collect();
-        let light = less(&[(0.0, 1.0)], &dark, scrap);
-        let dark = less(&[(0.0, 1.0)], &light, 0.0);
-        let beside = beside(mesh, camera, e.faces(i, &sharp), (p, q), size);
-        let mut ink = |spans: &[(f64, f64)], ink: Ink| {
-            for (s, t) in spans {
-                let (s, t) = (p.lerp(q, *s), p.lerp(q, *t));
-                match e.circle.and_then(|c| ellipses[c]) {
-                    Some(k) => work.arc(k, s, t, ink),
-                    None => {
-                        work.segment(s, t, ink);
-                        work.beside(s, t, ink, beside);
-                    }
-                }
-            }
-        };
-        ink(&light, Ink::Visible);
-        if hidden {
-            ink(&dark, Ink::Hidden);
         }
     }
-    if let Some(s) = &section {
-        for (a, b, circle) in s.loops.iter().flat_map(|l| &l.sides) {
-            work.cut(*a, *b, circle.as_ref());
+    for own in loops.chunk_by(|a, b| a.solid == b.solid) {
+        for (piece, material) in pieces(own, size) {
+            out.cut.push(piece);
+            out.cut_of.push(material);
         }
-        for l in &s.loops {
-            for (a, b, circle) in &l.sides {
-                let on = circle.as_ref().and_then(|c| work.round(c));
-                if on.is_none() {
-                    // (A face's cut is walked with the solid on its right.)
-                    work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT);
-                }
-                if !parts.is_empty() {
-                    work.part_of(*a, *b, on, &[l.solid]);
-                }
-            }
-        }
-        for own in s.loops.chunk_by(|a, b| a.solid == b.solid) {
-            for (piece, material) in pieces(own, size) {
-                out.cut.push(piece);
-                out.cut_of.push(material);
-            }
-        }
-        out.open_cut = s.open;
     }
-    // (Every edge, those behind another or not drawn too: what is in front may be gone in the
-    // next model, and the line is then drawn for one of these.)
-    for (i, e) in edges.iter().enumerate().filter(|_| !parts.is_empty()) {
-        let [p, q] = [e.a, e.b].map(|v| camera.flat(mesh.vertices[v as usize]));
-        let from = |f: &u32| section.as_ref().map_or(*f, |s| s.from[*f as usize]);
-        let own = e.faces(i, &sharp).iter().map(|f| parts[from(f) as usize]);
-        let own: Vec<u32> = own.collect();
-        work.part_of(p, q, e.circle.and_then(|c| ellipses[c]), &own);
+    for Owned { a, b, on, parts } in owned {
+        work.part_of(a, b, on, &parts);
     }
     for (shape, ink, of) in work.drawn() {
         out.shapes.push((shape, ink));
         out.origins.push(of);
     }
-    if let Some(s) = &section {
-        parted(&mut out, &s.loops, size);
+    if !cut.is_empty() {
+        parted(&mut out, &loops, size);
     }
     out
+}
+
+/// The stretches with each jog that is at a corner of the model all but exactly put there
+/// exactly: what ends there would else go on past it by a hair.
+fn snapped(cut: &[Stretch], mesh: &Mesh, camera: &Camera, size: f64) -> Vec<Stretch> {
+    let mut cuts = cut.to_vec();
+    for k in 1..cuts.len() {
+        let jog = cuts[k].from;
+        let across = mesh.vertices.iter().map(|v| camera.flat(*v).x);
+        let off = |x: &f64| (x - jog).abs();
+        let nearest = across.min_by(|a, b| off(a).total_cmp(&off(b)));
+        if let Some(x) = nearest.filter(|x| off(x) <= size * 2e-6) {
+            cuts[k - 1].to = x;
+            cuts[k].from = x;
+        }
+    }
+    cuts
+}
+
+/// What is drawn: a mesh, how it is cut, and which part each triangle is of.
+struct PartsOf<'a> {
+    mesh: &'a Mesh,
+    solids: &'a Solids,
+    parts: &'a [u32],
+}
+
+/// Which parts an edge is of, once all that is drawn is.
+struct Owned {
+    a: DVec2,
+    b: DVec2,
+    /// The ellipse it is along.
+    on: Option<usize>,
+    parts: Vec<u32>,
+}
+
+/// How it is looked at.
+struct Look<'a> {
+    camera: &'a Camera,
+    size: f64,
+    hidden: bool,
+}
+
+impl Look<'_> {
+    /// Draw what is seen behind a stretch of the cut, or all of it, across that stretch. What is cut
+    /// through is the caller's to draw.
+    fn stretch(
+        &self,
+        of: &PartsOf,
+        cut: Option<&Stretch>,
+        work: &mut Linework,
+        owned: &mut Vec<Owned>,
+    ) -> Option<Section> {
+        let PartsOf {
+            mesh,
+            solids,
+            parts,
+        } = *of;
+        let Look {
+            camera,
+            size,
+            hidden,
+        } = *self;
+        let section = cut.map(|s| section(mesh, solids, camera, s.depth, size));
+        let mesh = section.as_ref().map_or(mesh, |s| &s.kept);
+        let outlines = section.iter().flat_map(|s| s.outlines.values());
+        let capped: Vec<Outline> = outlines.map(|sides| Outline::new(sides)).collect();
+        let normals = normals(mesh, size);
+        let (edges, circles, sharp) = edges(mesh, &normals, camera, size, section.as_ref());
+        let ellipses: Vec<Option<usize>> = circles
+            .iter()
+            .map(|c| Ellipse::of(c, |p| camera.flat(p)).map(|e| work.ellipse(e)))
+            .collect();
+        let mut front = Front::new(mesh, camera, size);
+        let nearest = nearest(mesh, camera, &edges);
+        let round = edges.iter().any(|e| e.round.is_some());
+        let surfaces = round.then(|| Surfaces::new(mesh, &normals));
+        let (mut near, mut own) = (Vec::new(), Vec::new());
+        let shown = edges.iter().enumerate().zip(nearest);
+        for (i, e) in shown.filter_map(|(e, n)| n.then_some(e)) {
+            let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
+            let (p, q) = (camera.flat(a), camera.flat(b));
+            let length = p.distance(q);
+            if length <= size * 1e-6 {
+                continue;
+            }
+            let beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            if beyond.contains(&(0.0, 1.0))
+                || cut.is_some_and(|s| ends_at(mesh, camera, s, e.faces(i, &sharp), (p, q), size))
+            {
+                continue;
+            }
+            let depth = (a.dot(camera.toward), b.dot(camera.toward));
+            near.clear();
+            // The surfaces it is an outline of: one it is within, or that ends in it edge-on.
+            own.clear();
+            if let Some(s) = &surfaces {
+                let outline =
+                    |t: &usize| e.round.is_some() || normals[*t].dot(camera.toward).abs() < EDGE_ON;
+                own.extend(s.beside(e).filter(outline).map(|t| s.of[t]));
+            }
+            front.hides(p, q, depth, &mut near, |t| {
+                let tri = mesh.triangles[t];
+                if let Some((beside, _)) = e.round
+                && (tri.contains(&e.a) || tri.contains(&e.b))
+                // (The same way: the face a bore breaks out through at a slant may be
+                // near level with its wall, but looks the other way, and hides it.)
+                && beside.iter().any(|n| n.dot(normals[t]) > CREASE)
+                {
+                    Hides::Nothing
+                } else if surfaces.as_ref().is_some_and(|s| own.contains(&s.of[t])) {
+                    Hides::Within
+                } else {
+                    Hides::ToBorder
+                }
+            });
+            if let Some(cut) = cut {
+                // An edge that lies in the cut itself (the cut is on a face that looks away, and
+                // this is a side of it) is under the cut solid only clear inside its outline: along
+                // the outline it is the outline.
+                let behind = depth.0.min(depth.1) < cut.depth - size * 1e-6;
+                let clear = if behind { 0.0 } else { size * 1e-6 };
+                for outline in &capped {
+                    outline.hides(p, q, clear, &mut near);
+                }
+            }
+            let scrap = (size * 3e-5 / length).min(0.4);
+            // Bits seen or hidden for less than this are the mesh's own unevenness.
+            let dark: Vec<_> = joined(std::mem::take(&mut near), size * 1e-6 / length)
+                .into_iter()
+                .filter(|(s, t)| t - s > scrap)
+                .collect();
+            let light = less(&[(0.0, 1.0)], &dark, scrap);
+            let dark = less(&[(0.0, 1.0)], &light, 0.0);
+            let (light, dark) = if beyond.is_empty() {
+                (light, dark)
+            } else {
+                (less(&light, &beyond, 0.0), less(&dark, &beyond, 0.0))
+            };
+            let beside = beside(mesh, camera, e.faces(i, &sharp), (p, q), size);
+            let mut ink = |spans: &[(f64, f64)], ink: Ink| {
+                for (s, t) in spans {
+                    let (s, t) = (p.lerp(q, *s), p.lerp(q, *t));
+                    match e.circle.and_then(|c| ellipses[c]) {
+                        Some(k) => work.arc(k, s, t, ink),
+                        None => {
+                            work.segment(s, t, ink);
+                            work.beside(s, t, ink, beside);
+                        }
+                    }
+                }
+            };
+            ink(&light, Ink::Visible);
+            if hidden {
+                ink(&dark, Ink::Hidden);
+            }
+        }
+        // (Every edge, those behind another or not drawn too: what is in front may be gone in the
+        // next model, and the line is then drawn for one of these.)
+        for (i, e) in edges.iter().enumerate().filter(|_| !parts.is_empty()) {
+            let [p, q] = [e.a, e.b].map(|v| camera.flat(mesh.vertices[v as usize]));
+            let beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            let from = |f: &u32| section.as_ref().map_or(*f, |s| s.from[*f as usize]);
+            let own = e.faces(i, &sharp).iter().map(|f| parts[from(f) as usize]);
+            let own: Vec<u32> = own.collect();
+            for (s, t) in less(&[(0.0, 1.0)], &beyond, 0.0) {
+                owned.push(Owned {
+                    a: p.lerp(q, s),
+                    b: p.lerp(q, t),
+                    on: e.circle.and_then(|c| ellipses[c]),
+                    parts: own.clone(),
+                });
+            }
+        }
+        drop(capped);
+        section
+    }
+}
+
+/// Whether an edge from `p` to `q` runs up the very side of a stretch, and what it is an edge of
+/// is all past that: it is the next stretch's to draw, if that sees it.
+fn ends_at(
+    mesh: &Mesh,
+    camera: &Camera,
+    cut: &Stretch,
+    faces: &[u32],
+    (p, q): (DVec2, DVec2),
+    size: f64,
+) -> bool {
+    let on = |x: f64| (p.x - x).abs().max((q.x - x).abs()) <= size * 1e-9;
+    let corners = || {
+        let of = faces.iter().flat_map(|f| mesh.triangles[*f as usize]);
+        of.map(|v| camera.flat(mesh.vertices[v as usize]).x)
+    };
+    let hair = size * 1e-6;
+    (on(cut.from) && !corners().any(|x| x > cut.from + hair))
+        || (on(cut.to) && !corners().any(|x| x < cut.to - hair))
+}
+
+/// The loops of a jogged cut: each stretch's as far as it goes, and joined where they meet.
+///
+/// Where the cut jogs, a solid may be cut on both sides, and is then one piece across; or on one
+/// only, and its outline runs up the jog there.
+fn jogged(
+    sections: &[Vec<Loop>],
+    cuts: &[Stretch],
+    size: f64,
+    open: &mut BTreeSet<u32>,
+) -> Vec<Loop> {
+    let solids: BTreeSet<u32> = sections.iter().flatten().map(|l| l.solid).collect();
+    let mut out = Vec::new();
+    for solid in solids {
+        // Its sides, and which of the loops each is of (none for one up a jog).
+        let mut sides: Vec<(DVec2, DVec2, Option<usize>)> = Vec::new();
+        // How much of each loop is of each material, and how long it is.
+        let mut of: Vec<(&BTreeMap<Option<u32>, f64>, f64)> = Vec::new();
+        // Where they cross each jog: how high, and whether what is cut starts there (upward).
+        let mut across: Vec<[Vec<(f64, bool)>; 2]> = vec![Default::default(); cuts.len()];
+        for (k, (loops, cut)) in sections.iter().zip(cuts).enumerate() {
+            for l in loops.iter().filter(|l| l.solid == solid) {
+                let length = |(a, b, _): &(DVec2, DVec2, Option<Circle>)| a.distance(*b);
+                of.push((&l.of, l.sides.iter().map(length).sum()));
+                for (a, b, _) in &l.sides {
+                    let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                    let at = |x: f64| {
+                        if x == a.x {
+                            a.y
+                        } else if x == b.x {
+                            b.y
+                        } else {
+                            a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
+                        }
+                    };
+                    // (The solid is on the right of each: over one that runs left.)
+                    let starts = b.x < a.x;
+                    if lo < cut.to && hi >= cut.to {
+                        across[k][0].push((at(cut.to), starts));
+                    }
+                    if lo <= cut.from && hi > cut.from && k > 0 {
+                        across[k - 1][1].push((at(cut.from), starts));
+                    }
+                    if hi < cut.from
+                        || lo > cut.to
+                        || (lo == hi && (lo == cut.from || lo == cut.to))
+                    {
+                        continue;
+                    }
+                    let end = |p: DVec2| {
+                        let x = p.x.clamp(cut.from, cut.to);
+                        DVec2::new(x, at(x))
+                    };
+                    let (a, b) = if lo == hi {
+                        (*a, *b)
+                    } else {
+                        (end(*a), end(*b))
+                    };
+                    if a != b {
+                        sides.push((a, b, Some(of.len() - 1)));
+                    }
+                }
+            }
+        }
+        if sides.is_empty() {
+            continue;
+        }
+        let hair = size * 1e-6;
+        for (k, [left, right]) in across.iter().enumerate().take(cuts.len() - 1) {
+            let x = cuts[k].to;
+            // (One height for what is at one but for rounding.)
+            let mut heights: Vec<f64> = left.iter().chain(right).map(|(y, _)| *y).collect();
+            heights.sort_by(f64::total_cmp);
+            heights.dedup_by(|b, a| *b - *a <= hair);
+            let level = |y: f64| {
+                let near = heights.partition_point(|h| *h <= y);
+                heights[near.saturating_sub(1)]
+            };
+            for (a, b, _) in &mut sides {
+                for p in [a, b].into_iter().filter(|p| p.x == x) {
+                    p.y = level(p.y);
+                }
+            }
+            let depth = |of: &[(f64, bool)], y: f64| -> i32 {
+                let under = of.iter().filter(|(h, _)| level(*h) <= y);
+                under.map(|(_, starts)| if *starts { 1 } else { -1 }).sum()
+            };
+            for w in heights.windows(2) {
+                match (depth(left, w[0]) > 0, depth(right, w[0]) > 0) {
+                    (true, false) => sides.push((DVec2::new(x, w[1]), DVec2::new(x, w[0]), None)),
+                    (false, true) => sides.push((DVec2::new(x, w[0]), DVec2::new(x, w[1]), None)),
+                    _ => {}
+                }
+            }
+        }
+        let (chains, closed) = chained(&sides);
+        if !closed {
+            open.insert(solid);
+        }
+        for (points, along) in chains {
+            let mut made: BTreeMap<Option<u32>, f64> = BTreeMap::new();
+            for (l, length) in along {
+                let (of, round) = of[l];
+                for (material, share) in of {
+                    *made.entry(*material).or_default() += share * length / round;
+                }
+            }
+            let sides = outlined(straightened(points, size), size);
+            if !sides.is_empty() {
+                out.push(Loop {
+                    solid,
+                    sides,
+                    of: made,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The ways on from each point, and the loop each is along.
+type On = BTreeMap<(u64, u64), Vec<(DVec2, Option<usize>)>>;
+
+/// Points one after another, and how much of the way is along each loop.
+type Chain = (Vec<DVec3>, Vec<(usize, f64)>);
+
+/// Sides that share their ends, one after another round, and whether each comes back to its start.
+fn chained(sides: &[(DVec2, DVec2, Option<usize>)]) -> (Vec<Chain>, bool) {
+    // (Adding nothing makes a negative zero the usual one.)
+    let key = |p: DVec2| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits());
+    let mut next = On::new();
+    for (a, b, of) in sides.iter().filter(|(a, b, _)| a != b) {
+        next.entry(key(*a)).or_default().push((*b, *of));
+    }
+    let (mut out, mut closed) = (Vec::new(), true);
+    for (first, ..) in sides {
+        let (mut points, mut along) = (vec![first.extend(0.0)], Vec::new());
+        let mut at = *first;
+        while let Some((to, of)) = next.get_mut(&key(at)).and_then(Vec::pop) {
+            points.push(to.extend(0.0));
+            along.extend(of.map(|l| (l, at.distance(to))));
+            at = to;
+            if at == *first {
+                break;
+            }
+        }
+        if points.len() > 1 {
+            closed &= at == *first;
+            out.push((points, along));
+        }
+    }
+    (out, closed)
 }
 
 impl Edge {
@@ -726,7 +1068,8 @@ struct Section {
     outlines: BTreeMap<u32, Vec<(DVec2, DVec2)>>,
     /// One solid's after another's.
     loops: Vec<Loop>,
-    open: bool,
+    /// The solids with an outline that doesn't close.
+    open: BTreeSet<u32>,
 }
 
 impl Section {
@@ -806,7 +1149,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
         let outline = outlines.entry(*solid).or_default();
         outline.extend(to.iter().map(|(b, _)| (flat(*a), flat(*b))));
     }
-    let mut open = false;
+    let mut open = BTreeSet::new();
     let mut loops = Vec::new();
     while let Some(&(solid, first)) = next.keys().next() {
         let mut points = vec![first];
@@ -827,7 +1170,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
             }
         }
         if at != first {
-            open = true;
+            open.insert(solid);
         }
         let points: Vec<DVec3> = points.iter().map(|i| flat(*i).extend(0.0)).collect();
         let sides = outlined(straightened(points, size), size);

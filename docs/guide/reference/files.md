@@ -211,19 +211,22 @@ drawing's coordinates. It holds:
 - `marks`: each section and elevation mark's id and points (a section's cutting line with its jogs, or
   where an elevation mark stands), and each way it looks: the angle in degrees, the number and sheet it
   reads, and the id of the view it points at. Marks have no depth in Drift. The add-on reads these but
-  makes nothing of them yet.
+  makes nothing of them yet. (Drift draws the model at them when it
+  [comes back](../tutorials/16-plans-in-blender.md#back-in-drift-sections-and-elevations).)
 - `wall_height`: how high the drawing says its walls are.
 - `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which
   Blender leaves as they were.
 
-Texts, dimensions, fills, underlays, sheets and other annotations are left out.
+Texts, dimensions, fills, underlays, sheets and other annotations are left out, and so are the sections and
+elevations drawn from the model that comes back.
 
 ## The model file from Blender
 
 With **Send Model to Drift** ticked for a plan in Blender, the add-on writes `Plan.drift-model.obj` beside the
 link file on each save of the .blend; see
 [Send the model from Blender](../tutorials/16-plans-in-blender.md#send-the-model-from-blender). It is an
-ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't:
+ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't, so
+Drift never asks its unit or which way is up, also when you import it by hand:
 
 ```
 # Drift model 1

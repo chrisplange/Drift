@@ -226,6 +226,40 @@ If the file can't be written (a read-only folder, say), the .blend is saved all 
 tab says why the model wasn't sent. If two .blends follow one drawing, tick it in only one of them: they
 would write the same file.
 
+### Back in Drift: sections and elevations
+
+Drift draws the model it is sent at the drawing's own [section and elevation marks](09-annotation.md): each section cut where its
+line is, each elevation seen from where its mark stands. This part is experimental. Turn it on in Drift
+once, in **Edit → Preferences… → Experimental → Draw views from 3D models**.
+
+1. In Drift, place a section or an elevation mark on the plan, if it has none.
+2. In Blender, with **Send Model to Drift** ticked, save. When the model comes, or changes, Drift says so at the bottom right.
+3. Click **Update views**.
+
+Each mark that points at no view gets one: its lines to the right of the drawing, a view round them, and
+the mark pointed at that view. Put the view on a sheet as you would any other, and dimension it there. The
+lines are on the layers **Model edges** and **Model cut**, and what a section cuts is hatched.
+
+After that, **Update views** draws the same views again in place. Dimensions and notes stay on what is still
+there, and what can't be kept is listed. It is one undo step. Move or turn a mark and Drift offers to cut
+its view again there. **Not now** leaves things as they are until the next change;
+**File → Update 3D views…** does it at any time.
+
+- **A section shows what its line passes**, from one end to the other, so run the line out past the walls.
+  Along a jogged line each stretch is cut at its own depth and they are drawn as one, with no line where it
+  jogs. The corners have to be square: a line that slants or goes back on itself isn't drawn, and Drift says
+  so.
+- **An elevation shows what is before its mark**, nothing behind it. Outside the building that is the whole
+  side; inside a room it is the wall the mark looks at, with the walls beside it cut. A mark that looks
+  several ways gets a view for each.
+- **A mark that already points at a view of yours** is left alone, and so is that view. To have it drawn from
+  the model, take the view away from the mark in the Inspector.
+- **Delete a mark** and its view stays as it was last drawn. Delete the view and its lines but not the mark, and
+  the next update draws them again.
+- **To have it done without asking**, tick **Update the views from Blender by itself** under the same
+  preference. Drift still asks when a dimension or a note would be lost.
+- The sections and elevations aren't sent to Blender with the plan.
+
 ## Good to know
 
 - Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its

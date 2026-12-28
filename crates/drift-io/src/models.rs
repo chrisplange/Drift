@@ -10,12 +10,17 @@
 //! radians), an ellipse's 7 (center, major axis, minor radius, start, sweep), a Bézier's 8. Then
 //! which side of a line its faces are on (1 left, 2 right, 3 both, 0 not known), and the parts
 //! it is an edge of, by their places in `parts`.
+//!
+//! A view drawn where one of the drawing's section or elevation marks says has the side `mark`
+//! and a `mark`: `{"id": "n1", "arm": 1, "line": [[-1000,1000],[6000,1000]], "look": [0,1]}`.
+//! The mark (left out once it was deleted) and which of its ways (left out for the first), and
+//! where it stood and which way it looked when the view was drawn, in the drawing's millimeters.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
-    Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, Hatch, ModelCurve, ModelHatch,
-    ModelId, ModelInk, ModelSource, ModelView, Rgb, Shape, ViewId,
+    AnnotationId, Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, Hatch, MARK_SIDE,
+    MarkCut, ModelCurve, ModelHatch, ModelId, ModelInk, ModelSource, ModelView, Rgb, Shape, ViewId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +72,8 @@ struct HatchRecord {
 #[derive(Debug, Serialize, Deserialize)]
 struct ModelViewRecord {
     side: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<MarkRecord>,
     at: [f64; 2],
     scale: f64,
     /// The model's box, from `at`: least x and y, most x and y.
@@ -79,6 +86,17 @@ struct ModelViewRecord {
     curves: Vec<CurveRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hatches: Vec<PieceRecord>,
+}
+
+/// The mark a view is cut at, and how that was when it was drawn.
+#[derive(Debug, Serialize, Deserialize)]
+struct MarkRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_first")]
+    arm: u32,
+    line: Vec<[f64; 2]>,
+    look: [f64; 2],
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -97,6 +115,10 @@ struct PieceRecord(Option<String>, Vec<u32>);
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_first(arm: &u32) -> bool {
+    *arm == 0
 }
 
 // ----- Writing --------------------------------------------------------------------------------
@@ -148,6 +170,15 @@ fn view(doc: &Document, v: &ModelView) -> ModelViewRecord {
     let (lo, hi) = (v.bounds.min, v.bounds.max);
     ModelViewRecord {
         side: v.side.clone(),
+        mark: v.mark.as_ref().map(|m| MarkRecord {
+            id: m
+                .mark
+                .filter(|a| doc.annotation(*a).is_some())
+                .map(|a| a.to_string()),
+            arm: m.arm,
+            line: m.line.iter().map(|p| p.to_array()).collect(),
+            look: m.look.to_array(),
+        }),
         at: v.at.to_array(),
         scale: v.scale,
         bounds: [lo.x, lo.y, hi.x, hi.y],
@@ -265,9 +296,27 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
     }
     let mut views = Vec::with_capacity(r.views.len());
     for v in r.views {
-        if Side::named(&v.side).is_none() {
+        if Side::named(&v.side).is_none() && v.side != MARK_SIDE {
             return Err(bad("side"));
         }
+        let mark = match v.mark {
+            Some(m) => {
+                let id = match m.id {
+                    Some(a) => Some(AnnotationId(parse_prefixed(&a, 'n')?)),
+                    None => None,
+                };
+                // (Another kind of annotation is no more of a mark than none is.)
+                let is_mark =
+                    |a: &AnnotationId| doc.annotation(*a).is_some_and(|a| a.set().is_some());
+                Some(MarkCut {
+                    mark: id.filter(is_mark),
+                    arm: m.arm,
+                    line: m.line.into_iter().map(DVec2::from_array).collect(),
+                    look: DVec2::from_array(m.look),
+                })
+            }
+            None => None,
+        };
         let mut curves = Vec::with_capacity(v.curves.len());
         for CurveRecord(id, ink, numbers, beside, parts) in v.curves {
             let id = match id {
@@ -316,6 +365,7 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
         let [x0, y0, x1, y1] = v.bounds;
         views.push(ModelView {
             side: v.side,
+            mark,
             at: DVec2::from_array(v.at),
             scale: v.scale,
             bounds: Bounds {

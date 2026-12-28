@@ -96,6 +96,12 @@ mod offsets;
 mod style;
 pub mod svg;
 pub mod svg_import;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test-only fixtures (also built for drift-edit's tests): a bad one should fail loudly"
+)]
+pub mod test_plan;
 mod texts;
 pub mod title_blocks;
 mod underlays;

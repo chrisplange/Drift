@@ -10,7 +10,7 @@ use glam::{DVec2, DVec3};
 
 use crate::bounds::Bounds;
 use crate::document::EntityId;
-use crate::drafting::{FillId, Hatch};
+use crate::drafting::{Annotation, AnnotationId, FillId, Hatch, MOST_CORNERS};
 use crate::shape::Shape;
 use crate::sheets::ViewId;
 
@@ -68,8 +68,10 @@ pub struct ModelSource {
 /// One of the views: where it is, and the curves it was drawn as.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelView {
-    /// Which side it is seen from, as `drift_io::model::Side` spells it.
+    /// Which side it is seen from, as `drift_io::model::Side` spells it, or [`MARK_SIDE`].
     pub side: String,
+    /// The mark it is cut at and looks from, if it is of [`MARK_SIDE`].
+    pub mark: Option<MarkCut>,
     /// Where the middle of the model is in the drawing.
     pub at: DVec2,
     /// The scale it was made for (1 : `scale`).
@@ -82,6 +84,75 @@ pub struct ModelView {
     pub view: Option<ViewId>,
     pub curves: Vec<ModelCurve>,
     pub hatches: Vec<ModelHatch>,
+}
+
+/// [`ModelView::side`] of a view drawn where a section or elevation mark says.
+pub const MARK_SIDE: &str = "mark";
+
+/// Where a section or elevation mark has a model cut, and which way it looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkCut {
+    /// The mark. It may have been deleted since: the id is kept, as undo brings the mark back,
+    /// but isn't saved.
+    pub mark: Option<AnnotationId>,
+    /// Which of the mark's ways ([`Annotation::arms`]); 0 for a section.
+    pub arm: u32,
+    /// A section's cutting line, end to end; the one place an elevation stands at. (The
+    /// drawing's millimeters.)
+    pub line: Vec<DVec2>,
+    /// The way it looks, 1 long.
+    pub look: DVec2,
+}
+
+impl MarkCut {
+    /// The cuts a mark calls for, one for each way it looks: none for other annotations, and
+    /// for a section's line without a length.
+    pub fn of(mark: AnnotationId, a: &Annotation) -> Vec<MarkCut> {
+        let cut = |arm, line: Vec<DVec2>, look: DVec2| MarkCut {
+            mark: Some(mark),
+            arm,
+            line,
+            look,
+        };
+        match a {
+            Annotation::Section { flip, .. } => {
+                let line = a.cutting_line();
+                let [from, to, ..] = line[..] else {
+                    return Vec::new();
+                };
+                let Some(along) = (to - from).try_normalize() else {
+                    return Vec::new();
+                };
+                let look = if *flip { -along.perp() } else { along.perp() };
+                vec![cut(0, line, look)]
+            }
+            Annotation::Elevation { at, .. } => {
+                let arms = a.arms().into_iter().zip(0..);
+                // (Square to the page is just that: 90 degrees has a cosine that isn't quite 0.)
+                let exact = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
+                arms.map(|(arm, k)| {
+                    let look = DVec2::from_angle(arm.angle.to_radians());
+                    cut(k, vec![*at], DVec2::new(exact(look.x), exact(look.y)))
+                })
+                .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether another cuts in the same place and looks the same way.
+    pub fn is_as(&self, other: &MarkCut) -> bool {
+        let near = |a: &DVec2, b: &DVec2| a.distance(*b) <= 1e-6;
+        self.line.len() == other.line.len()
+            && self.line.iter().zip(&other.line).all(|(a, b)| near(a, b))
+            && self.look.distance(other.look) <= 1e-9
+    }
+
+    fn is_valid(&self) -> bool {
+        (1..=MOST_CORNERS + 2).contains(&self.line.len())
+            && self.line.iter().all(|p| p.is_finite())
+            && (self.look.length() - 1.0).abs() <= 1e-6
+    }
 }
 
 /// A curve of a view, as it was drawn.
@@ -142,6 +213,11 @@ impl ModelSource {
             && self.views.iter().all(ModelView::is_valid)
     }
 
+    /// Whether its views are drawn at the drawing's own marks.
+    pub fn at_marks(&self) -> bool {
+        self.views.iter().any(|v| v.mark.is_some())
+    }
+
     /// The curves there are records of, whichever view they are in.
     pub fn curves(&self) -> impl Iterator<Item = &ModelCurve> {
         self.views.iter().flat_map(|v| &v.curves)
@@ -156,6 +232,8 @@ impl ModelView {
             && self.bounds.min.is_finite()
             && self.bounds.max.is_finite()
             && self.cut.is_none_or(f64::is_finite)
+            && self.mark.is_some() == (self.side == MARK_SIDE)
+            && self.mark.as_ref().is_none_or(MarkCut::is_valid)
             && self.curves.iter().all(|c| finite(&c.shape))
     }
 }

@@ -150,6 +150,7 @@ const KNOWN_SKIPS: [(&str, u64, &str); 0] = [];
 /// Build one sketch from its script: the drawing, as saved.
 fn build(script: &str) -> Result<(String, Session), String> {
     let mut s = Session::new();
+    s.plain_arrays = true;
     // The sketches are at 1:1, in place of the scale a new drawing's dimensions are given.
     // (Said on the line of the script's opening comment, so its lines keep their numbers.)
     let (first, rest) = script.split_once('\n').unwrap_or((script, ""));

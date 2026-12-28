@@ -1152,3 +1152,44 @@ fn an_end_just_short_of_a_curve_is_put_on_it() {
     let p = plan(&s.curves, &HashSet::new(), &Options::new(0.01));
     assert!(p.is_empty());
 }
+
+#[test]
+fn an_end_that_still_meets_nothing_is_looked_round_farther_for_when_asked() {
+    let tol = 0.05;
+    let mut s = Sketch::default();
+    // Two tolerances short of a line; two ends two tolerances apart; an arc that stops
+    // two tolerances (along itself) short of a line its circle crosses.
+    s.line(v(0.0, 0.0), v(100.0, 0.0));
+    s.line(v(30.0, 50.0), v(30.0, 0.1));
+    s.line(v(200.0, 0.0), v(240.0, 0.0));
+    s.line(v(240.1, 0.0), v(240.1, 40.0));
+    s.line(v(300.0, -50.0), v(300.0, 50.0));
+    let stops = 0.1 / 20.0;
+    s.arc(v(280.0, 0.0), 20.0, stops, FRAC_PI_2 - stops);
+    // As Simplify is unless asked: nothing is within the tolerance of anything.
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(tol));
+    assert!(p.is_empty(), "{p:?}");
+    let mut wide = Options::new(tol);
+    wide.stretch = 3.0;
+    let p = plan(&s.curves, &HashSet::new(), &wide);
+    assert_eq!(p.stretched, 4);
+    assert!(p.changes.is_empty() && p.welds.is_empty());
+    let at = |x: f64| -> Vec<DVec2> {
+        let near = p.snaps.iter().filter(|s| (s.at.x - x).abs() < 1.0);
+        near.map(|s| s.at).collect()
+    };
+    // Onto the line; half way between the two ends; round the arc's own circle to the line.
+    assert_eq!(at(30.0), [v(30.0, 0.0)]);
+    assert_eq!(at(240.0), [v(240.05, 0.0), v(240.05, 0.0)]);
+    let on_arc = at(300.0);
+    assert_eq!(on_arc.len(), 1);
+    assert!(
+        (on_arc[0].x - 300.0).abs() < 1e-9 && on_arc[0].y.abs() < 1e-6,
+        "{on_arc:?}"
+    );
+    assert!((on_arc[0].distance(v(280.0, 0.0)) - 20.0).abs() < 1e-9);
+    assert!(p.moved() <= 3.0 * tol);
+    // Farther off than that, an end is left.
+    wide.stretch = 1.5;
+    assert!(plan(&s.curves, &HashSet::new(), &wide).is_empty());
+}

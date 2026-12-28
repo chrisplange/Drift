@@ -302,6 +302,30 @@ impl Editor {
         }
     }
 
+    /// `f`, with what is picked left picked, as far as it is there after: whole arrays with the
+    /// copies they have then.
+    pub fn keeping_picks<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let (curves, blocks) = (self.selection.clone(), self.selected_instances.clone());
+        let (fills, region) = (self.selected_fills.clone(), self.selected_region);
+        let (arrays, open) = (self.selected_arrays(), self.open_array());
+        let out = f(self);
+        let doc = &self.doc;
+        self.selection = curves;
+        self.selection.retain(|c| doc.contains(*c));
+        self.selected_instances = blocks;
+        (self.selected_instances).retain(|i| doc.instance(*i).is_some());
+        self.selected_fills = fills;
+        self.selected_fills.retain(|f| doc.fill(*f).is_some());
+        self.selected_region = region;
+        self.open_array = open.filter(|id| doc.array(*id).is_some());
+        for id in arrays {
+            if self.doc.array(id).is_some() {
+                self.pick_array(id);
+            }
+        }
+        out
+    }
+
     /// Finish a slider drag as one undo step.
     pub fn end_scrub(&mut self) {
         if let Some(Scrub { id, .. }) = self.scrubbing.take() {

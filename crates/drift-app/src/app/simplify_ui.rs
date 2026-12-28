@@ -26,6 +26,24 @@ const FADE: f64 = 0.3;
 /// More changed curves than this land all at once: drawing them over the canvas every frame
 /// would be slower than the fade is long.
 const MOST_LANDING: usize = 3_000;
+/// More curves than this, and what Repair would do isn't worked out beforehand: it takes
+/// as long as the Simplify itself.
+const MOST_TO_TRY: usize = 20_000;
+/// Repair is offered for a file that just came in where it would take away this part of
+/// its curves or more (and at least [`REPAIR_FEWEST`]): a drawing made of pieces.
+const REPAIR_PART: f64 = 0.2;
+const REPAIR_FEWEST: usize = 8;
+
+/// The options Repair simplifies with: every pass, points on their own too.
+fn repair_options(tolerance: f64) -> Options {
+    drift_edit::simplify::repair_options(tolerance)
+}
+
+/// How many curves a plan takes away.
+fn taken_away(plan: &Plan) -> usize {
+    plan.changes.iter().map(|c| c.removed.len()).sum()
+}
+
 /// The most changed curves shown as they were (dashed) at once: with more in view than
 /// this the canvas would slow under them, so they show once the view is closer.
 pub(crate) const MOST_ORIGINALS: usize = 4_000;
@@ -40,6 +58,15 @@ pub(crate) struct Review {
     pub(crate) options: Options,
     /// The tolerance Simplify chose for these curves.
     default_tolerance: f64,
+    /// The tolerance that mends them where they come faulty from another program
+    /// ([`Editor::repair_tolerance`]): what **Repair** sets.
+    repair_tolerance: f64,
+    /// How many curves there were, and how many of them Repair would take away: said in
+    /// the panel while it would do more than the Simplify in the drawing has. None where
+    /// it wasn't worked out (a drawing too big to try twice).
+    repair_gain: Option<(usize, usize)>,
+    /// How many points on their own the Simplify in the drawing removed.
+    pub(crate) strays: usize,
     /// The slider's value while it is dragged (the drawing follows when it is let go).
     sliding: f64,
     /// What the Simplify now in the drawing did.
@@ -167,10 +194,32 @@ impl DriftApp {
             .simplify_review
             .as_ref()
             .is_some_and(|r| r.applied);
+        // Made of pieces a hair's breadth apart (another program's segmented curves and
+        // near misses): more than Simplify mends on its own account. Repair is offered.
+        let offer = self.drawing.simplify_review.as_ref().and_then(|r| {
+            let (curves, gone) = r.repair_gain?;
+            let much = gone >= REPAIR_FEWEST && gone as f64 >= REPAIR_PART * curves as f64;
+            (much && gone > taken_away(&r.plan)).then_some((curves, gone))
+        });
         if !applied {
             // Nothing wrong with it: no panel, and the import's message as it was.
-            self.drawing.simplify_review = None;
             self.status = said;
+            match offer {
+                Some((curves, gone)) => {
+                    if let Some(said) = self.status.as_mut() {
+                        said.text = format!(
+                            "{}. It is drawn in pieces: Repair (in the Simplify panel) would \
+                             make {} of its {curves} curves",
+                            said.text,
+                            match curves - gone {
+                                1 => "1 curve".to_owned(),
+                                n => format!("{n} curves"),
+                            }
+                        );
+                    }
+                }
+                None => self.drawing.simplify_review = None,
+            }
             return;
         }
         let many: usize = self
@@ -221,13 +270,27 @@ impl DriftApp {
     fn simplify_these(&mut self, only: Option<BTreeSet<EntityId>>, alone: bool, now: f64) {
         let ed = &self.drawing.editor;
         let (curves, _) = ed.simplify_curves(only.as_ref());
-        let tolerance =
-            Editor::simplify_tolerance(&curves).clamp(*TOLERANCE.start(), *TOLERANCE.end());
+        let within = |t: f64| t.clamp(*TOLERANCE.start(), *TOLERANCE.end());
+        let tolerance = within(Editor::simplify_tolerance(&curves));
+        let repair_tolerance = within(Editor::repair_tolerance(&curves));
+        // What Repair would do, to offer it where it would do much.
+        let subject = curves.iter().filter(|c| !c.held).count();
+        let repair_gain = (subject <= MOST_TO_TRY).then(|| {
+            let options = repair_options(repair_tolerance);
+            let plan = match (&only, alone) {
+                (Some(only), true) => ed.simplify_alone_plan(only, &options),
+                (only, _) => ed.simplify_plan(only.as_ref(), &options),
+            };
+            (subject, taken_away(&plan))
+        });
         self.drawing.simplify_review = Some(Review {
             only,
             alone,
             options: Options::new(tolerance),
             default_tolerance: tolerance,
+            repair_tolerance,
+            repair_gain,
+            strays: 0,
             sliding: tolerance,
             plan: Plan::default(),
             applied: false,
@@ -287,10 +350,19 @@ impl DriftApp {
         };
         match done {
             Ok(done) => {
-                review.applied = !done.plan.is_empty();
+                review.applied = !done.plan.is_empty() || done.strays > 0;
+                review.strays = done.strays;
                 let text = if review.applied {
-                    let said =
-                        drift_edit::simplify::summary(&done.plan, |mm| self.small_length(mm));
+                    let mut said = if done.plan.is_empty() {
+                        "Simplified:".to_owned()
+                    } else {
+                        drift_edit::simplify::summary(&done.plan, |mm| self.small_length(mm))
+                    };
+                    match done.strays {
+                        0 => {}
+                        1 => said += " 1 point on its own removed.",
+                        n => said += &format!(" {n} points on their own removed."),
+                    }
                     self.drawing.simplified_from = Some(crate::SimplifiedFrom {
                         mark: self.history_mark(),
                         before: done.before,
@@ -310,6 +382,7 @@ impl DriftApp {
             }
             Err(why) => {
                 review.plan = Plan::default();
+                review.strays = 0;
                 self.set_status(why, true, now);
             }
         }
@@ -376,7 +449,14 @@ impl DriftApp {
         let mut options = review.options;
         let mut sliding = review.sliding;
         let default_tolerance = review.default_tolerance;
+        let repair_tolerance = review.repair_tolerance;
+        let strays = review.strays;
         let plan = review.plan.clone();
+        // What Repair would still do, while it would do more than has been done.
+        let repair_gain = review
+            .repair_gain
+            .filter(|(_, gone)| *gone > taken_away(&plan))
+            .filter(|_| !(options.strays && sliding == repair_tolerance));
         // While a file is shown being cleaned up, the passes still to land say nothing yet.
         let landing = self.simplify_landing(now).and_then(|(stage, _)| {
             let from = self.simplified_from()?;
@@ -445,7 +525,7 @@ impl DriftApp {
                                 |ui| {
                                     let reset = ui
                                         .add_enabled(
-                                            sliding != default_tolerance,
+                                            sliding != default_tolerance || options.strays,
                                             egui::Button::new("Reset").small(),
                                         )
                                         .on_hover_text(
@@ -453,6 +533,25 @@ impl DriftApp {
                                         );
                                     if reset.clicked() {
                                         sliding = default_tolerance;
+                                        options.strays = false;
+                                        options.stretch = 1.0;
+                                        slid = true;
+                                    }
+                                    let repair = ui
+                                        .add_enabled(
+                                            !(options.strays && sliding == repair_tolerance),
+                                            egui::Button::new("Repair").small(),
+                                        )
+                                        .on_hover_text(
+                                            "For a drawing or block from another program: a \
+                                             tolerance wide enough to make curves of its \
+                                             short segments and close its gaps (a thousandth \
+                                             of its size, at most 1 mm), every kind of fault, \
+                                             and points on their own removed",
+                                        );
+                                    if repair.clicked() {
+                                        sliding = repair_tolerance;
+                                        options = repair_options(repair_tolerance);
                                         slid = true;
                                     }
                                     theme::hint(ui, &tolerance_text);
@@ -474,8 +573,29 @@ impl DriftApp {
                         // of a drag: each step simplifies the whole drawing again.)
                         slid |= slider.drag_stopped() || (slider.changed() && !slider.dragged());
                         ui.add_space(4.0);
+                        if let Some((curves, gone)) = repair_gain {
+                            theme::hint(
+                                ui,
+                                &format!(
+                                    "Repair would make {} of these {curves}.",
+                                    match curves - gone {
+                                        1 => "1 curve".to_owned(),
+                                        n => format!("{n} curves"),
+                                    }
+                                ),
+                            );
+                        }
+                        match strays {
+                            0 => {}
+                            1 => {
+                                theme::hint(ui, "1 point on its own removed.");
+                            }
+                            n => {
+                                theme::hint(ui, &format!("{n} points on their own removed."));
+                            }
+                        }
                         match (&moved_text, &sag_text) {
-                            (None, None) if plan.is_empty() => {
+                            (None, None) if plan.is_empty() && strays == 0 => {
                                 theme::hint(ui, "Nothing to simplify with these settings.");
                             }
                             _ => {

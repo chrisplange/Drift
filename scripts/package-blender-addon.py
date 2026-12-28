@@ -5,7 +5,7 @@ being Drift's (Cargo.toml), so the add-on and the app that writes its files go t
     python scripts/package-blender-addon.py           write the zip
     python scripts/package-blender-addon.py --check   fail if the manifest's version isn't Drift's
 
-The zip is a Blender extension (4.2 or later): the add-on's files at its top level, with
+The zip is a Blender extension (5.0 or later): the add-on's files at its top level, with
 blender_manifest.toml and its licence (GPL-3.0-or-later). Install it in Blender from
 Edit → Preferences → Get Extensions → Install from Disk.
 """

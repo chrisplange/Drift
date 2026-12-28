@@ -4,7 +4,7 @@
 windows cut, furniture in place, and linework by layer. When you change the plan in Drift, Blender
 follows.
 
-Time: about 10 minutes. You need Blender 4.2 or later, the desktop version of Drift, and the add-on
+Time: about 10 minutes. You need Blender 5.0 or later, the desktop version of Drift, and the add-on
 from [Profiles in Blender](13-profiles-in-blender.md#3-install-the-add-on). Start from any plan with
 [walls](14-walls.md) and [openings](15-openings.md).
 

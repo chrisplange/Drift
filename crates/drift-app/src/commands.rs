@@ -172,7 +172,7 @@ pub(crate) enum Command {
     DetachOffset,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
-    /// Moves follow the picked line or block copy, or global coordinates.
+    /// X and Y follow the picked line or block copy, or global coordinates.
     CoordinateBase,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
@@ -1870,8 +1870,8 @@ fn table() -> Vec<Spec> {
             C::Edit,
             K::CoordinateBase,
             "Set as coordinate base",
-            "Moves follow the picked line or block copy until this is cleared: X goes along it, \
-             Y square to it.",
+            "Moves and drawing follow the picked line or block copy until this is cleared: X goes \
+             along it, Y square to it.",
         )
         .keys(const { &[shift(Key::B)] })
         .guard(Guard::Idle)
@@ -3227,7 +3227,8 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "X / Y",
-                "Lock the segment to the X or Y axis (press again to unlock)",
+                "Lock the segment to the X or Y axis, or along or square to the coordinate base (press \
+                 again to unlock)",
             ),
             ("0–9 . - (", "Start typing a value"),
             (

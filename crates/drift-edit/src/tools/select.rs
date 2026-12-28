@@ -245,7 +245,7 @@ impl Grab {
         let base = self.base_axes.is_some();
         let Some(l) = self.lock else {
             return if base {
-                "X: along the base · Y: square to it"
+                local_axes::BASE_KEYS
             } else {
                 "X / Y: lock"
             };
@@ -1105,8 +1105,15 @@ impl Tool for SelectTool {
         })
     }
 
-    fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {
-        self.base_axes = axes;
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        self.base_axes = base.map(|b| b.dirs);
+    }
+
+    fn follows_base(&self) -> bool {
+        self.grab.as_ref().is_none_or(|g| {
+            let by_line = g.lock.is_some_and(|l| l.by_line);
+            g.base_axes.is_some() && !by_line
+        })
     }
 
     fn local_axes(&self) -> Option<DVec2> {

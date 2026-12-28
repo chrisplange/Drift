@@ -55,7 +55,8 @@ While you draw, the next segment's preview shows how it will join: its faces sto
 it runs into, or mitre round the corner.
 
 Each segment you click is one undo step. While drawing, **Backspace** takes the last segment
-back, typing a number gives a length (Tab: an angle), and X / Y lock the segment to an axis.
+back, typing a number gives a length (Tab: an angle), and X / Y lock the segment to an axis
+(or along and square to the [coordinate base](04-editing.md#moving-along-a-slanted-line), with one set).
 
 ## 2. A wall teed into it
 

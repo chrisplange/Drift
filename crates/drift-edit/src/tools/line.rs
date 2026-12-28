@@ -1,4 +1,5 @@
-//! Line: a polyline chain, with typed length/angle and X/Y axis locks.
+//! Line: a polyline chain, with typed length/angle and X/Y axis locks (along the coordinate base
+//! and square to it, with one set).
 
 use super::*;
 
@@ -8,7 +9,9 @@ pub struct LineTool {
     pub(super) chain_start: Option<EntityId>,
     pub(super) typed: [Option<f64>; 2],
     /// Axis the current segment is locked to; cleared when the segment is placed.
-    pub(super) lock: Option<Axis>,
+    pub(super) lock: Option<DrawLock>,
+    /// The coordinate base, which X and Y follow.
+    base: Option<BaseAxes>,
     /// The chain touches geometry that was there before it.
     pub(super) joined: bool,
     /// Guides from the curves ending at the last point: square to a line, along the tangent of
@@ -50,7 +53,7 @@ impl LineTool {
         };
         // A locked segment is drawn exactly along its axis either way; it is only kept there
         // by a relation when automatic relations are on.
-        let relation = self.lock.map(Axis::relation).or(relation);
+        let relation = self.lock.map(|l| l.relation).or(relation);
         // (Ending on a point: its own, or one held to another layer's, #428.)
         let closes = self.chain_start == Some(b);
         let may_move = closes && !self.joined;
@@ -110,14 +113,10 @@ impl LineTool {
     /// Lock (or, pressed again, unlock) the segment in progress to an axis. False before the
     /// first point.
     pub(super) fn lock_axis(&mut self, axis: Axis) -> bool {
-        if self.last.is_none() {
+        let Some(last) = self.last else {
             return false;
-        }
-        self.lock = if self.lock == Some(axis) {
-            None
-        } else {
-            Some(axis)
         };
+        self.lock = DrawLock::toggle(self.lock, axis, self.base, last.pos);
         true
     }
 }
@@ -139,9 +138,10 @@ impl Tool for LineTool {
         match self.last {
             None => "Click the start point, or type X / Y".into(),
             Some(_) => match self.lock {
-                Some(axis) => format!(
-                    "Locked to the {axis:?} axis ({axis:?} again to unlock) · click the next point \
-                     or type a length"
+                Some(lock) => format!("{} · click the next point or type a length", lock.hint()),
+                None if self.base.is_some() => format!(
+                    "Click the next point or type a length (Tab: angle) · {} · Enter: finish",
+                    local_axes::BASE_KEYS
                 ),
                 None => "Click the next point or type a length (Tab: angle) · X/Y: lock axis · Enter: finish"
                     .into(),
@@ -224,7 +224,19 @@ impl Tool for LineTool {
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.last?.pos, self.lock?))
+        Some((self.last?.pos, self.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        DrawLock::dirs(self.lock, self.base)
+    }
+
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        self.base = base.map(|b| b.relating(!b.of_wall));
+    }
+
+    fn follows_base(&self) -> bool {
+        DrawLock::follows(self.lock, self.base)
     }
 
     fn chain_end(&self) -> Option<EntityId> {
@@ -280,7 +292,7 @@ impl Tool for LineTool {
         let angle = d.y.atan2(d.x).to_degrees();
         let lock = self
             .lock
-            .map_or(String::new(), |axis| format!("  [{axis:?} locked]"));
+            .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
         Some(format!(
             "L {}  A {angle:.2}°{lock}",
             p.units.format_readout(d.length())
@@ -367,19 +379,19 @@ fn infers_direction(kind: drift_geom::SnapKind) -> bool {
     )
 }
 
-/// Steer the pointer for a segment from `from`: along a locked axis (X / Y), else in the
+/// Steer the pointer for a segment from `from`: along a locked direction (X / Y), else in the
 /// document's angle steps, else onto the horizontal or vertical when it is nearly there.
 /// An exact snap still decides where an unlocked segment ends. `closes`: it ends the loop it
 /// began, all of it just drawn.
-pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Pointer) {
-    if let Some(axis) = lock {
+pub(super) fn steer(from: DVec2, lock: Option<DrawLock>, closes: bool, p: &mut Pointer) {
+    if let Some(lock) = lock {
         // Project onto the axis through `from`. A snap target off the axis still
         // sets how far along it goes (shown with a guide line from the target); it is only
-        // reused if it lies exactly on the axis.
-        let u = axis.dir();
+        // reused if it lies on the axis.
+        let u = lock.dir();
         // With no snap on geometry, a source it is level or plumb with sets it, and shows.
         let across = match p.exact_snap() {
-            None => beside(axis, from, p),
+            None => beside(u, from, p),
             Some(_) => None,
         };
         let target = across
@@ -387,7 +399,13 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
             .or(p.snap.map(|s| s.at))
             .unwrap_or(p.raw);
         let at = from + u * (target - from).dot(u);
-        let reference = p.snap.filter(|s| s.at != at);
+        // (On a slanted one, as far as arithmetic can tell.)
+        let same = drift_core::tolerance::same(at.abs().max_element());
+        let reference = p.snap.filter(|s| s.at.distance(at) > same);
+        let at = match p.snap {
+            Some(s) if reference.is_none() => s.at,
+            _ => at,
+        };
         if reference.is_some() {
             // Marked on the canvas with where the click lands (#200).
             p.overridden = reference.filter(|s| s.kind != drift_geom::SnapKind::Grid);
@@ -396,7 +414,7 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
         let reference = across.map(|(_, q)| q).or(reference.map(|s| s.at));
         p.guide = Some(Guide {
             at,
-            kind: axis.relation(),
+            kind: lock.relation,
             from: [Some(from), reference],
         });
         return;
@@ -464,7 +482,7 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
         return;
     };
     // A source across it, else the grid, sets how long it is.
-    let other = beside(axis, from, p);
+    let other = beside(axis.dir(), from, p);
     let end = other.map_or(target, |(at, _)| at);
     p.guide = Some(Guide {
         at: if axis == Axis::X {
@@ -477,10 +495,9 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
     });
 }
 
-/// Where a segment from `from` along `axis` stops for a guide near the pointer: the place, and
+/// Where a segment from `from` going along `u` stops for a guide near the pointer: the place, and
 /// where the guide comes from.
-fn beside(axis: Axis, from: DVec2, p: &Pointer) -> Option<(DVec2, DVec2)> {
-    let u = axis.dir();
+fn beside(u: DVec2, from: DVec2, p: &Pointer) -> Option<(DVec2, DVec2)> {
     let along = (p.raw - from).dot(u);
     crate::guides::along_to_source(p, from, u * along.signum(), along.abs())
 }

@@ -160,7 +160,7 @@ To follow another line instead, let go, rest on that one and press the key twice
 
 For several moves the same way, set a coordinate base. Pick a straight line, a wall or a block
 copy, then right-click it and choose **Set as coordinate base** (also in the **Object** menu).
-Shift+B does the same. Or Shift+right-click the line, wall or block without picking it: what
+Shift+B does the same. If a click picked a whole chain, the side you clicked is the base. Or Shift+right-click the line, wall or block without picking it: what
 you have picked stays picked, and the same on empty canvas clears the base. (**Preferences →
 Input** turns the click off.)
 Moves then follow it with nothing to rest on, until you click **Base at 36.87°** in the status
@@ -168,8 +168,14 @@ bar, or choose **Clear coordinate base**. Its axes stay on what you picked, with
 Y follow something else. A block copy gives its own turn, so a turned chair can slide along its
 own side: pick it, **Set as coordinate base**, G, X. Without a lock, type the distance **Along**
 the base, Tab, then the distance **Across** it. With a base set, X pressed again goes along a line
-you rest on, for that one move. It isn't saved with the drawing, and the arrow keys and drawing tools keep to
-global coordinates.
+you rest on, for that one move. It isn't saved with the drawing, and the arrow
+keys keep to global coordinates.
+
+The Line, Wall, Section, Elevation and Grid tools follow the base too: after the first click, X
+goes along it and Y square to it, a typed length goes exactly that way, and the same key again
+lets go. With automatic relations on, a line is also held parallel or square to the line you
+picked. Until you press X or Y, drawing is as ever, and a typed angle is always measured from the
+global X axis.
 
 A line's axes last for that move only, and nothing ties what moved to the line. With smart guides
 off, only a coordinate base changes X and Y.

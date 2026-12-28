@@ -222,7 +222,8 @@ asks whether to **Open** it, **Insert as a block** or **Link as a block**:
 
 Drop a DWG, DXF, SVG, PDF or `.ai` file and the import dialog opens. It starts on **New
 drawing** if you haven't drawn anything yet, and on **Editable geometry** in this drawing if you
-have; choose another there. A new drawing opens in a tab of its own.
+have; choose another there. A file opened from your computer's file manager, or from a library
+folder in the Blocks panel, starts on **New drawing**. A new drawing opens in a tab of its own.
 
 **File → Open…** takes the same files, as new drawings, through the import dialog. A file that can't be read leaves
 the drawing open now as it is.

@@ -801,12 +801,15 @@ impl DriftApp {
     }
 
     /// A file was dropped on the window: opened as [`Self::open_file`] does, but a sketch
-    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775).
+    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775),
+    /// and a drawing Import takes, dropped on a drawing, starts on geometry in it.
     pub(crate) fn drop_file(&mut self, path: FilePath) {
         if is_sketch_file(&path) && !self.untouched() {
             self.dropped = Some(path);
-        } else {
+        } else if self.blank() {
             self.open_file(path);
+        } else {
+            self.open_as(path, app::import_ui::ImportAs::Geometry);
         }
     }
 
@@ -823,11 +826,15 @@ impl DriftApp {
         }
     }
 
-    /// Open a file by its path (the command line, or a file dropped on the window). A
-    /// drawing Import takes asks how it comes in, starting on a new drawing where nothing
-    /// has been drawn yet and on geometry in this one where something has. A sketch joins the
-    /// recent files once it has been read.
+    /// Open a file by its path (the command line, the system, a library folder). A drawing
+    /// Import takes asks how it comes in, starting on a new drawing, as File → Open does. A
+    /// sketch joins the recent files once it has been read.
     pub fn open_file(&mut self, path: FilePath) {
+        self.open_as(path, app::import_ui::ImportAs::NewDrawing);
+    }
+
+    /// [`Self::open_file`], a drawing Import takes starting on `import_as`.
+    fn open_as(&mut self, path: FilePath, import_as: app::import_ui::ImportAs) {
         // The window was opened for this file and took over its unsaved session instead.
         #[cfg(not(target_arch = "wasm32"))]
         if self.session_files.take_over_opening(&path) {
@@ -861,11 +868,7 @@ impl DriftApp {
                     Some("Close the file dialog first, then drop the file again".into());
                 return;
             }
-            self.import_as = Some(if self.blank() {
-                app::import_ui::ImportAs::NewDrawing
-            } else {
-                app::import_ui::ImportAs::Geometry
-            });
+            self.import_as = Some(import_as);
             self.files.open_path(&path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.

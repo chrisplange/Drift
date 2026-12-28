@@ -634,7 +634,7 @@ impl Checker<'_> {
                     _ => self.define(st, name, Kind::Grid(labels.clone()))?,
                 }
             }
-            Stmt::Array { name, of, kind } => {
+            Stmt::Array { name, of, kind, .. } => {
                 self.path(st, of)?;
                 let src = if of.parts.is_empty() {
                     self.kinds
@@ -659,6 +659,23 @@ impl Checker<'_> {
                         self.expr(st, c)?;
                         self.pos(st, by)?;
                         count(c)
+                    }
+                    ArrayKind::Along {
+                        count: c,
+                        spacing,
+                        path,
+                        ..
+                    } => {
+                        self.expr(st, c)?;
+                        self.path(st, path)?;
+                        // (By a spacing, as many as fit.)
+                        match spacing {
+                            Some(x) => {
+                                self.expr(st, x)?;
+                                None
+                            }
+                            None => count(c),
+                        }
                     }
                     ArrayKind::Around(c, about, angle) => {
                         self.expr(st, c)?;

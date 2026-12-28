@@ -106,6 +106,12 @@ pub(super) struct Runner<'s> {
     pub skipped: Vec<Value>,
     /// Things that ran but look like mistakes (a door a few millimetres wide).
     pub warnings: Vec<Value>,
+    /// The arrays made, by name, with their ids.
+    arrays: Vec<(String, drift_core::ArrayId)>,
+    /// What each line refers to (and whether it uses it up), for the arrays before it.
+    pub uses: Vec<(usize, Path, bool)>,
+    /// What each array in the script is of, by name.
+    array_of: HashMap<String, Path>,
     /// What is as asked now but won't stay so (a door set out from a grid line).
     pub notes: Vec<Value>,
     /// The library's name for each piece placed from it.
@@ -194,7 +200,14 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             }
         }
         Stmt::Grid { at, .. } => out.extend(at.as_ref().and_then(pos)),
-        Stmt::Array { of, .. } => out.push(of),
+        Stmt::Array { of, kind, .. } => {
+            out.push(of);
+            match kind {
+                ArrayKind::Along { path, .. } => out.push(path),
+                ArrayKind::By(_, p) | ArrayKind::Around(_, p, _) => out.extend(pos(p)),
+                ArrayKind::Grid { .. } => {}
+            }
+        }
         Stmt::Relation { args, .. } => out.extend(args),
         Stmt::Dim { a, b, at, .. } => {
             out.push(a);
@@ -445,30 +458,62 @@ pub(super) fn meant(st: &Stmt) -> String {
             },
             labels.join(", ")
         ),
-        Stmt::Array { name, of, kind } => match kind {
-            ArrayKind::Grid { first, second, up } => {
-                let mut t = format!(
-                    "copies {name} of {of}: {} at {} {}",
-                    first.0.text,
-                    first.1.text,
-                    if *up { "upwards" } else { "along x" }
-                );
-                if let Some((c, sp)) = second {
-                    t.push_str(&format!(", in {} rows {} apart", c.text, sp.text));
+        Stmt::Array {
+            name,
+            of,
+            kind,
+            plain,
+        } => {
+            let mut t = match kind {
+                ArrayKind::Grid { first, second, up } => {
+                    let mut t = format!(
+                        "copies {name} of {of}: {} at {} {}",
+                        first.0.text,
+                        first.1.text,
+                        if *up { "upwards" } else { "along x" }
+                    );
+                    if let Some((c, sp)) = second {
+                        t.push_str(&format!(", in {} rows {} apart", c.text, sp.text));
+                    }
+                    t
                 }
-                t
+                ArrayKind::By(c, by) => format!(
+                    "copies {name} of {of}: {} in all, each moved by {}",
+                    c.text,
+                    pos_text(by)
+                ),
+                ArrayKind::Along {
+                    count,
+                    spacing,
+                    path,
+                    level,
+                } => {
+                    let mut t = match spacing {
+                        Some(x) => format!(
+                            "copies {name} of {of}: up to {} along {path}, {} apart",
+                            count.text, x.text
+                        ),
+                        None => format!(
+                            "copies {name} of {of}: {} in all, evenly along {path}",
+                            count.text
+                        ),
+                    };
+                    if *level {
+                        t.push_str(", not turned with it");
+                    }
+                    t
+                }
+                ArrayKind::Around(c, about, _) => format!(
+                    "copies {name} of {of}: {} in all around {}",
+                    c.text,
+                    pos_text(about)
+                ),
+            };
+            if *plain {
+                t.push_str(" (separate copies)");
             }
-            ArrayKind::By(c, by) => format!(
-                "copies {name} of {of}: {} in all, each moved by {}",
-                c.text,
-                pos_text(by)
-            ),
-            ArrayKind::Around(c, about, _) => format!(
-                "copies {name} of {of}: {} in all around {}",
-                c.text,
-                pos_text(about)
-            ),
-        },
+            t
+        }
         Stmt::Relation { rel, args, .. } => {
             let names: Vec<String> = args.iter().map(ToString::to_string).collect();
             match rel {
@@ -673,7 +718,16 @@ impl<'s> Runner<'s> {
             sorting: false,
             filled: Vec::new(),
             line: 0,
+            uses: Vec::new(),
+            array_of: HashMap::new(),
+            arrays: Vec::new(),
         }
+    }
+
+    /// The arrays made that are still there, by name.
+    pub fn arrays(&self) -> Value {
+        let there = (self.arrays.iter()).filter(|(_, id)| self.doc().array(*id).is_some());
+        Value::Object((there.map(|(n, id)| (n.clone(), json!(id.to_string())))).collect())
     }
 
     fn doc(&self) -> &Document {
@@ -1510,7 +1564,12 @@ impl<'s> Runner<'s> {
                     *fixed,
                 )?;
             }
-            Stmt::Array { name, of, kind } => self.array(ln, name, of, kind)?,
+            Stmt::Array {
+                name,
+                of,
+                kind,
+                plain,
+            } => self.array(ln, name, of, kind, *plain)?,
             Stmt::Relation { rel, args, at } => self.relation(ln, *rel, args, at.as_ref())?,
             Stmt::Dim {
                 kind,
@@ -2120,14 +2179,198 @@ impl<'s> Runner<'s> {
         }
     }
 
-    fn array(&mut self, ln: usize, name: &str, of: &Path, kind: &ArrayKind) -> R<()> {
+    /// The names every line refers to, for [`array`](Self::array).
+    pub fn note_uses(&mut self, statements: &[Statement]) {
+        for st in statements {
+            if let Stmt::Array { name, of, .. } = &st.stmt {
+                self.array_of.insert(name.clone(), of.clone());
+            }
+            let up = matches!(
+                st.stmt,
+                Stmt::Block { .. } | Stmt::Explode { .. } | Stmt::Trim { .. }
+            );
+            let of = paths_of(&st.stmt).into_iter();
+            self.uses.extend(of.map(|p| (st.line, p.clone(), up)));
+        }
+    }
+
+    /// The line after `ln` that needs array `name`'s copies to be geometry of their own, or
+    /// uses up what it copies, `src`; and which of the two it does.
+    fn needs_plain(
+        &self,
+        ln: usize,
+        name: &str,
+        of: &Path,
+        src: &[EntityId],
+    ) -> Option<(usize, bool)> {
+        // (`[1]` of an array is what it is of.)
+        let original = |p: &Path| p.parts.first() == Some(&Part::Index(1));
+        let drawn = |p: &Path| (self.curves(p)).is_ok_and(|c| c.iter().any(|c| src.contains(c)));
+        let takes = |p: &Path| {
+            // (Also by the name of an array yet to be made of it.)
+            let mut p = p;
+            for _ in 0..=self.array_of.len() {
+                if p.root == of.root || (p.root == name && original(p)) || drawn(p) {
+                    return true;
+                }
+                match self.array_of.get(&p.root) {
+                    Some(of) if p.root != name && (p.parts.is_empty() || original(p)) => p = of,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        (self.uses.iter())
+            .filter(|(line, ..)| *line > ln)
+            .find_map(|(line, p, up)| {
+                if p.root == name && !original(p) {
+                    return Some((*line, false));
+                }
+                (*up && takes(p)).then_some((*line, true))
+            })
+    }
+
+    /// `name` as an array that follows `src`, by what `args` say; None if it can't be one, or
+    /// a later line changes a copy of it (which is noted).
+    fn live_array(
+        &mut self,
+        ln: usize,
+        name: &str,
+        of: &Path,
+        src: &[EntityId],
+        args: Value,
+    ) -> R<Option<Vec<EntityId>>> {
+        if let Some((line, up)) = self.needs_plain(ln, name, of, src) {
+            let does = if up {
+                format!("uses up {of}")
+            } else {
+                "works on them".into()
+            };
+            self.notes.push(json!({ "line": ln, "note": format!(
+                "{name} is plain copies, which don't follow {of}: line {line} {does}"
+            ) }));
+            return Ok(None);
+        }
+        if let Some(why) = super::super::arrays::why_plain(&self.s.editor, src) {
+            self.notes.push(json!({ "line": ln, "note": format!(
+                "{name} is plain copies: an array {why} doesn't follow its source"
+            ) }));
+            return Ok(None);
+        }
+        let v = self.exec("transform", args)?;
+        if let Some(note) = v.get("note").filter(|_| v.get("array").is_none()) {
+            self.notes.push(json!({ "line": ln, "note": note }));
+        }
+        if let Some(id) = v.get("array") {
+            let id = super::super::arrays::array_id(self.doc(), id)?;
+            self.arrays.push((name.to_owned(), id));
+        }
+        Ok(Some(ids(&v["created"])?))
+    }
+
+    /// A count for an array: as typed where it uses variables and is a number.
+    fn array_count(&self, e: &Expr) -> R<Value> {
+        let n = self.count(e)?;
+        let text = e.plain().is_none() && self.eval(e, VKind::Number).is_ok();
+        Ok(if text {
+            json!(self.text_of(e))
+        } else {
+            json!(n)
+        })
+    }
+
+    fn array(&mut self, ln: usize, name: &str, of: &Path, kind: &ArrayKind, plain: bool) -> R<()> {
+        let plain = plain || self.s.plain_arrays;
         let src = self.curves(of)?;
         let n = src.len();
         let chunk = |made: &[EntityId]| -> Vec<Vec<EntityId>> {
             made.chunks(n.max(1)).map(<[EntityId]>::to_vec).collect()
         };
         let list = |v: &[EntityId]| v.iter().map(|i| s(*i)).collect::<Vec<_>>();
+        // (One by itself is nothing to array; two directions the same way are no grid.)
+        let live = match kind {
+            ArrayKind::Grid { first, second, up } => {
+                let across = second.as_ref().filter(|(c, _)| self.count(c).is_ok_and(|c| c > 1));
+                let one = self.count(&first.0)? < 2 && across.is_none();
+                (!one && !(*up && across.is_some())).then(|| -> R<Value> {
+                    let mut args = json!({
+                        "op": "linear_array", "ids": list(&src),
+                        "count": self.array_count(&first.0)?, "spacing": self.val(&first.1),
+                        "direction": if *up { 90.0 } else { 0.0 },
+                        // (Columns are dimensioned, as grid lines are.)
+                        "dimension": self.anchor(&src).is_some(),
+                    });
+                    if let Some((c, d)) = across {
+                        args["rows"] = json!({ "count": self.array_count(c)?, "spacing": self.val(d) });
+                    }
+                    Ok(args)
+                })
+            }
+            ArrayKind::By(c, by) => (self.count(c)? > 1).then(|| {
+                let by = xy(self.xy(by)?);
+                Ok(json!({ "op": "linear_array", "ids": list(&src), "by": by, "count": self.array_count(c)? }))
+            }),
+            ArrayKind::Around(c, about, angle) => (self.count(c)? > 1).then(|| {
+                let mut args = json!({ "op": "circular_array", "ids": list(&src),
+                    "about": xy(self.xy(about)?), "count": self.array_count(c)? });
+                if let Some(a) = angle {
+                    args["angle"] = self.val_as(a, VKind::Angle);
+                }
+                Ok(args)
+            }),
+            // (Always: plain copies are set out the same.)
+            ArrayKind::Along {
+                count,
+                spacing,
+                path,
+                level,
+            } => {
+                let on = *(self.curves(path)?.first()).ok_or(format!("{path} has no curve"))?;
+                let mut args = json!({ "op": "path_array", "ids": list(&src), "along": s(on),
+                    "count": self.array_count(count)?, "align": !level });
+                if let Some(x) = spacing {
+                    args["spacing"] = self.val(x);
+                }
+                Some(Ok(args))
+            }
+        };
+        // (More than an array may have are plain copies.)
+        let places = match kind {
+            ArrayKind::Grid { first, second, .. } => {
+                let rows = second.as_ref().map_or(Ok(1), |(c, _)| self.count(c))?;
+                self.count(&first.0)? * rows
+            }
+            ArrayKind::By(c, _) | ArrayKind::Around(c, ..) => self.count(c)?,
+            ArrayKind::Along { .. } => 0,
+        };
+        let many = places > drift_core::arrays::MOST_PLACES as usize;
+        if many && !plain {
+            self.notes.push(json!({ "line": ln, "note": format!(
+                "{name} is plain copies: {places} are more than an array may have ({})",
+                drift_core::arrays::MOST_PLACES
+            ) }));
+        }
+        if let Some(args) = live.filter(|_| !many) {
+            let args = args?;
+            let mut made = if plain {
+                None
+            } else {
+                self.live_array(ln, name, of, &src, args.clone())?
+            };
+            if made.is_none() && matches!(kind, ArrayKind::Along { .. }) {
+                let mut args = args;
+                args["plain"] = json!(true);
+                made = Some(ids(&self.exec("transform", args)?["created"])?);
+            }
+            if let Some(made) = made {
+                let mut copies = vec![src.clone()];
+                copies.extend(chunk(&made));
+                self.define(name, ln, Obj::Array(copies));
+                return Ok(());
+            }
+        }
         let copies = match kind {
+            ArrayKind::Along { .. } => vec![src.clone()],
             ArrayKind::Grid { first, second, up } => {
                 let (c1, d1) = (self.count(&first.0)?, self.len(&first.1)?);
                 let step = if *up {
@@ -2137,7 +2380,7 @@ impl<'s> Runner<'s> {
                 };
                 let mut copies = vec![src.clone()];
                 if c1 > 1 {
-                    let v = self.exec("transform", json!({ "op": "linear_array", "ids": list(&src), "by": xy(step), "count": c1 }))?;
+                    let v = self.exec("transform", json!({ "op": "linear_array", "plain": true, "ids": list(&src), "by": xy(step), "count": c1 }))?;
                     copies.extend(chunk(&ids(&v["created"])?));
                 }
                 // Keep single circles in line and at their spacing.
@@ -2160,7 +2403,7 @@ impl<'s> Runner<'s> {
                     let (c2, d2) = (self.count(c2e)?, self.len(d2e)?);
                     if c2 > 1 {
                         let row = copies.concat();
-                        let v = self.exec("transform", json!({ "op": "linear_array", "ids": list(&row), "by": xy(DVec2::new(0.0, d2)), "count": c2 }))?;
+                        let v = self.exec("transform", json!({ "op": "linear_array", "plain": true, "ids": list(&row), "by": xy(DVec2::new(0.0, d2)), "count": c2 }))?;
                         let made = ids(&v["created"])?;
                         let per_row = copies.len();
                         let rows: Vec<Vec<EntityId>> = made
@@ -2195,14 +2438,14 @@ impl<'s> Runner<'s> {
             ArrayKind::By(c, by) => {
                 let count = self.count(c)?;
                 let step = self.xy(by)?;
-                let v = self.exec("transform", json!({ "op": "linear_array", "ids": list(&src), "by": xy(step), "count": count }))?;
+                let v = self.exec("transform", json!({ "op": "linear_array", "plain": true, "ids": list(&src), "by": xy(step), "count": count }))?;
                 let mut copies = vec![src.clone()];
                 copies.extend(chunk(&ids(&v["created"])?));
                 copies
             }
             ArrayKind::Around(c, about, angle) => {
                 let count = self.count(c)?;
-                let mut args = json!({ "op": "circular_array", "ids": list(&src), "about": xy(self.xy(about)?), "count": count });
+                let mut args = json!({ "op": "circular_array", "plain": true, "ids": list(&src), "about": xy(self.xy(about)?), "count": count });
                 if let Some(a) = angle {
                     args["angle"] = json!(self.eval(a, VKind::Angle)?);
                 }

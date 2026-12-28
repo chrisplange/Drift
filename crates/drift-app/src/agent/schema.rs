@@ -76,6 +76,20 @@ fn value() -> Value {
             "anyOf": [{ "type": "number" }, { "type": "string" }] })
 }
 
+/// The rows of a grid.
+fn array_rows(what: &str) -> Value {
+    json!({ "description": format!("{what}: two of count (rows, the first too), spacing and length; angle from the first direction (default 90)"),
+            "type": "object", "properties": {
+                "count": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                "spacing": value(), "length": value(), "angle": value(), "clear": { "type": "boolean" }
+            } })
+}
+
+/// A place of an array.
+fn place() -> Value {
+    json!({ "anyOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] })
+}
+
 fn object(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
@@ -504,17 +518,44 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         ToolSpec {
             name: "transform",
             description: "Move, rotate, scale or mirror curves, or array them. ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
-mirror {axis line, keep_original (default true)}; linear_array {by, count}; circular_array {about, count, angle (total, default 360)}. `copy` transforms a copy (move, rotate, scale).",
+mirror {axis line, keep_original (default true)}; linear_array {count, by} or {two of count, spacing, length; direction?, clear?}, rows? for a grid; circular_array {about, count, angle (total, default 360)}; path_array {along (a curve; those joined to it end to end too), count and spacing (as many as fit), or count alone (evenly), or spacing alone (at most that, evenly); align (default true: turned with the path), reverse (the other way than it goes by itself: towards the longer part)}. What an op has no use for is refused. \
+An array (`array`: its id) follows its original: change the original and every copy changes, and count, spacing, length and angles take variables. Its copies take no relations, dimensions or trims of their own; `plain: true` makes copies that do. Change it with edit_array. `copy` transforms a copy (move, rotate, scale).",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array"] },
+                    "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array", "path_array"] },
                     "ids": ids("Curves to transform"),
-                    "by": coord(), "angle": { "type": "number" }, "about": coord(),
+                    "by": coord(), "angle": value(), "about": coord(),
                     "factor": { "anyOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
                     "axis": id("Mirror line"), "keep_original": { "type": "boolean" },
-                    "count": { "type": "integer" }, "copy": { "type": "boolean" }
+                    "count": { "description": "How many, the original too: a number, or text with variables", "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                    "spacing": value(), "length": value(), "direction": value(),
+                    "clear": { "type": "boolean", "description": "The spacing is the gap left between copies, not center to center" },
+                    "rows": array_rows("A grid's second direction"),
+                    "along": id("A curve of the path"), "align": { "type": "boolean" }, "reverse": { "type": "boolean" },
+                    "dimension": { "type": "boolean", "description": "Also show the spacing as a dimension" },
+                    "plain": { "type": "boolean" }, "copy": { "type": "boolean" }
                 }),
                 &["op", "ids"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "edit_array",
+            description: "Change an array (its id, \"A1\", from transform or drawing_info): only what is given changes. Linear: count, spacing, length (two of them size it), direction, clear, rows (false for none); circular: about, count, angle; path: count, spacing, along, align, reverse. \
+leave_out / put_back: places counted from 1, the original's (in a grid [place, row]). reverse: true turns a path's array round, or with `along` sends it the other way than it would go. detach (by itself): its copies become plain geometry. A center or an end tied to a point is let go when it is set here.",
+            schema: object(
+                json!({
+                    "id": id("Array id"),
+                    "count": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                    "spacing": value(), "length": value(), "direction": value(), "clear": { "type": "boolean" },
+                    "rows": { "anyOf": [array_rows("A grid's second direction"), { "type": "boolean" }] },
+                    "about": coord(), "angle": value(),
+                    "along": id("A curve of another path"), "align": { "type": "boolean" }, "reverse": { "type": "boolean" },
+                    "leave_out": { "type": "array", "items": place() }, "put_back": { "type": "array", "items": place() },
+                    "dimension": { "type": "boolean", "description": "Show the spacing (or a ring's angle) as a dimension, or hide it; not along a path" },
+                    "detach": { "type": "boolean" }
+                }),
+                &["id"],
             ),
             read_only: false,
         },

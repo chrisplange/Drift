@@ -15,6 +15,7 @@ mod analyze;
 #[cfg(not(target_arch = "wasm32"))]
 pub use drift_edit::prefs::saved_new_rules;
 mod args;
+mod arrays;
 mod blocks;
 mod clear_spot;
 mod constrain;
@@ -76,6 +77,9 @@ pub struct Session {
     /// Inside a batch or a script: the files to write once all of it has succeeded (a
     /// failure undoes the drawing's changes, but couldn't undo a file).
     to_write: Option<Vec<files::ToWrite>>,
+    /// A script's arrays are copies of their own, as if each said `plain`: the solver's test
+    /// drawings are of related copies, which is what they are there to try.
+    pub(crate) plain_arrays: bool,
     /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
     /// changed, as it was.
     ghost: Vec<drift_core::Shape>,
@@ -143,6 +147,7 @@ pub fn call_live(
         live: Some(Live::default()),
         new_rules: doc.new_rules,
         to_write: None,
+        plain_arrays: false,
         ghost: Vec::new(),
     };
     if let Some(root) = root {
@@ -186,6 +191,7 @@ impl Session {
             live: None,
             new_rules: drift_core::DrawingRules::default(),
             to_write: None,
+            plain_arrays: false,
             ghost: Vec::new(),
         }
     }
@@ -326,6 +332,7 @@ impl Session {
             "set_variables" => self.step(&step("set variables"), |s| constrain::variables(s, a)),
             "move_point" => self.step(&step("move point"), |s| edit::move_point(s, a)),
             "transform" => self.step(&step("transform"), |s| edit::transform(s, a)),
+            "edit_array" => self.step(&step("array"), |s| arrays::edit(s, a)),
             "offset" => self.step(&step("offset"), |s| edit::offset(s, a)),
             "trim_extend_split" => self.step(&step("trim"), |s| edit::trim(s, a)),
             "fillet_chamfer" => self.step(&step("fillet"), |s| edit::fillet(s, a)),

@@ -291,7 +291,9 @@ pub(super) fn info(s: &mut Session) -> Res {
         "texts": doc.texts().count(),
         "blocks": blocks,
         "block_copies": doc.instances().count(),
-        "groups": groups, "walls": walls, "openings": openings,
+        "groups": groups,
+        "arrays": doc.arrays().map(|(id, _)| super::arrays::describe(&s.editor, id)).collect::<Vec<_>>(),
+        "walls": walls, "openings": openings,
         "sheets": doc.sheets().map(|(id, sh)| json!({"id": id.to_string(), "name": sh.name})).collect::<Vec<_>>(),
         "underlays": doc.underlays().map(|(id, u)| json!({"id": id.to_string(), "name": u.name})).collect::<Vec<_>>(),
         "layers": layers,
@@ -335,6 +337,9 @@ pub(super) fn list_entities(s: &mut Session, a: &Value) -> Res {
         None => doc.iter().map(|(id, _)| id).collect(),
     };
     let groups = doc.group_index();
+    let array_of: std::collections::HashMap<EntityId, drift_core::ArrayId> = (doc.arrays())
+        .flat_map(|(id, a)| a.made.entities().map(move |c| (c, id)))
+        .collect();
     for id in candidates {
         let Some(e) = doc.get(id) else { continue };
         if (e.kind.is_point() && !points && a.get("ids").is_none())
@@ -355,6 +360,9 @@ pub(super) fn list_entities(s: &mut Session, a: &Value) -> Res {
             let mut v = describe_entity(doc, id);
             if let Some(g) = groups.get(&id) {
                 v["group"] = json!(g.to_string());
+            }
+            if let Some(a) = array_of.get(&id) {
+                v["copy_of_array"] = json!(a.to_string());
             }
             out.push(v);
         }

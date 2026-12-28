@@ -87,35 +87,15 @@ impl UnderlayImage {
     /// outline in underlay coordinates, all four corners without a crop, and nothing when
     /// the crop misses it.
     pub fn shown(&self, crop: Option<[DVec2; 2]>) -> Vec<DVec2> {
-        let mut poly = self.corners().to_vec();
-        let Some([a, b]) = crop else {
-            return poly;
-        };
-        let (min, max) = (a.min(b), a.max(b));
-        // Sutherland–Hodgman, a side of the rectangle at a time: `inside` by how far in a
-        // point is (negative: out).
-        let sides: [&dyn Fn(DVec2) -> f64; 4] =
-            [&|p| p.x - min.x, &|p| max.x - p.x, &|p| p.y - min.y, &|p| {
-                max.y - p.y
-            }];
-        for inside in sides {
-            let mut next = Vec::with_capacity(poly.len() + 2);
-            for (k, p) in poly.iter().enumerate() {
-                let q = poly[(k + 1) % poly.len()];
-                let (dp, dq) = (inside(*p), inside(q));
-                if dp >= 0.0 {
-                    next.push(*p);
-                }
-                if (dp < 0.0) != (dq < 0.0) {
-                    next.push(*p + (q - *p) * (dp / (dp - dq)));
-                }
+        let corners = self.corners();
+        match crop {
+            Some([a, b]) => Bounds {
+                min: a.min(b),
+                max: a.max(b),
             }
-            poly = next;
-            if poly.len() < 3 {
-                return Vec::new();
-            }
+            .clip_polygon(&corners),
+            None => corners.to_vec(),
         }
-        poly
     }
 }
 

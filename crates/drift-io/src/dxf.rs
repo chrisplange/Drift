@@ -597,6 +597,8 @@ fn write_item(
             }
         }
         // (R12 has no HATCH: what it is drawn with.)
+        // (DXF keeps a picture as a file beside it, which Drift doesn't write: left out.)
+        Prim::Picture(_) => {}
         Prim::Hatch(h) => {
             for part in item.hatch_parts(h) {
                 write_item(o, &part, names, in_block, tol);

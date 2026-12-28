@@ -115,6 +115,20 @@ fn read_png(bytes: &[u8]) -> Result<Picture, String> {
     })
 }
 
+/// The way up a JPEG file's EXIF says it goes (1: as stored, or it doesn't say).
+pub(crate) fn jpeg_orientation(bytes: &[u8]) -> u8 {
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    let mut decoder = JpegDecoder::new(ZCursor::new(bytes));
+    if decoder.decode_headers().is_err() {
+        return 1;
+    }
+    decoder
+        .exif()
+        .and_then(|e| exif_facts(e).orientation)
+        .unwrap_or(1)
+}
+
 /// A JPEG's pixels as RGBA with its size, or `None` when it can't be read.
 pub(crate) fn decode_jpeg_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     read_jpeg(bytes).ok().map(|p| (p.width, p.height, p.rgba))

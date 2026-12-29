@@ -372,7 +372,25 @@ impl Editor {
     /// (a new one, where it had none).
     fn kind_of(&mut self, keep: EntityId, b: &Becomes) -> Option<EntityKind> {
         let centre_of = |ed: &mut Self, at: DVec2| match ed.doc.get(keep).map(|e| e.kind) {
-            Some(EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. }) => center,
+            Some(EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. }) => {
+                // (Where the curve goes round another middle now: its own point is moved
+                // there, unless something else is round it too.)
+                let there = ed
+                    .doc
+                    .point(center)
+                    .is_ok_and(|p| p.distance(at) <= tolerance::same(at.abs().max_element()));
+                let alone = ed.doc.users_of(center).nth(1).is_none();
+                if there || (alone && ed.doc.set_point(center, at).is_ok()) {
+                    center
+                } else {
+                    let layer = ed.doc.get(keep).map(|e| e.layer);
+                    let centre = ed.doc.add_point(at);
+                    if let Some(layer) = layer {
+                        let _ = ed.doc.set_entity_layer(centre, layer);
+                    }
+                    centre
+                }
+            }
             other => {
                 // (On the curve's layer, as a centre drawn with it would be.)
                 let centre = ed.doc.add_point(at);
@@ -741,6 +759,11 @@ pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
                 plan.removed(Pass::Curves) + curves
             )
         }),
+        count(
+            plan.made(Pass::Smooth),
+            "joint made smooth",
+            "joints made smooth",
+        ),
         count(plan.removed(Pass::Gaps), "end joined", "ends joined"),
     ]
     .into_iter()

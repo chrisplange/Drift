@@ -751,6 +751,56 @@ fn files_round_trip_and_stay_in_the_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An Illustrator file is exported with the drawing's layers as its layers and at true size,
+/// and comes back in the same: layers, lines and the circle a circle.
+#[test]
+fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Furniture" }], "current": "Furniture" }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "circle", "center": [1000, 1000], "radius": 400 }] }),
+    );
+    ok(&mut s, "export", json!({ "path": "room.ai" }));
+    let bytes = std::fs::read(dir.join("room.ai")).unwrap();
+    assert!(bytes.starts_with(b"%!PS-Adobe-3.0 \r\n%%Creator: Adobe Illustrator"));
+    let art = drift_io::ai::read(&bytes, "room").unwrap();
+    assert!(
+        art.layers.iter().any(|l| l == "Furniture"),
+        "{:?}",
+        art.layers
+    );
+    assert!(art.layers.len() >= 2, "{:?}", art.layers);
+    // True size: the circle is 800 mm across on the page.
+    let circle = art.paths.iter().find(|p| p.layer == "Furniture").unwrap();
+    match drift_io::vector::shapes_of(&circle.subpaths[0])[..] {
+        [drift_core::Shape::Circle { radius, .. }] => assert!((radius - 400.0).abs() < 0.01),
+        ref other => panic!("{other:?}"),
+    }
+    // And through the import tool, onto layers of the same names.
+    let mut t = Session::new().with_root(dir.clone());
+    let imp = ok(&mut t, "import_file", json!({ "path": "room.ai" }));
+    assert!(imp["curves"].as_u64().unwrap() >= 5, "{imp}");
+    let info = ok(&mut t, "drawing_info", json!({}));
+    assert!(info.to_string().contains("Furniture"), "{info}");
+    // As an underlay too.
+    let under = ok(
+        &mut t,
+        "import_file",
+        json!({ "path": "room.ai", "as": "underlay" }),
+    );
+    assert!(under["curves"].as_u64().unwrap() >= 5, "{under}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #245: the export tool's `placement` for a PDF with no sheets: `fit` (the default, as before)
 /// fits the drawing to an A3 sheet; `true-scale` prints it at 1 : 1 on a page of its size.
 #[test]

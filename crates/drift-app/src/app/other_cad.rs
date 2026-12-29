@@ -87,6 +87,7 @@ fn is_read(path: &std::path::Path) -> bool {
     let name = drift_platform::file_name(path).to_ascii_lowercase();
     crate::app::document::is_sketch_file(path)
         || crate::app::import_ui::importable(&name)
+        || drift_io::picture::is_picture_name(&name)
         || [FONT_FILE, PAT_FILE]
             .iter()
             .flat_map(|t| t.extensions)

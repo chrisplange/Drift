@@ -11840,11 +11840,15 @@ fn saved_preferences_read_back_unchanged() {
     // (And what sheets' paper looks like on screen since: white, its default.)
     // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
+    // (And its line weights since: as drawn, their default. Overshoot is kept as a share.)
     let written = h
         .state()
         .view_prefs()
         .replace("rels=all;", "")
-        .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
+        .replace(
+            "pnglook=0;pngsketch=felt,wash,1,0.100,40%;pngweights=1,1;",
+            "",
+        )
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         // (And the panel a dock keeps over its tabs since #425: a layout saved as it came

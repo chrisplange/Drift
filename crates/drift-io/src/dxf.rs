@@ -1029,6 +1029,7 @@ mod tests {
                     prim: Prim::Line(DVec2::new(-200.0, 0.0), DVec2::new(200.0, 0.0)),
                     clip: None,
                     hatch: false,
+                    group: None,
                 },
                 Item {
                     layer: "0".into(),
@@ -1041,6 +1042,7 @@ mod tests {
                     },
                     clip: None,
                     hatch: false,
+                    group: None,
                 },
             ],
         });

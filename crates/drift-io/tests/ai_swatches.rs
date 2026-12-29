@@ -161,8 +161,12 @@ fn every_pattern_comes_back_or_goes_out_as_lines() {
         // (A finish drawn at half its real size has a tile larger than any written.)
         let whole = swatch::tile_size(p).is_some_and(|s| s.max_element() * 0.5 < 1524.0);
         if !whole {
+            // (Enough of it to show a line: stone is drawn at its real size.)
+            let side = p.max_spacing().max(10.0) * 2.0;
+            let large = Region::rectangle(v(10.0, 10.0), v(10.0 + side, 10.0 + side));
+            let file = bytes(&page(vec![hatch(large, p, at)]));
             let text = String::from_utf8_lossy(&file);
-            assert!(text.matches("S\r\n").count() > 5, "{}", p.name);
+            assert!(text.contains(" L\r\nS\r\n"), "{}", p.name);
             assert!(!text.contains("BeginPattern"), "{}", p.name);
             continue;
         }

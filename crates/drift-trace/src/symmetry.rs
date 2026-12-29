@@ -50,6 +50,9 @@ struct PlannedPart {
     mirror: Mirror,
     /// Strokes (as they are numbered once planned) to be mirrored.
     twinned: Vec<usize>,
+    /// Nodes made where a stroke was cut on the line and ran smoothly across it (no corner
+    /// there): the two halves are to meet smoothly again.
+    smooth: Vec<usize>,
 }
 
 /// Points, to ask what is near a place.
@@ -155,6 +158,118 @@ fn parts(strokes: &Strokes) -> Vec<Vec<usize>> {
     parts
 }
 
+/// Where each part's mirror line is, with the part's box and how near counts as the same
+/// place; `None` for a part that doesn't mirror itself. Parts of one thing (a screen and the
+/// outline round it) share a line: where one part's line passes within reach of another's
+/// and their widths overlap, both take the one between them, by how much each has drawn.
+fn shared_lines(strokes: &Strokes, smoothness: f64) -> Vec<Option<(f64, DVec2, DVec2, f64)>> {
+    // Each part's own line, and how many points it has.
+    let mut found: Vec<Option<(f64, DVec2, DVec2, f64, f64)>> = Vec::new();
+    for part in parts(strokes) {
+        found.push((|| {
+            let all: Vec<DVec2> = part
+                .iter()
+                .flat_map(|k| strokes.strokes[*k].points.iter().copied())
+                .collect();
+            if all.len() < 40 {
+                return None;
+            }
+            let (mut min, mut max) = (DVec2::MAX, DVec2::MIN);
+            for p in &all {
+                min = min.min(*p);
+                max = max.max(*p);
+            }
+            let tol = (2.0 * smoothness).max((max.x - min.x) / 80.0);
+            let mut near = Near::new(tol);
+            all.iter().for_each(|p| near.add(*p));
+            // The line: where most of the part lies on its own image, near the box's middle.
+            let share = |at: f64| -> f64 {
+                let on = all
+                    .iter()
+                    .filter(|p| near.has(DVec2::new(2.0 * at - p.x, p.y)))
+                    .count();
+                on as f64 / all.len() as f64
+            };
+            let middle = (min.x + max.x) / 2.0;
+            let (score, at) = (-12..=12)
+                .map(|k| middle + f64::from(k) * tol / 4.0)
+                .map(|at| (share(at), at))
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)))?;
+            if score < 0.75 {
+                return None;
+            }
+            // Exactly where: moved by half of how far, on the whole, the points' images fall
+            // to one side of the points nearest them. Only points on strokes that run up
+            // and down say anything: along a level stroke an image falls on the stroke
+            // wherever the line is.
+            let upright: Vec<DVec2> = part
+                .iter()
+                .flat_map(|k| {
+                    let pts = &strokes.strokes[*k].points;
+                    (1..pts.len().saturating_sub(1)).filter_map(move |i| {
+                        let d = pts[i + 1] - pts[i - 1];
+                        (d.y.abs() > 0.8 * d.length()).then_some(pts[i])
+                    })
+                })
+                .collect();
+            let mut at = at;
+            for _ in 0..4 {
+                let off: Vec<f64> = upright
+                    .iter()
+                    .filter(|p| (p.x - at).abs() > tol)
+                    .filter_map(|p| {
+                        let image = DVec2::new(2.0 * at - p.x, p.y);
+                        Some(near.nearest(image)?.x - image.x)
+                    })
+                    .collect();
+                if off.len() < 8 {
+                    break;
+                }
+                at += off.iter().sum::<f64>() / off.len() as f64 / 2.0;
+            }
+            Some((at, min, max, tol, all.len() as f64))
+        })());
+    }
+    // Lines of parts of one thing, made one.
+    let n = found.len();
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let (Some(a), Some(b)) = (found[i], found[j]) else {
+                continue;
+            };
+            let overlap = a.2.x.min(b.2.x) - a.1.x.max(b.1.x);
+            let narrower = (a.2.x - a.1.x).min(b.2.x - b.1.x);
+            if (a.0 - b.0).abs() <= a.3.max(b.3) && overlap >= 0.5 * narrower {
+                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
+                group[ri] = rj;
+            }
+        }
+    }
+    let mut sums = vec![(0.0, 0.0); n];
+    for i in 0..n {
+        if let Some((at, .., weight)) = found[i] {
+            let r = root(&mut group, i);
+            sums[r].0 += at * weight;
+            sums[r].1 += weight;
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let (_, min, max, tol, _) = found[i]?;
+            let (sum, weight) = sums[root(&mut group, i)];
+            Some((sum / weight, min, max, tol))
+        })
+        .collect()
+}
+
 /// How much of a stroke must lie on the other side's image for the two to be taken as twins:
 /// most of it. The rest (an end rounded a little differently) is the drawing's unevenness,
 /// and goes with the side that is kept.
@@ -167,53 +282,15 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
     let mut planned = Plan::default();
     // (Strokes taken out are emptied here, and dropped at the end: numbers stay put.)
     let mut gone = vec![false; strokes.strokes.len()];
-    for part in parts(strokes) {
-        let points = |strokes: &Strokes, part: &[usize]| -> Vec<DVec2> {
-            part.iter()
-                .flat_map(|k| strokes.strokes[*k].points.iter().copied())
-                .collect()
-        };
-        let all = points(strokes, &part);
-        if all.len() < 40 {
+    let lines = shared_lines(strokes, smoothness);
+    for (part, line) in parts(strokes).into_iter().zip(lines) {
+        let Some((at, min, max, tol)) = line else {
             continue;
-        }
-        let (mut min, mut max) = (DVec2::MAX, DVec2::MIN);
-        for p in &all {
-            min = min.min(*p);
-            max = max.max(*p);
-        }
-        let tol = (2.0 * smoothness).max((max.x - min.x) / 80.0);
-        let mut near = Near::new(tol);
-        all.iter().for_each(|p| near.add(*p));
-        // The line: where most of the part lies on its own image, near the box's middle.
-        let share = |at: f64| -> f64 {
-            let on = all
-                .iter()
-                .filter(|p| near.has(DVec2::new(2.0 * at - p.x, p.y)))
-                .count();
-            on as f64 / all.len() as f64
         };
-        let middle = (min.x + max.x) / 2.0;
-        let best = (-12..=12)
-            .map(|k| middle + f64::from(k) * tol / 4.0)
-            .map(|at| (share(at), at))
-            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
-        let Some((score, at)) = best else { continue };
-        if score < 0.75 {
-            continue;
-        }
-        // Exactly where: halfway between each point and the point its image falls nearest
-        // (the middle one of all those).
-        let mut halfway: Vec<f64> = all
-            .iter()
-            .filter(|p| (p.x - at).abs() > tol)
-            .filter_map(|p| Some((p.x + near.nearest(DVec2::new(2.0 * at - p.x, p.y))?.x) / 2.0))
-            .collect();
-        halfway.sort_by(f64::total_cmp);
-        let at = halfway.get(halfway.len() / 2).copied().unwrap_or(at);
         let image = |p: DVec2| DVec2::new(2.0 * at - p.x, p.y);
         // Cut the strokes that cross the line, on it.
         let mut part = part;
+        let mut smooth: Vec<usize> = Vec::new();
         let mut k = 0;
         while k < part.len() {
             let index = part[k];
@@ -236,7 +313,8 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
             let n = pts.len();
             let crossing = (0..if ring { n } else { n - 1 }).find(|&i| {
                 let (p, q) = (pts[i], pts[(i + 1) % n]);
-                (p.x - at) * (q.x - at) < 0.0
+                // (A point exactly on the line counts as beyond it.)
+                ((p.x < at) != (q.x < at))
                     // (Not at its very ends: there it only starts on the line.)
                     && (ring || (i > 0 && i + 2 < n))
             });
@@ -245,6 +323,22 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
             let on = p.lerp(q, (at - p.x) / (q.x - p.x));
             let node = strokes.nodes.len();
             strokes.nodes.push(DVec2::new(at, on.y));
+            // Whether it turns a corner there (as `fit` finds corners: a sharp turn over a
+            // few points that is as sharp over half as many), or runs smoothly across.
+            let turn = |span: usize| -> Option<f64> {
+                let (before, after) = if ring {
+                    (pts[(i + n - span) % n], pts[(i + 1 + span) % n])
+                } else {
+                    (*pts.get(i.checked_sub(span)?)?, *pts.get(i + 1 + span)?)
+                };
+                let (u, v) = (p - before, after - q);
+                (u.length() > 1e-9 && v.length() > 1e-9).then(|| u.angle_to(v).abs())
+            };
+            if let (Some(wide), Some(near)) = (turn(6), turn(3))
+                && !(wide > 40f64.to_radians() && near > 0.7 * wide)
+            {
+                smooth.push(node);
+            }
             let cut = strokes.nodes[node];
             if ring {
                 // Opened at the crossing: from the line round to the line.
@@ -330,7 +424,9 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
             .collect();
         let mut covered: Vec<usize> = Vec::new();
         for _ in 0..2 {
-            let mut near_points = Near::new(tol);
+            // (Twice as far off counts for taking a far stroke out: left in beside the
+            // image that stands for it, it would be drawn twice.)
+            let mut near_points = Near::new(2.0 * tol);
             twinned
                 .iter()
                 .flat_map(|k| strokes.strokes[*k].points.clone())
@@ -404,7 +500,11 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
                 stroke.points[last] = strokes.nodes[b];
             }
         }
-        planned.parts.push(PlannedPart { mirror, twinned });
+        planned.parts.push(PlannedPart {
+            mirror,
+            twinned,
+            smooth,
+        });
     }
     // Take the far-side strokes out, and renumber what is to be mirrored.
     let mut number = vec![usize::MAX; gone.len()];
@@ -426,6 +526,33 @@ pub(crate) fn plan(strokes: &mut Strokes, smoothness: f64) -> Plan {
     planned
 }
 
+/// The twin of node `i` across `mirror`: the one it has, itself if it is on the line (it is
+/// put exactly on it), or a new node at its image. What is found is noted in `added`
+/// (pairs, and nodes on the line).
+fn twin_node(
+    drawing: &mut Drawing,
+    twin: &mut HashMap<usize, usize>,
+    added: &mut (Vec<(usize, usize)>, Vec<usize>),
+    mirror: &Mirror,
+    i: usize,
+) -> usize {
+    if let Some(j) = twin.get(&i) {
+        return *j;
+    }
+    let p = drawing.nodes[i];
+    let j = if (p[mirror.axis] - mirror.at).abs() <= mirror.tol / 4.0 {
+        drawing.nodes[i][mirror.axis] = mirror.at;
+        added.1.push(i);
+        i
+    } else {
+        drawing.nodes.push(mirror.image(p));
+        added.0.push((i, drawing.nodes.len() - 1));
+        drawing.nodes.len() - 1
+    };
+    twin.insert(i, j);
+    j
+}
+
 /// Add the far side: for every curve fitted to a stroke that is to be mirrored, its image,
 /// between the twins of its ends (made, where an end has none yet). The mirrors come back,
 /// for keeping the two sides each other's image as the curves are tidied.
@@ -441,29 +568,67 @@ pub(crate) fn reflect(drawing: &mut Drawing, plan: &Plan) -> Vec<Mirror> {
             twin.insert(i, i);
             drawing.nodes[i][m.axis] = m.at;
         }
+        // (The mirror as it is; twins and on-line nodes found on the way are added after.)
+        let shape = m.clone();
+        let mut added: (Vec<(usize, usize)>, Vec<usize>) = Default::default();
         for &stroke in &part.twinned {
             let Some(range) = drawing.seg_ranges.get(stroke).cloned() else {
                 continue;
             };
             for k in range {
                 let mut twin_of = |drawing: &mut Drawing, i: usize| -> usize {
-                    if let Some(j) = twin.get(&i) {
-                        return *j;
-                    }
-                    let p = drawing.nodes[i];
-                    // (One fitted onto the line is its own twin.)
-                    let j = if (p[m.axis] - m.at).abs() <= m.tol / 4.0 {
-                        drawing.nodes[i][m.axis] = m.at;
-                        m.on.push(i);
-                        i
-                    } else {
-                        drawing.nodes.push(m.image(p));
-                        m.pairs.push((i, drawing.nodes.len() - 1));
-                        drawing.nodes.len() - 1
-                    };
-                    twin.insert(i, j);
-                    j
+                    twin_node(drawing, &mut twin, &mut added, &shape, i)
                 };
+                // A curve that ends where its stroke was cut on the line, and ran smoothly
+                // across: a line and its image would meet at a point there, so the two are
+                // one arc through it (or, bulging less than the strokes are known to, one
+                // line); a pen curve arrives level.
+                let cut_at = |i: usize| part.smooth.contains(&i);
+                match drawing.segs[k].clone() {
+                    Seg::Line {
+                        a,
+                        b,
+                        middle,
+                        weight,
+                    } if cut_at(a) != cut_at(b) => {
+                        let (on, far) = if cut_at(a) { (a, b) } else { (b, a) };
+                        let twin = twin_of(drawing, far);
+                        let (from, to, through) =
+                            (drawing.nodes[far], drawing.nodes[twin], drawing.nodes[on]);
+                        let chord = to - from;
+                        if twin != far && chord.length() > 1e-9 {
+                            let sagitta =
+                                (through - (from + to) / 2.0).dot(chord.normalize().perp());
+                            drawing.segs[k] = if sagitta.abs() < shape.tol / 2.0 {
+                                Seg::Line {
+                                    a: far,
+                                    b: twin,
+                                    middle: (middle + shape.image(middle)) / 2.0,
+                                    weight: 2.0 * weight,
+                                }
+                            } else {
+                                Seg::Arc {
+                                    a: far,
+                                    b: twin,
+                                    sagitta,
+                                }
+                            };
+                            continue;
+                        }
+                    }
+                    Seg::Bezier { a, b, c1, c2 } if cut_at(a) || cut_at(b) => {
+                        let other = 1 - shape.axis;
+                        let (mut c1, mut c2) = (c1, c2);
+                        if cut_at(a) {
+                            c1[other] = drawing.nodes[a][other];
+                        }
+                        if cut_at(b) {
+                            c2[other] = drawing.nodes[b][other];
+                        }
+                        drawing.segs[k] = Seg::Bezier { a, b, c1, c2 };
+                    }
+                    _ => {}
+                }
                 let image = match drawing.segs[k].clone() {
                     Seg::Line {
                         a,
@@ -473,7 +638,7 @@ pub(crate) fn reflect(drawing: &mut Drawing, plan: &Plan) -> Vec<Mirror> {
                     } => Seg::Line {
                         a: twin_of(drawing, a),
                         b: twin_of(drawing, b),
-                        middle: m.image(middle),
+                        middle: shape.image(middle),
                         weight,
                     },
                     Seg::Arc { a, b, sagitta } => Seg::Arc {
@@ -484,17 +649,19 @@ pub(crate) fn reflect(drawing: &mut Drawing, plan: &Plan) -> Vec<Mirror> {
                     Seg::Bezier { a, b, c1, c2 } => Seg::Bezier {
                         a: twin_of(drawing, a),
                         b: twin_of(drawing, b),
-                        c1: m.image(c1),
-                        c2: m.image(c2),
+                        c1: shape.image(c1),
+                        c2: shape.image(c2),
                     },
                     Seg::Circle { center, radius } => Seg::Circle {
-                        center: m.image(center),
+                        center: shape.image(center),
                         radius,
                     },
                 };
                 drawing.segs.push(image);
             }
         }
+        m.pairs.extend(added.0);
+        m.on.extend(added.1);
         mirrors.push(m);
     }
     mirrors

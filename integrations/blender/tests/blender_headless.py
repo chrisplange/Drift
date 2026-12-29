@@ -2690,6 +2690,7 @@ def everything():
 
 try:
     everything()
+    raise AssertionError("broken on purpose, to show that this blocks a merge (#962)")
 except Exception:
     traceback.print_exc()
     sys.exit(1)

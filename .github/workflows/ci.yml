@@ -181,6 +181,7 @@ jobs:
   # blender_version_min) and a current one. Blender comes from PyPI, as the `bpy` module, and each
   # release of it needs the Python it was built with. Both checks are required
   # (scripts/protect-main.ps1), so their names give no patch version.
+  # NOT TO BE MERGED: this line makes the pull request gated, so nothing merges it by itself (#962).
   blender-headless:
     name: Blender add-on (Blender ${{ matrix.blender }})
     strategy:

@@ -805,3 +805,25 @@ fn a_chain_is_found_the_same_however_long_it_is() {
         }
     }
 }
+
+/// A pointed arch struck from its own springs: each arc's centre is where the other ends,
+/// which joins nothing.
+#[test]
+fn a_centre_on_an_end_does_not_join_the_chain() {
+    let mut doc = Document::new();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(800.0, 0.0));
+    let top = doc.add_point(v(400.0, 480_000.0_f64.sqrt()));
+    let left = doc.add_arc(b, top, a).unwrap();
+    let right = doc.add_arc(a, b, top).unwrap();
+    let (chain, closed) = chain_through(&doc, left);
+    assert!(!closed);
+    assert_eq!(chain, [(right, true), (left, true)]);
+    // A line from a spring carries on the chain, though the other arc is about that point.
+    let foot = doc.add_point(v(0.0, -500.0));
+    let jamb = doc.add_line(foot, a).unwrap();
+    let (chain, closed) = chain_through(&doc, right);
+    assert!(!closed);
+    assert_eq!(chain, [(right, true), (left, true), (jamb, false)]);
+    assert!(pieces(&doc, &chain, closed, -60.0).is_ok());
+}

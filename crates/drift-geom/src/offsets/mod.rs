@@ -27,7 +27,7 @@ pub use regen::{Report, rechain, regenerate, regenerate_some};
 const PARAM_STEP: f64 = 1e-6;
 
 /// How closely fitted curves follow a true offset, relative to the curve's size.
-const OFFSET_FIT: f64 = 1e-4;
+pub(crate) const OFFSET_FIT: f64 = 1e-4;
 
 /// One curve of an offset, in travel order along the chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,12 +57,12 @@ fn tol_for(shape: &Shape) -> f64 {
 /// it costs about five of them; a long chain would go through it for every curve it has.)
 const FEW_JOINTS: usize = 8;
 
-/// Each point and each curve with ends that is on it (an arc's centre too, as
-/// [`Document::users_of`] has it), in order.
+/// Each point and each curve that ends on it, in order.
 fn curves_on_points(doc: &Document) -> Vec<(EntityId, EntityId)> {
-    let curves = doc.iter().filter(|(_, e)| e.kind.ends().is_some());
-    let mut on: Vec<(EntityId, EntityId)> = curves
-        .flat_map(|(id, e)| e.kind.points().map(move |p| (p, id)))
+    let mut on: Vec<(EntityId, EntityId)> = doc
+        .iter()
+        .filter_map(|(id, e)| Some((id, e.kind.ends()?)))
+        .flat_map(|(id, ends)| ends.map(|p| (p, id)))
         .collect();
     on.sort_unstable();
     on.dedup();
@@ -92,7 +92,9 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
             users.clone()
         } else if met.len() < FEW_JOINTS {
             let curves = doc.users_of(point);
-            let users: Vec<EntityId> = curves.filter(|u| ends(*u).is_some()).collect();
+            // (Not one whose centre or handle it is: that joins nothing.)
+            let on_it = |u: &EntityId| ends(*u).is_some_and(|(a, b)| a == point || b == point);
+            let users: Vec<EntityId> = curves.filter(on_it).collect();
             met.push((point, users.clone()));
             users
         } else {

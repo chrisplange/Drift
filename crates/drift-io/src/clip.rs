@@ -430,22 +430,47 @@ impl Clip {
         if points.len() < 3 || !points.iter().all(|p| p.is_finite()) {
             return points.iter().map(|p| self.contains(*p)).collect();
         }
+        let mut change = vec![0; points.len() + 1];
         if let Some((parts, boxes)) = &self.parts {
-            let mut inside = vec![false; points.len()];
             for k in boxes.near(&Bounds {
                 min: first.min(*last),
                 max: first.max(*last),
             }) {
-                let part = parts[k].contains_along(points);
-                inside.iter_mut().zip(part).for_each(|(i, p)| *i |= p);
+                // Where the line goes in and out of this one.
+                let mut turned = parts[k].turned_along(points, *first, *last);
+                turned.sort_unstable_by_key(|(at, _)| *at);
+                let (mut turns, mut within) = (0, false);
+                for here in turned.chunk_by(|a, b| a.0 == b.0) {
+                    turns += here.iter().map(|(_, by)| by).sum::<i32>();
+                    if parts[k].inside(turns) != within {
+                        within = !within;
+                        change[here[0].0] += if within { 1 } else { -1 };
+                    }
+                }
             }
-            return inside;
+        } else {
+            for (at, by) in self.turned_along(points, *first, *last) {
+                change[at] += by;
+            }
         }
+        let mut turns = 0;
+        change[..points.len()]
+            .iter()
+            .map(|c| {
+                turns += c;
+                self.inside(turns)
+            })
+            .collect()
+    }
+
+    /// Where, among points in order along a straight line, the count of how often the edges go
+    /// round them changes, and by how much.
+    fn turned_along(&self, points: &[DVec2], first: DVec2, last: DVec2) -> Vec<(usize, i32)> {
         let rising = first.y <= last.y;
-        let mut change = vec![0; points.len() + 1];
+        let mut change = Vec::new();
         self.near(
             |right| {
-                let (lo, hi) = (first.min(*last), first.max(*last));
+                let (lo, hi) = (first.min(last), first.max(last));
                 Bounds {
                     min: lo,
                     max: DVec2::new(right.max(hi.x), hi.y),
@@ -477,18 +502,12 @@ impl Clip {
                     let k = from + level.partition_point(|p| left_of(*p, a, b) == at_start);
                     if at_start { (from, k) } else { (k, to) }
                 };
-                change[from] += self.turn(a, b);
-                change[to] -= self.turn(a, b);
+                if from != to {
+                    change.extend([(from, self.turn(a, b)), (to, -self.turn(a, b))]);
+                }
             },
         );
-        let mut turns = 0;
-        change[..points.len()]
-            .iter()
-            .map(|c| {
-                turns += c;
-                self.inside(turns)
-            })
-            .collect()
+        change
     }
 
     /// How far a point is from the region's outline.
@@ -1203,11 +1222,13 @@ mod tests {
             };
             for row in 0..9 {
                 let y = f64::from(row) + 0.4;
-                let shown = runs(&clip, y);
+                let across = line(v(-1.0, y), v(10.0, y));
+                let (shown, ..) = clip_painted(&[across], std::slice::from_ref(&clip), true, None);
                 for column in 0..9 {
                     let p = v(f64::from(column) + 0.5, y);
                     assert_eq!(clip.contains(p), shows(p), "{p} {shapes:?}");
-                    let drawn = shown.iter().any(|(a, b)| (*a..*b).contains(&p.x));
+                    let ends = |s: &Subpath| (s.start.x, s.segs.last().unwrap().end().x);
+                    let drawn = shown.iter().map(ends).any(|(a, b)| a < p.x && p.x < b);
                     assert_eq!(drawn, shows(p), "{p} {shapes:?}");
                 }
             }

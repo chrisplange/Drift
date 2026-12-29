@@ -139,7 +139,7 @@ pub fn read(text: &str, name: &str) -> Result<Artwork, String> {
         rules: Vec::new(),
         ids: HashMap::new(),
         loose: name.to_owned(),
-        clip_rules: HashMap::new(),
+        clips: HashMap::new(),
     };
     for node in doc.descendants() {
         if let Some(id) = node.attribute("id") {
@@ -386,7 +386,7 @@ fn paint(s: &str) -> Option<Paint> {
 
 /// What `fill-rule` or `clip-rule` is set to.
 fn fill_rule(s: &str) -> Option<FillRule> {
-    match s.trim() {
+    match s.trim().to_ascii_lowercase().as_str() {
         "nonzero" => Some(FillRule::Winding),
         "evenodd" => Some(FillRule::EvenOdd),
         _ => None,
@@ -603,8 +603,8 @@ struct Reader<'a, 'input> {
     ids: HashMap<String, Node<'a, 'input>>,
     /// The layer for what isn't in one.
     loose: String,
-    /// The rule each clip or mask used so far has from itself and what is round it, by its id.
-    clip_rules: HashMap<String, FillRule>,
+    /// The clips and masks used so far, by id, each as it was last made: where, and what it is.
+    clips: HashMap<String, (Affine, Option<Rc<Clip>>)>,
 }
 
 impl<'a, 'input> Reader<'a, 'input> {
@@ -720,7 +720,18 @@ impl<'a, 'input> Reader<'a, 'input> {
     /// in any of a clip's shapes (or the shapes of what it uses), each by its `clip-rule`; for
     /// a mask of one shape, that by its `fill-rule`. `None` for one sized to the clipped
     /// element (`objectBoundingBox` units), or with nothing in it.
-    fn clip_of(&mut self, id: &str, ctm: Affine) -> Option<Clip> {
+    fn clip_of(&mut self, id: &str, ctm: Affine) -> Option<Rc<Clip>> {
+        if let Some((at, clip)) = self.clips.get(id)
+            && *at == ctm
+        {
+            return clip.clone();
+        }
+        let clip = self.new_clip(id, ctm).map(Rc::new);
+        self.clips.insert(id.to_owned(), (ctm, clip.clone()));
+        clip
+    }
+
+    fn new_clip(&self, id: &str, ctm: Affine) -> Option<Clip> {
         let node = *self.ids.get(id)?;
         let units = node
             .attribute("clipPathUnits")
@@ -735,13 +746,9 @@ impl<'a, 'input> Reader<'a, 'input> {
         let mask = node.has_tag_name("mask");
         let property = if mask { "fill-rule" } else { "clip-rule" };
         // What it inherits, from the elements round it (not from what it clips).
-        let known = self.clip_rules.get(id).copied();
-        let rule = known.unwrap_or_else(|| {
-            let mut round: Vec<Node> = node.ancestors().filter(Node::is_element).collect();
-            round.reverse();
-            (round.into_iter()).fold(FillRule::Winding, |r, n| self.rule_of(n, property, r))
-        });
-        self.clip_rules.insert(id.to_owned(), rule);
+        let mut round: Vec<Node> = node.ancestors().filter(Node::is_element).collect();
+        round.reverse();
+        let rule = (round.into_iter()).fold(FillRule::Winding, |r, n| self.rule_of(n, property, r));
         let mut shapes: Vec<(Vec<Subpath>, FillRule)> = Vec::new();
         let mut stack: Vec<(Node, Affine, FillRule, usize)> = node
             .children()
@@ -901,7 +908,7 @@ impl<'a, 'input> Reader<'a, 'input> {
             };
             match self.clip_of(&id, ctm) {
                 Some(clip) => {
-                    clips.push(Rc::new(clip));
+                    clips.push(clip);
                     if mask {
                         self.art.note(
                             "Masks are used as clips by their shapes: their fades are left out",
@@ -1643,7 +1650,7 @@ mod tests {
             ),
             (
                 "a style",
-                format!(r#"<path style="fill-rule: evenodd" d="{SAME}"/>"#),
+                format!(r#"<path style="fill-rule: EvenOdd" d="{SAME}"/>"#),
                 false,
             ),
             (

@@ -233,7 +233,9 @@ fn a_dropped_file_can_go_in_as_a_block() {
     let dir = folder("drop");
     let dxf = write(dir.join("bar.dxf"), line_dxf(100.0).as_bytes());
     drop_file(&mut h, &dxf);
-    h.get_by_label("Insert as a block").click();
+    h.get_by_label("Block to place").click();
+    h.run();
+    h.get_by_label("Place").click();
     h.run_steps(3);
     place(&mut h, DVec2::ZERO);
     assert_eq!(copies(&h), [(100, 0)]);
@@ -241,7 +243,7 @@ fn a_dropped_file_can_go_in_as_a_block() {
     // A Drift drawing dropped on this one asks too.
     let drift = write(dir.join("trestle.drift"), &trestle_file(BlockFormat::Drift));
     drop_file(&mut h, &drift);
-    assert!(h.query_by_label("Import into this drawing…").is_none());
+    assert!(h.state().pending_import.is_none());
     save_png("drift_ui_drop_sketch.png", &mut h);
     h.get_by_label("Insert as a block").click();
     h.run_steps(3);
@@ -270,7 +272,7 @@ fn a_drawing_dropped_on_a_blank_one_opens() {
 }
 
 /// Show the Blocks tab and wait for its folders to be read.
-fn folders_read(h: &mut Harness<'static, DriftApp>) {
+pub(super) fn folders_read(h: &mut Harness<'static, DriftApp>) {
     h.state_mut().show_panel(Panel::Blocks);
     // `run` waits for the UI to go quiet, which it doesn't while files are arriving.
     h.step();
@@ -299,6 +301,8 @@ fn library_folders_are_listed_searched_and_placed_from() {
     write(dir.join("Shop/trestle.drift.bak"), b"nor this");
     h.state_mut().show_panel(Panel::Blocks);
     h.run();
+    h.get_by_label("Blocks options").click();
+    h.run();
     h.get_by_label("Library folders…").click();
     h.run();
     assert!(h.state().show_settings);
@@ -315,17 +319,19 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.run_steps(2);
     folders_read(&mut h);
     h.get_by_label("bar");
+    // (One tile, with the block's type on its menu.)
     h.get_by_label("trestle");
-    h.get_by_label("trestle · Wide");
+    h.get_by_label("Type of trestle: No type");
     h.get_by_label_contains("1 file is left out");
     save_png("drift_ui_block_folder.png", &mut h);
-    // The type clicked is the type placed.
-    h.get_by_label("trestle · Wide").click();
+    // The type picked is the type placed.
+    place_type(&mut h, "trestle", "Wide");
     h.run_steps(2);
     place(&mut h, DVec2::ZERO);
     assert_eq!(copies(&h), [(900, 400)]);
-    // Clicked again, it is the block the drawing has.
-    h.get_by_label("trestle · Wide").click();
+    // The tile shows it: clicked, it is the block the drawing has, of that type again.
+    h.get_by_label("Type of trestle: Wide");
+    h.get_by_label("trestle").click();
     h.run_steps(2);
     place(&mut h, DVec2::new(40.0, 20.0));
     assert_eq!(h.state().drawing.editor.doc.blocks().count(), 1);
@@ -333,12 +339,41 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.state_mut().block_search = "bar".into();
     h.run();
     h.get_by_label("bar");
-    assert!(h.query_by_label("trestle · Wide").is_none());
+    assert!(h.query_by_label("trestle").is_none());
     h.state_mut().block_search = "shop wide".into();
     h.run();
     h.get_by_label("trestle · Wide");
     assert!(h.query_by_label("bar").is_none());
     h.state_mut().block_search = String::new();
+    h.run();
+    // The panel's one picker, over the blocks however far they are scrolled, has the folder
+    // and its categories too: one picked is all that is shown, from its first block.
+    let title = drift_platform::file_name(&dir);
+    h.get_by_value("Doors").click();
+    h.run();
+    h.get_by_label(&format!("{title} / Shop")).click();
+    h.run();
+    h.run();
+    h.get_by_value(&format!("{title} / Shop"));
+    h.get_by_label("trestle");
+    assert!(h.query_by_label("bar").is_none());
+    assert!(h.query_by_label("Door – Single Swing").is_none());
+    save_png("drift_ui_block_folder_picked.png", &mut h);
+    // A search is still of everything; the category picked is back after it.
+    h.state_mut().block_search = "bar".into();
+    h.run();
+    h.get_by_label("bar");
+    h.get_by_label("Grab Bar");
+    h.state_mut().block_search = String::new();
+    h.run();
+    h.get_by_value(&format!("{title} / Shop")).click();
+    h.run();
+    h.get_by_label("Windows").click();
+    h.run();
+    h.run();
+    h.get_by_label("Window – Fixed");
+    h.get_by_label("bar");
+    h.get_by_label("trestle");
     // A file added is found on Refresh, and one gone is gone.
     std::fs::remove_file(dir.join("bar.dxf")).unwrap();
     write(dir.join("rod.dxf"), line_dxf(50.0).as_bytes());
@@ -357,6 +392,8 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.state_mut().block_folders.load(&storage);
     folders_read(&mut h);
     assert_eq!(h.state().block_folders.folders, [dir]);
+    // (The picker is there for the folders alone.)
+    h.get_by_value("All categories");
     h.get_by_label_contains("This folder can't be read");
     assert!(h.query_by_label("Add all").is_none(), "no built-in library");
 }

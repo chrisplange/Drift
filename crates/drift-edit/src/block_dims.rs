@@ -1065,6 +1065,58 @@ mod tests {
         assert!(near(value(&ed, gap), 1000.0));
     }
 
+    /// Another size of a library door is drawn with the same curves: what is measured on the
+    /// copy stays, and reads the new size. One drawn with others loses it, as any other
+    /// block does.
+    #[test]
+    fn another_library_size_keeps_the_dimensions_on_a_copy() {
+        use crate::library::{INCH, entry};
+        let mut ed = Editor::default();
+        ed.doc.set_units(drift_core::Units::architectural());
+        let size = |name: &str| entry(name).unwrap();
+        let place = |ed: &mut Editor, name: &str, at: DVec2| {
+            ed.place_library(size(name), at, 0.0, false);
+            let copy = ed.doc.instances().map(|(id, _)| id).max().unwrap();
+            ed.selected_instances = [copy].into();
+        };
+        // The door's clear width, jamb to jamb.
+        place(&mut ed, "Door – Single Swing – 36\"", DVec2::ZERO);
+        let wide = dimension(
+            &mut ed,
+            &[
+                v(0.0, 2.0 * INCH),
+                v(36.0 * INCH, 2.0 * INCH),
+                v(18.0 * INCH, 20.0 * INCH),
+            ],
+        );
+        assert!(near(value(&ed, wide), 36.0 * INCH), "{}", value(&ed, wide));
+        let steps = ed.history.undo_depth();
+        ed.replace_with_library(size("Door – Single Swing – 28\""));
+        assert_eq!(ed.history.undo_depth(), steps + 1);
+        assert_eq!(ed.doc.constraint_count(), 1);
+        assert!(near(value(&ed, wide), 28.0 * INCH), "{}", value(&ed, wide));
+        assert!(ed.undo());
+        assert!(near(value(&ed, wide), 36.0 * INCH));
+        assert!(ed.redo());
+        assert!(near(value(&ed, wide), 28.0 * INCH));
+        // A wide bifold has two pairs of panels, a narrow one one.
+        ed.doc = Default::default();
+        place(&mut ed, "Door – Bifold – 36\"", DVec2::ZERO);
+        let bifold = dimension(
+            &mut ed,
+            &[
+                v(0.0, 2.0 * INCH),
+                v(36.0 * INCH, 2.0 * INCH),
+                v(18.0 * INCH, 20.0 * INCH),
+            ],
+        );
+        assert!(ed.doc.constraint(bifold).is_some());
+        ed.replace_with_library(size("Door – Bifold – 30\""));
+        assert!(near(value(&ed, bifold), 30.0 * INCH));
+        ed.replace_with_library(size("Door – Bifold – 60\""));
+        assert_eq!(ed.doc.constraint_count(), 0);
+    }
+
     #[test]
     fn copies_of_a_copy_take_its_dimensions() {
         let (mut ed, _, copy, line) = setup();

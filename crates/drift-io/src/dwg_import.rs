@@ -139,6 +139,31 @@ pub fn read_with_text(
     Ok((import, text))
 }
 
+/// A box `w` × `d` × `h` drawn as six 3D faces, as a DWG drawing: for tests of what is read
+/// from one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn box_of_faces([w, d, h]: [f64; 3]) -> Vec<u8> {
+    use acadrust::entities::{EntityType, Face3D};
+    use acadrust::types::{DxfVersion, Vector3};
+    let corner = |i: usize| {
+        let pick = |bit: usize, v: f64| if i & bit == 0 { 0.0 } else { v };
+        Vector3::new(pick(1, w), pick(2, d), pick(4, h))
+    };
+    let mut doc = acadrust::CadDocument::with_version(DxfVersion::AC1032);
+    for [a, b, c, d] in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        let face = Face3D::new(corner(a), corner(b), corner(c), corner(d));
+        let _ = doc.add_entity(EntityType::Face3D(face));
+    }
+    acadrust::DwgWriter::write_to_vec(&doc).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use acadrust::entities::{Circle, EntityType, Line, Text};

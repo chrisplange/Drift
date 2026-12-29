@@ -5496,6 +5496,22 @@ mod tests {
             .collect()
     }
 
+    /// An Illustrator file leaves pictures out, and has the rest of the page.
+    #[test]
+    fn an_illustrator_file_has_all_but_the_pictures() {
+        let mut ed = with_pictures();
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::new(10.0, 10.0));
+        let b = ed.doc.add_point(DVec2::new(50.0, 10.0));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        assert_eq!(pictures_of(&d).len(), 2);
+        let art = drift_io::ai::read(&drift_io::ai::write(&d), "page").unwrap();
+        let import = drift_io::vector::to_import(&art, &Default::default());
+        assert_eq!(import.entities.len(), 1);
+    }
+
     /// #755: placed pictures are on the page where they are in the drawing, cut to their
     /// crop, in the order they stack.
     #[test]

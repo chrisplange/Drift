@@ -78,7 +78,8 @@ const CELL_GAP: f32 = 4.0;
 /// Swatches in a row of the grid (a Tailwind family's eleven shades).
 const PER_ROW: usize = 11;
 /// The picker's width: the unset swatch's column, then the grid and room for its scroll bar.
-const WIDTH: f32 = CELL + 8.0 + PER_ROW as f32 * (CELL + CELL_GAP) - CELL_GAP + 10.0;
+const WIDTH: f32 =
+    CELL + 8.0 + PER_ROW as f32 * (CELL + CELL_GAP) - CELL_GAP + crate::theme::SCROLL_GUTTER;
 
 /// Where the open drawing's colours are left for the pickers each pass.
 pub(crate) fn document_colours_id() -> egui::Id {

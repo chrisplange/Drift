@@ -1,5 +1,5 @@
-//! The directions X and Y go in during a move: the global ones, the coordinate base's, or a
-//! line's. A line rested on while moving (a smart guides source) changes nothing by itself: the
+//! The directions X and Y go in during a move, and while a segment is drawn: the global ones or
+//! the coordinate base's, and in a move a line's. A line rested on while moving (a smart guides source) changes nothing by itself: the
 //! same key pressed again goes along it (X) or square to it (Y) (#774).
 
 use super::*;
@@ -34,8 +34,33 @@ pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     Some([forward(u), forward(u.perp())].map(|d| d + DVec2::ZERO))
 }
 
-/// What moves follow, one after another (Set as coordinate base): a line, or a block copy's
-/// own turn.
+/// The directions of the straight line a move's new base point was clicked on: along it and square
+/// to it. At a corner, of a slanted line there if there is one (the global ones are had anyway),
+/// and of several, the one nearest level: a rectangle's sides then all say the same.
+pub(super) fn at_base_point(p: &Pointer, ed: &Editor) -> Option<[DVec2; 2]> {
+    let on = p.exact_snap()?;
+    let ends = match on.entity {
+        Some(id) if ed.doc.get(id).is_some_and(|e| e.kind.is_point()) => ed
+            .doc
+            .users_of(id)
+            .filter_map(|line| ed.doc.shape(line))
+            .collect(),
+        _ => Vec::from_iter(ed.curve_snapped(on)),
+    };
+    let rank = |[u, _]: &[DVec2; 2]| (u.x != 0.0 && u.y != 0.0, u.x.abs());
+    ends.into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Line { a, b } => along_line(&LineSource { a, b, entity: None }),
+            _ => None,
+        })
+        .max_by(|a, b| {
+            let (a, b) = (rank(a), rank(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
+}
+
+/// What moves and segments drawn follow, one after another (Set as coordinate base): a line, or a
+/// block copy's own turn.
 /// It is looked up each time, so it follows edits, and counts for nothing while it is deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinateBase {
@@ -45,7 +70,7 @@ pub enum CoordinateBase {
 
 impl CoordinateBase {
     /// The one picked thing with a direction: a straight line (or its middle), a wall of one
-    /// straight piece, or a block copy.
+    /// straight piece, or a block copy. Of a chain picked by a click, the side clicked.
     pub fn picked(ed: &Editor) -> Option<Self> {
         let (curves, middles) = (&ed.selection, &ed.selected_midpoints);
         let copies = &ed.selected_instances;
@@ -53,6 +78,11 @@ impl CoordinateBase {
             (1, 0, 0) => Self::of_curve(ed, *curves.first()?)?,
             (0, 1, 0) => Self::of_curve(ed, *middles.first()?)?,
             (0, 0, 1) => Self::Copy(*copies.first()?),
+            (2.., 0, 0) => {
+                let side = ed.active()?;
+                ed.whole_chain(side).filter(|chain| **chain == *curves)?;
+                Self::of_curve(ed, side)?
+            }
             _ => return None,
         };
         one.axes(ed).map(|_| one)
@@ -106,8 +136,21 @@ impl CoordinateBase {
                 (copy.at, copy.at + exact_rotor(copy.angle))
             }
         };
-        let entity = None;
+        let entity = match self {
+            Self::Line(id) => Some(id),
+            Self::Copy(_) => None,
+        };
         Some(LineSource { a, b, entity })
+    }
+
+    /// Where X and Y go, for the tool in hand.
+    pub fn base_axes(self, ed: &Editor) -> Option<BaseAxes> {
+        let line = self.line(ed)?;
+        Some(BaseAxes {
+            dirs: along_line(&line)?,
+            of_wall: line.entity.is_some_and(|id| ed.is_build(id)),
+            line: line.entity.map(|_| line),
+        })
     }
 
     /// Where X and Y go.
@@ -131,6 +174,106 @@ impl CoordinateBase {
             Self::Copy(_) => line.a,
         })
     }
+}
+
+/// The coordinate base as the tool in hand gets it: where X and Y go, and the line that says so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BaseAxes {
+    pub dirs: [DVec2; 2],
+    /// The line a segment locked to it can be parallel or square to (none: a block copy's turn).
+    pub line: Option<LineSource>,
+    /// `line` is a wall's: walls relate only to walls, and the sketch to the sketch (#313).
+    pub of_wall: bool,
+}
+
+impl BaseAxes {
+    /// The same directions, with no line to relate to unless `keep`.
+    pub(super) fn relating(self, keep: bool) -> Self {
+        Self {
+            line: self.line.filter(|_| keep),
+            ..self
+        }
+    }
+}
+
+/// What X and Y do with a coordinate base set, for a tool's hint.
+pub(super) const BASE_KEYS: &str = "X: along the base · Y: square to it";
+
+/// A segment being drawn kept to one direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DrawLock {
+    pub(super) axis: Axis,
+    /// The pair `axis` is one of, as it was when the key was pressed.
+    axes: [DVec2; 2],
+    /// What the segment gets with automatic relations on ([`GuideKind::Direction`]: nothing).
+    pub(super) relation: GuideKind,
+}
+
+impl DrawLock {
+    /// The lock after the key for `axis`, for a segment from `from`: along the coordinate base
+    /// or square to it (the global axis with none set), and with the same key again, none.
+    pub(super) fn toggle(
+        now: Option<Self>,
+        axis: Axis,
+        base: Option<BaseAxes>,
+        from: DVec2,
+    ) -> Option<Self> {
+        if now.is_some_and(|l| l.axis == axis) {
+            return None;
+        }
+        let axes = base.map_or(GLOBAL, |b| b.dirs);
+        let mut lock = Self {
+            axis,
+            axes,
+            relation: GuideKind::Direction,
+        };
+        let line = base.and_then(|b| b.line);
+        let u = lock.dir();
+        lock.relation = match (axis, line.and_then(|l| Some((l.a, l.entity?)))) {
+            // (A plumb base's too: level and plumb have relations of their own.)
+            _ if u == DVec2::X => GuideKind::Horizontal,
+            _ if u == DVec2::Y => GuideKind::Vertical,
+            // From a place on the line itself, along it is the line extended.
+            (Axis::X, Some((a, _))) if on_line(from, a, u) => GuideKind::Direction,
+            (Axis::X, Some((_, id))) => GuideKind::Parallel(id),
+            (Axis::Y, Some((_, id))) => GuideKind::Perpendicular(id),
+            (_, None) => GuideKind::Direction,
+        };
+        Some(lock)
+    }
+
+    pub(super) fn dir(&self) -> DVec2 {
+        self.axes[usize::from(self.axis == Axis::Y)]
+    }
+
+    /// What it is locked to, for a tool's hint.
+    pub(super) fn hint(&self) -> String {
+        let axis = self.axis;
+        let to = match axis {
+            _ if self.axes == GLOBAL => format!("to the {axis:?} axis"),
+            Axis::X => "along the base".to_owned(),
+            Axis::Y => "square to the base".to_owned(),
+        };
+        format!("Locked {to} ({axis:?} again to unlock)")
+    }
+
+    /// [`Tool::axis_dirs`] of a tool that draws segments.
+    pub(super) fn dirs(now: Option<Self>, base: Option<BaseAxes>) -> [DVec2; 2] {
+        let base = base.map_or(GLOBAL, |b| b.dirs);
+        now.map_or(base, |l| l.axes)
+    }
+
+    /// [`Tool::follows_base`] of a tool that draws segments: not while one is locked another way,
+    /// from before the base was set.
+    pub(super) fn follows(now: Option<Self>, base: Option<BaseAxes>) -> bool {
+        now.is_none_or(|l| base.is_some_and(|b| b.dirs == l.axes))
+    }
+}
+
+/// Whether `at` is on the line through `a` going `u`, as far as arithmetic can tell.
+fn on_line(at: DVec2, a: DVec2, u: DVec2) -> bool {
+    let extent = at.abs().max_element().max(a.abs().max_element());
+    u.perp_dot(at - a).abs() <= drift_core::tolerance::same(extent)
 }
 
 /// A move kept to one direction.

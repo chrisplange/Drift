@@ -1,7 +1,7 @@
 //! CAD files Drift can't read (#886): each dropped, opened or picked says what to export
 //! instead and changes nothing, and what is dropped with it still opens.
 
-use super::import::{drop_file, drop_files, line_dxf};
+use super::import::{asked, drop_file, drop_files, line_dxf};
 use super::*;
 use crate::app::import_ui::{ImportAs, import_file, open_file};
 use crate::app::other_cad::refusal;
@@ -127,6 +127,39 @@ fn every_listed_type_says_what_to_export_and_changes_nothing() {
     }
 }
 
+/// A picture of a kind Drift can't place says what to do instead, and a file of no kind Drift knows what it does open:
+/// neither is read as a drawing and said to be a bad one.
+#[test]
+fn a_picture_and_an_unknown_file_say_what_to_do() {
+    let Some(mut h) = harness() else { return };
+    let photo = file("pictures", "Site photo.WebP", b"RIFF");
+    let notes = file("pictures", "notes.txt", b"not a drawing");
+    let bak = file("pictures", "Plan.drift.bak", b"{ broken");
+    drop_file(&mut h, &photo);
+    h.run_steps(2);
+    let picture = "Could not open Site photo.WebP: Drift places PNG and JPEG pictures. Save it as \
+                   one of those";
+    assert_eq!(error(&h), picture);
+    drop_file(&mut h, &notes);
+    h.run_steps(2);
+    let unknown = "Could not open notes.txt: Drift opens Drift, DWG, DXF, SVG, PDF and \
+                   Illustrator files";
+    assert_eq!(error(&h), unknown);
+    // A copy of a drawing that is damaged says what is wrong with it.
+    drop_file(&mut h, &bak);
+    h.run_steps(2);
+    let said = error(&h);
+    assert!(
+        said.starts_with("Could not open Plan.drift.bak: "),
+        "{said}"
+    );
+    assert!(!said.contains("Illustrator"), "{said}");
+    assert!(h.state().drawing.editor.doc.is_empty());
+    for p in [photo, notes, bak] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// None of them is offered in a file picker, and no file Drift reads is refused.
 #[test]
 fn listed_types_are_not_offered_and_what_drift_reads_is_not_refused() {
@@ -142,6 +175,9 @@ fn listed_types_are_not_offered_and_what_drift_reads_is_not_refused() {
             }
         }
         for ext in drift_io::model::EXTENSIONS {
+            assert_eq!(refusal(&format!("a.{ext}"), models), None);
+        }
+        for ext in crate::app::underlays_ui::PICTURE_FILE.extensions {
             assert_eq!(refusal(&format!("a.{ext}"), models), None);
         }
         // By the whole of the last extension only.
@@ -164,14 +200,14 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
     // Whichever comes first.
     for files in [[&step, &one], [&one, &step]] {
         drop_files(&mut h, &files.map(std::path::PathBuf::as_path));
-        assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+        assert_eq!(asked(&h).name, "one.dxf");
         assert_eq!(error(&h), refused);
         h.get_by_label("Cancel").click();
         h.run_steps(2);
     }
     // Two that can be read: the first of them, and the other said to be left.
     drop_files(&mut h, &[&step, &one, &rhino, &two]);
-    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(asked(&h).name, "one.dxf");
     assert_eq!(
         error(&h),
         format!(
@@ -179,8 +215,8 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
              wasn't opened either"
         )
     );
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    h.get_by_label("Editable geometry").click();
+    h.run();
     h.get_by_label("Import").click();
     h.run_steps(3);
     assert_eq!(h.state().drawing.editor.doc.iter().count(), 3, "its line");
@@ -193,7 +229,7 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
 
     // A 3D model while they are off is passed over too, with no error in it.
     drop_files(&mut h, &[&stl, &one]);
-    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(asked(&h).name, "one.dxf");
     let status = h.state().status.as_ref().expect("a message");
     assert_eq!(status.text, not_on("part.stl"));
     assert!(!status.error);
@@ -208,7 +244,7 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
             error(&h),
             format!("{refused}; 1 more file wasn't opened either")
         );
-        assert!(h.state().dropped.is_none());
+        assert!(h.state().pending_import.is_none());
     }
     // The model alone says what it always has.
     drop_file(&mut h, &stl);
@@ -220,7 +256,7 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
         error(&h),
         format!("{refused}; 2 more files weren't opened either")
     );
-    assert!(h.state().dropped.is_none());
+    assert!(h.state().pending_import.is_none());
     assert_eq!(h.state().drawing.editor.doc, doc);
     for p in [step, rhino, stl, one, two] {
         let _ = std::fs::remove_file(p);
@@ -280,7 +316,7 @@ fn a_file_drift_doesnt_know_gives_way_to_one_it_reads() {
     let refused = message("part.step", "STEP", ANY, false);
 
     drop_files(&mut h, &[&notes, &step, &one]);
-    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(asked(&h).name, "one.DXF");
     assert_eq!(
         error(&h),
         format!("Several files were dropped: only one.DXF is opened · {refused}")

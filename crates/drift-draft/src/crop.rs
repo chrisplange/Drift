@@ -167,6 +167,10 @@ fn reach(prim: &Prim, window: &Bounds) -> Reach {
         Prim::Hatch(h) => h.region.bounds,
         // (Exploded before cropping.)
         Prim::Insert { .. } => return Reach::Inside,
+        Prim::Picture(p) => p.outline().iter().fold(Bounds::EMPTY, |mut r, q| {
+            r.include(*q);
+            r
+        }),
     };
     if b.is_empty() || !b.intersects(window) {
         Reach::Outside
@@ -379,6 +383,15 @@ fn cut(item: Item, prim: &Prim, window: &Bounds, out: &mut Vec<Item>) {
         // Text reaches the window or not (see `reach`); hatches are cut as their parts.
         Prim::Text { .. } | Prim::Hatch(_) | Prim::Insert { .. } => {
             out.push(piece(prim.clone(), 0.0))
+        }
+        // A picture shows where it is in the window: the rest of it is cropped away.
+        Prim::Picture(p) => {
+            let region = window.clip_polygon(&p.outline());
+            if !region.is_empty() {
+                let mut p = p.clone();
+                p.region = Some(region);
+                out.push(piece(Prim::Picture(p), 0.0));
+            }
         }
     }
 }

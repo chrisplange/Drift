@@ -114,6 +114,7 @@ fn drawing() -> Document {
         at: DVec2::new(2.0, 34.0),
         across: DVec2::new(24.0, 0.0),
         down: DVec2::new(0.0, -10.0),
+        jpeg: None,
     }]);
     pictures.opacity = 1.0;
     pictures.layer = Some(below);

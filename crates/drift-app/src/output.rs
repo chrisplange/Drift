@@ -754,9 +754,57 @@ fn under_curves(
     }
 }
 
+/// The pictures of `underlays` as printed (#755): those placed on a layer that prints, where
+/// they are in its stack, cut to their crop and as strong as they show. An underlay beneath
+/// the drawing is a reference to trace over, and never prints; nor does a picture go into a
+/// CAD file (which would keep it as a file beside it) or an export of what is picked.
+fn pictures(
+    ed: &Editor,
+    s: &Space,
+    underlays: impl IntoIterator<Item = drift_core::UnderlayId>,
+    d: &mut Drawing,
+) {
+    if s.cad || s.inserts || s.only.is_some() {
+        return;
+    }
+    for id in underlays {
+        let Some(u) = ed.doc.underlay(id).filter(|u| u.visible) else {
+            continue;
+        };
+        let Some((on, layer)) = u.layer.and_then(|l| Some((l, ed.doc.layer(l)?))) else {
+            continue;
+        };
+        if !s.draws(on, layer) {
+            continue;
+        }
+        let to = |p: DVec2| s.at(u.to_world(p));
+        for image in u.images.iter() {
+            let shown = image.shown(u.crop);
+            if shown.is_empty() {
+                continue;
+            }
+            let at = to(image.at);
+            let picture = drift_draft::page::PicturePrim {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba.clone(),
+                jpeg: image.jpeg.clone(),
+                at,
+                across: to(image.at + image.across) - at,
+                down: to(image.at + image.down) - at,
+                region: u.crop.map(|_| shown.into_iter().map(to).collect()),
+                opacity: u.opacity,
+            };
+            let prim = Prim::Picture(Box::new(picture));
+            d.items
+                .push(item(&layer.name, Pen::new(HAIRLINE), prim, s.clip));
+        }
+    }
+}
+
 /// The drawing in its stack (see [`drift_edit::stack`]), as the canvas draws it: layer by layer,
-/// each fill drawn with its outline over what is beneath it, and each layer's text and
-/// copies of blocks at its top. (Underlays' pictures never print.)
+/// each fill drawn with its outline over what is beneath it, its placed pictures where they
+/// are among them, and each layer's text and copies of blocks at its top.
 fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) {
     use drift_edit::stack::FillRef;
     let stack = ed.stack();
@@ -789,6 +837,9 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
                 }
             }
             None => {}
+        }
+        if g.layer.is_some() {
+            pictures(ed, s, g.pictures.iter().copied(), d);
         }
         under_curves(ed, s, g.under.iter().copied(), d);
         for id in &g.curves {
@@ -1960,6 +2011,9 @@ fn linework(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawi
     if ed.doc.rules().stacked_fills {
         stacked(ed, patterns, s, d);
     } else {
+        // (Without a stack the canvas draws every picture under the fills.)
+        let placed: Vec<_> = ed.doc.underlays().map(|(id, _)| id).collect();
+        pictures(ed, s, placed, d);
         fills(ed, patterns, s, d);
         geometry(ed, patterns, s, d);
     }
@@ -2644,6 +2698,97 @@ pub fn place_frame(sheet: &Sheet, placed: &[PlacedView], size: DVec2) -> DVec2 {
 // ---------------------------------------------------------------------------------------------
 // Painting a drawing on screen (the sheet preview)
 
+/// The textures of pictures drawn with egui (a sheet's views), by where their pixels are
+/// kept: made once, and let go when the pixels are.
+#[derive(Clone, Default)]
+struct PictureTextures(std::sync::Arc<egui::mutex::Mutex<TexturesByPixels>>);
+
+/// A texture and the pixels it was made from, by where those are kept.
+type TexturesByPixels =
+    std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, egui::TextureHandle)>;
+
+/// A picture's texture, at most as big as the GPU takes (cut down by whole steps).
+fn picture_texture(
+    ctx: &egui::Context,
+    picture: &drift_draft::page::PicturePrim,
+) -> Option<egui::TextureHandle> {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 || picture.rgba.len() != w * h * 4 {
+        return None;
+    }
+    let cache = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<PictureTextures>(egui::Id::NULL)
+            .clone()
+    });
+    let mut cache = cache.0.lock();
+    cache.retain(|_, (pixels, _)| pixels.strong_count() > 0);
+    let key = std::sync::Arc::as_ptr(&picture.rgba) as usize;
+    if let Some((_, texture)) = cache.get(&key) {
+        return Some(texture.clone());
+    }
+    let most = ctx.input(|i| i.max_texture_side).max(1);
+    let step = w.max(h).div_ceil(most).max(1);
+    let image = if step == 1 {
+        egui::ColorImage::from_rgba_unmultiplied([w, h], &picture.rgba)
+    } else {
+        let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+        let mut small = Vec::with_capacity(sw * sh * 4);
+        for y in 0..sh {
+            for x in 0..sw {
+                let at = ((y * step) * w + x * step) * 4;
+                small.extend_from_slice(&picture.rgba[at..at + 4]);
+            }
+        }
+        egui::ColorImage::from_rgba_unmultiplied([sw, sh], &small)
+    };
+    let texture = ctx.load_texture(
+        format!("drift_picture_{key:x}"),
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    cache.insert(
+        key,
+        (std::sync::Arc::downgrade(&picture.rgba), texture.clone()),
+    );
+    Some(texture)
+}
+
+/// A picture, drawn with egui: what shows of it as a fan of triangles, each corner taking
+/// the pixel it lies on.
+fn paint_picture(
+    p: &egui::Painter,
+    picture: &drift_draft::page::PicturePrim,
+    to_screen: &impl Fn(DVec2) -> Pos2,
+) {
+    let det = picture.across.perp_dot(picture.down);
+    if det.abs() < 1e-12 || picture.opacity <= 0.0 {
+        return;
+    }
+    let Some(texture) = picture_texture(p.ctx(), picture) else {
+        return;
+    };
+    let alpha = (picture.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let outline = picture.outline();
+    for q in &outline {
+        let r = *q - picture.at;
+        let uv = egui::pos2(
+            (r.perp_dot(picture.down) / det) as f32,
+            (picture.across.perp_dot(r) / det) as f32,
+        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: to_screen(*q),
+            uv,
+            color: tint,
+        });
+    }
+    for k in 1..outline.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, k, k + 1);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// Draw `d` with egui: `to_screen` maps page mm to screen points, `px` is points per mm.
 pub fn paint_drawing(
     painter: &egui::Painter,
@@ -2733,6 +2878,7 @@ pub(crate) fn paint_drawing_on(
             .collect()
         };
         match &it.prim {
+            Prim::Picture(picture) => paint_picture(p, picture, &to_screen),
             Prim::Line(a, b) => line(vec![to_screen(*a), to_screen(*b)], false),
             Prim::Polyline { points, closed } => {
                 let mut pts: Vec<Pos2> = points.iter().map(|q| to_screen(*q)).collect();
@@ -5310,5 +5456,228 @@ mod tests {
         widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
         widths.dedup();
         assert_eq!(widths, [(-12, HAIRLINE), (17, 0.5), (27, THIN)]);
+    }
+
+    /// A 2 × 2 picture: red, green; blue, half-clear grey.
+    const FOUR: [u8; 16] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 90, 90, 90, 128,
+    ];
+    const TINY_JPEG: &[u8] = include_bytes!("../../drift-io/tests/fixtures/tiny.jpg");
+
+    /// A drawing with a PNG 40 square at (10, 10) and a JPEG 30 × 15 at (60, 10), turned a
+    /// quarter about its corner and cut to its first pixel, at 60% strength.
+    fn with_pictures() -> Editor {
+        let mut ed = Editor::new(Document::new());
+        let png = drift_io::picture::png_file(2, 2, &FOUR, None);
+        let png = drift_io::picture::read_picture(&png).unwrap();
+        ed.place_picture("four.png", png, DVec2::new(10.0, 10.0), 40.0)
+            .unwrap();
+        let jpeg = drift_io::picture::read_picture(TINY_JPEG).unwrap();
+        let id = ed
+            .place_picture("photo.jpg", jpeg, DVec2::new(60.0, 10.0), 30.0)
+            .unwrap();
+        ed.update_underlay(id, "test", |u| {
+            u.angle = 90.0;
+            u.opacity = 0.6;
+        });
+        // (Turned, its first pixel runs from the corner up 15 and left 15.)
+        ed.crop_underlay(id, Some((DVec2::new(60.0, 10.0), DVec2::new(45.0, 25.0))))
+            .unwrap();
+        ed
+    }
+
+    fn pictures_of(d: &Drawing) -> Vec<&drift_draft::page::PicturePrim> {
+        d.items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Picture(p) => Some(&**p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #755: placed pictures are on the page where they are in the drawing, cut to their
+    /// crop, in the order they stack.
+    #[test]
+    fn placed_pictures_are_on_the_exported_page_where_they_are() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        // The page fits what shows: x 10 to 60, y 10 to 50, and the margin round it.
+        let m = MODEL_MARGIN;
+        assert!(
+            d.size.distance(DVec2::new(50.0 + 2.0 * m, 40.0 + 2.0 * m)) < 1e-9,
+            "{:?}",
+            d.size
+        );
+        let shift = DVec2::splat(m - 10.0);
+        let pictures = pictures_of(&d);
+        assert_eq!(pictures.len(), 2);
+        let (png, jpeg) = (pictures[0], pictures[1]);
+        assert!(
+            png.at.distance(DVec2::new(10.0, 50.0) + shift) < 1e-9,
+            "{:?}",
+            png.at
+        );
+        assert!(png.across.distance(DVec2::new(40.0, 0.0)) < 1e-9);
+        assert!(png.down.distance(DVec2::new(0.0, -40.0)) < 1e-9);
+        assert!(png.region.is_none() && png.jpeg.is_none());
+        assert_eq!(png.opacity, 1.0);
+        // The JPEG, turned: its top-left pixel's corner is left of its corner, its rows run
+        // up and its columns right.
+        assert!(
+            jpeg.at.distance(DVec2::new(45.0, 10.0) + shift) < 1e-9,
+            "{:?}",
+            jpeg.at
+        );
+        assert!(
+            jpeg.across.distance(DVec2::new(0.0, 30.0)) < 1e-9,
+            "{:?}",
+            jpeg.across
+        );
+        assert!(
+            jpeg.down.distance(DVec2::new(15.0, 0.0)) < 1e-9,
+            "{:?}",
+            jpeg.down
+        );
+        assert_eq!(jpeg.opacity, 0.6);
+        let region = jpeg.region.as_ref().expect("cropped");
+        let mut b = Bounds::EMPTY;
+        region.iter().for_each(|p| b.include(*p));
+        assert!(
+            b.min.distance(DVec2::new(45.0, 10.0) + shift) < 1e-9,
+            "{b:?}"
+        );
+        assert!(
+            b.max.distance(DVec2::new(60.0, 25.0) + shift) < 1e-9,
+            "{b:?}"
+        );
+
+        // Hidden, on a layer that doesn't print, or beneath the drawing: not on the page.
+        let ids: Vec<_> = ed.doc.underlays().map(|(id, _)| id).collect();
+        ed.update_underlay(ids[0], "test", |u| u.visible = false);
+        ed.update_underlay(ids[1], "test", |u| u.layer = None);
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        assert!(pictures_of(&d).is_empty());
+    }
+
+    /// #755: a PDF holds each picture once, a JPEG as the file it is and a PNG's clear parts
+    /// as a soft mask, and draws them in place: clipped to the crop, at their strength.
+    #[test]
+    fn placed_pictures_export_to_pdf() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let pdf = drift_io::pdf::write(&[d.clone(), d], "Pictures");
+        let parsed = lopdf::Document::load_mem(&pdf).expect("a PDF that reads");
+        let images: Vec<&lopdf::Stream> = parsed
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| {
+                s.dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(&b"Image"[..])
+            })
+            .collect();
+        // Two pictures and the PNG's mask, though they are on two pages.
+        assert_eq!(images.len(), 3);
+        let filter = |s: &lopdf::Stream| {
+            s.dict
+                .get(b"Filter")
+                .and_then(|o| o.as_name())
+                .ok()
+                .map(<[u8]>::to_vec)
+        };
+        let jpeg = images
+            .iter()
+            .find(|s| filter(s).as_deref() == Some(b"DCTDecode"))
+            .expect("the JPEG as it is");
+        assert_eq!(jpeg.content, TINY_JPEG);
+        let png = images
+            .iter()
+            .find(|s| s.dict.has(b"SMask"))
+            .expect("the PNG with its mask");
+        assert_eq!(
+            png.decompressed_content().unwrap(),
+            [255, 0, 0, 0, 255, 0, 0, 0, 255, 90, 90, 90]
+        );
+        let mask = images
+            .iter()
+            .find(|s| !s.dict.has(b"SMask") && filter(s).as_deref() == Some(b"FlateDecode"))
+            .expect("the mask");
+        assert_eq!(mask.decompressed_content().unwrap(), [255, 255, 255, 128]);
+        for page in parsed.page_iter() {
+            let content = parsed.get_page_content(page);
+            let content = String::from_utf8_lossy(&content);
+            // 40 mm is 113.386 points: the PNG's square, its rows down from the top.
+            let m = MODEL_MARGIN;
+            let at = |x: f64, y: f64| {
+                let pt = |v: f64| {
+                    let s = format!("{:.3}", v * 72.0 / 25.4);
+                    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                };
+                format!("{} {}", pt(x - 10.0 + m), pt(y - 10.0 + m))
+            };
+            let whole = format!("q\n113.386 0 0 113.386 {} cm\n/Im0 Do\nQ", at(10.0, 10.0));
+            assert!(content.contains(&whole), "{content}");
+            // The JPEG: clipped, at 60% (153 of 255), turned.
+            assert!(
+                content.contains("h W n\n/Ga153 gs\n0 85.039 -42.52 0 "),
+                "{content}"
+            );
+            assert!(content.contains("/Im1 Do"), "{content}");
+        }
+    }
+
+    /// #755: an SVG holds the pictures in itself, a JPEG as its file, placed by a matrix and
+    /// a cropped one in a clip path.
+    #[test]
+    fn placed_pictures_export_to_svg() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let svg = drift_io::svg::write(&d);
+        let m = MODEL_MARGIN;
+        // The PNG: 2 pixels over 40 mm, its top-left corner at the top of the page's margin.
+        let png = format!(
+            r#"<g><image width="2" height="2" preserveAspectRatio="none" transform="matrix(20 0 0 20 {m} {m})" href="data:image/png;base64,"#
+        );
+        assert!(svg.contains(&png), "{svg}");
+        assert!(
+            svg.contains(r#"href="data:image/jpeg;base64,/9j/"#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"<clipPath id="crop"#) && svg.contains(r##" clip-path="url(#crop"##)
+        );
+        assert!(svg.contains(r#" opacity="0.6">"#), "{svg}");
+        // It reads back as XML, pictures and all.
+        assert!(roxmltree::Document::parse(&svg).is_ok());
+    }
+
+    /// #755: a PNG of the drawing shows the pictures' pixels where they are, and nothing of
+    /// what a crop hides.
+    #[test]
+    fn placed_pictures_export_to_png() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let size = crate::agent::raster::PngSize::Width(600);
+        let ground = crate::agent::raster::Ground::White;
+        let (pixmap, _) = crate::agent::raster::model_picture(&d, 1.0, size, ground, None).unwrap();
+        let k = f64::from(pixmap.width()) / d.size.x;
+        let m = MODEL_MARGIN;
+        let at = |x: f64, y: f64| {
+            let (px, py) = ((x - 10.0 + m) * k, (d.size.y - (y - 10.0 + m)) * k);
+            let c = pixmap.pixel(px as u32, py as u32).unwrap();
+            [c.red(), c.green(), c.blue()]
+        };
+        // The PNG's four pixels, each in the middle of its quarter (the last half-clear grey
+        // on white).
+        assert_eq!(at(15.0, 45.0), [255, 0, 0]);
+        assert_eq!(at(45.0, 45.0), [0, 255, 0]);
+        assert_eq!(at(15.0, 15.0), [0, 0, 255]);
+        let grey = at(45.0, 15.0);
+        assert!(grey.iter().all(|v| (170..=176).contains(v)), "{grey:?}");
+        // The JPEG's first pixel, red at 60% on white; above its crop, white paper.
+        // (Clear of the PNG, which it overlaps from 45 to 50.)
+        let red = at(56.0, 17.0);
+        assert!(red[0] > 240 && (90..125).contains(&red[1]), "{red:?}");
+        assert_eq!(at(56.0, 32.0), [255, 255, 255]);
     }
 }

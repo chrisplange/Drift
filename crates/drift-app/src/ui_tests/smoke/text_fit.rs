@@ -275,6 +275,7 @@ fn smoke_a_long_named_underlay_fits_the_layers_panel() {
             at: DVec2::ZERO,
             across: DVec2::new(24.0, 0.0),
             down: DVec2::new(0.0, -10.0),
+            jpeg: None,
         }]);
         u.layer = Some(layer);
         ed.doc.begin();

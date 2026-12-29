@@ -315,6 +315,7 @@ fn renders_pictures_over_fills_and_under_curves() {
                 height: 1,
                 corners: [corners[3], corners[2], corners[1], corners[0]],
                 opacity: 1.0,
+                region: None,
             },
             // An odd-sized one beside it (its mipmaps sized as the GPU allows).
             CanvasImage {
@@ -328,6 +329,7 @@ fn renders_pictures_over_fills_and_under_curves() {
                     DVec2::new(102.0, 0.0),
                 ],
                 opacity: 1.0,
+                region: None,
             },
         ],
         &camera,

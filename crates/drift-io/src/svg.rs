@@ -614,6 +614,10 @@ fn item_svg(
 ) {
     let y = |v: f64| h - v;
     let pen = &item.pen;
+    if let Prim::Picture(p) = &item.prim {
+        picture_svg(out, p, h);
+        return;
+    }
     match &item.prim {
         Prim::Line(a, b) => {
             let _ = writeln!(
@@ -832,13 +836,84 @@ fn item_svg(
                 escape(text)
             );
         }
-        Prim::Insert { .. } => {}
+        // (A picture is written before this.)
+        Prim::Insert { .. } | Prim::Picture(_) => {}
         Prim::Hatch(hatch) => {
             for part in item.hatch_parts(hatch) {
                 item_svg(out, &part, h, lts, font);
             }
         }
     }
+}
+
+/// A picture, kept in the file itself: a JPEG as the file it is (unless a camera's turn is
+/// written in it, which a viewer would apply a second time), anything else as a PNG. Its
+/// pixels are put where it lies by a matrix; a cropped one is seen through a clip path of
+/// its own, named by where it is.
+fn picture_svg(out: &mut String, p: &drift_draft::page::PicturePrim, h: f64) {
+    if p.width == 0 || p.height == 0 || p.opacity <= 0.0 {
+        return;
+    }
+    let flip = |q: DVec2| DVec2::new(q.x, h - q.y);
+    let dir = |q: DVec2| DVec2::new(q.x, -q.y);
+    let (across, down) = (
+        dir(p.across) / f64::from(p.width),
+        dir(p.down) / f64::from(p.height),
+    );
+    let at = flip(p.at);
+    let as_file = p
+        .jpeg
+        .as_ref()
+        .filter(|file| crate::picture::jpeg_orientation(file) == 1);
+    let (kind, data) = match as_file {
+        Some(file) => ("jpeg", crate::fonts::base64(file)),
+        None => (
+            "png",
+            crate::fonts::base64(&crate::picture::png_file(p.width, p.height, &p.rgba, None)),
+        ),
+    };
+    let mut clip = String::new();
+    if let Some(region) = &p.region {
+        let points: Vec<String> = region
+            .iter()
+            .map(|q| format!("{},{}", num(q.x), num(h - q.y)))
+            .collect();
+        let points = points.join(" ");
+        // (FNV-1a of where it is: the same drawing writes the same file.)
+        let id = points.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let _ = writeln!(
+            out,
+            r#"<clipPath id="crop{id:016x}"><polygon points="{points}"/></clipPath>"#
+        );
+        clip = format!(r#" clip-path="url(#crop{id:016x})""#);
+    }
+    let opacity = if p.opacity < 1.0 {
+        format!(r#" opacity="{}""#, num(p.opacity))
+    } else {
+        String::new()
+    };
+    // (The clip is the group's, in the page's coordinates: the image has its own.)
+    let _ = writeln!(
+        out,
+        r#"<g{clip}{opacity}><image width="{}" height="{}" preserveAspectRatio="none" transform="matrix({} {} {} {} {} {})" href="data:image/{kind};base64,{data}"/></g>"#,
+        p.width,
+        p.height,
+        num6(across.x),
+        num6(across.y),
+        num6(down.x),
+        num6(down.y),
+        num(at.x),
+        num(at.y)
+    );
+}
+
+/// A matrix entry: finer than a coordinate, for a pixel can be a small part of a millimetre.
+fn num6(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
 }
 
 #[cfg(test)]

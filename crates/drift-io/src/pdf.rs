@@ -15,7 +15,9 @@ use std::rc::Rc;
 
 use drift_core::{DVec2, Shape};
 use drift_draft::font::{DrawingFont, Face};
-use drift_draft::page::{Align, CAP_HEIGHT, Drawing, ITALIC_SLANT, Item, Prim, dash_pattern};
+use drift_draft::page::{
+    Align, CAP_HEIGHT, Drawing, ITALIC_SLANT, Item, PicturePrim, Prim, dash_pattern,
+};
 
 /// The drawing's font as a PDF uses it, and the glyphs used so far in each weight: glyph id
 /// to its advance (ems) and the character it stands for.
@@ -340,7 +342,8 @@ fn item_ops(
             text.extend_from_slice(&pdf_string(s));
             text.extend_from_slice(b" Tj\nET\n");
         }
-        Prim::Insert { .. } => {}
+        // (Pictures are the page's to draw: see `page_content`.)
+        Prim::Insert { .. } | Prim::Picture(_) => {}
         Prim::Hatch(h) => {
             for part in item.hatch_parts(h) {
                 item_ops(out, text, &part, lts, None);
@@ -349,9 +352,131 @@ fn item_ops(
     }
 }
 
+/// The pictures the pages draw, each kept once however often it is drawn (a view placed on
+/// several sheets), in the order they are first met.
+#[derive(Default)]
+struct Pictures {
+    /// Where a picture's pixels are kept, to its place in `list`.
+    known: BTreeMap<usize, usize>,
+    list: Vec<PicturePrim>,
+}
+
+/// What a page uses of the file's pictures and see-through strengths.
+#[derive(Default)]
+struct PageUses {
+    pictures: std::collections::BTreeSet<usize>,
+    /// Opacities, in 255ths.
+    alphas: std::collections::BTreeSet<u8>,
+}
+
+impl Pictures {
+    fn place(&mut self, p: &PicturePrim) -> usize {
+        let key = std::sync::Arc::as_ptr(&p.rgba) as usize;
+        *self.known.entry(key).or_insert_with(|| {
+            self.list.push(p.clone());
+            self.list.len() - 1
+        })
+    }
+}
+
+/// A picture on the page: clipped to what shows of it, at its strength, its unit square put
+/// where it lies (a PDF image's rows run down from the top of that square).
+fn picture_ops(out: &mut String, p: &PicturePrim, index: usize, uses: &mut PageUses) {
+    if p.width == 0 || p.height == 0 || p.opacity <= 0.0 {
+        return;
+    }
+    uses.pictures.insert(index);
+    out.push_str("q\n");
+    if let Some(region) = &p.region {
+        for (k, q) in region.iter().enumerate() {
+            let _ = writeln!(out, "{} {}", pt(*q), if k == 0 { "m" } else { "l" });
+        }
+        out.push_str("h W n\n");
+    }
+    let alpha = (p.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha < 255 {
+        uses.alphas.insert(alpha);
+        let _ = writeln!(out, "/Ga{alpha} gs");
+    }
+    let _ = writeln!(
+        out,
+        "{} {} {} cm\n/Im{index} Do\nQ",
+        pt(p.across),
+        pt(-p.down),
+        pt(p.at + p.down)
+    );
+}
+
+/// How many colour components a JPEG file has (from its frame header), for the ones PDF
+/// takes as they are.
+fn jpeg_components(bytes: &[u8]) -> Option<u8> {
+    let mut at = 2;
+    loop {
+        let head = bytes.get(at..at + 4)?;
+        if head[0] != 0xff {
+            return None;
+        }
+        let length = usize::from(u16::from_be_bytes([head[2], head[3]]));
+        match head[1] {
+            // Baseline, extended and progressive frames (what PDF's DCTDecode reads).
+            0xc0..=0xc2 => return bytes.get(at + 9).copied(),
+            // Other frames (lossless, arithmetic), or the scan with no frame before it.
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xda => return None,
+            _ => at += 2 + length,
+        }
+    }
+}
+
+/// The objects of one picture: the image, and after it its soft mask when any of it is
+/// see-through (`first` is the image's object number).
+fn picture_objects(p: &PicturePrim, first: usize) -> Vec<Vec<u8>> {
+    let pixels = p.rgba.as_chunks::<4>().0;
+    let masked = pixels.iter().any(|px| px[3] != 255);
+    let size = format!(
+        "/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8",
+        p.width, p.height
+    );
+    let mask = if masked {
+        format!(" /SMask {} 0 R", first + 1)
+    } else {
+        String::new()
+    };
+    // A grey or RGB JPEG goes in as the file it is.
+    let as_file = p.jpeg.as_ref().and_then(|file| {
+        let space = match jpeg_components(file)? {
+            1 => "/DeviceGray",
+            3 => "/DeviceRGB",
+            _ => return None,
+        };
+        let mut out = format!(
+            "<< {size} /ColorSpace {space} /Filter /DCTDecode /Length {} >>\nstream\n",
+            file.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(file);
+        out.extend_from_slice(b"\nendstream");
+        Some(out)
+    });
+    let image = as_file.unwrap_or_else(|| {
+        let rgb: Vec<u8> = pixels.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
+        stream(&format!("{size} /ColorSpace /DeviceRGB{mask}"), &rgb)
+    });
+    let mut out = vec![image];
+    if masked {
+        let alpha: Vec<u8> = pixels.iter().map(|px| px[3]).collect();
+        out.push(stream(&format!("{size} /ColorSpace /DeviceGray"), &alpha));
+    }
+    out
+}
+
 /// The content stream of one page.
-fn page_content(d: &Drawing, mut fonts: Option<&mut Fonts>) -> Vec<u8> {
+fn page_content(
+    d: &Drawing,
+    mut fonts: Option<&mut Fonts>,
+    pictures: &mut Pictures,
+) -> (Vec<u8>, PageUses) {
     let d = &d.exploded();
+    let mut uses = PageUses::default();
     let mut bytes = Vec::new();
     let mut out = String::from("1 J 1 j\n");
     // Runs of items seen through the same window share a clip.
@@ -373,6 +498,11 @@ fn page_content(d: &Drawing, mut fonts: Option<&mut Fonts>) -> Vec<u8> {
             }
             clipping = item.clip;
         }
+        if let Prim::Picture(p) = &item.prim {
+            let index = pictures.place(p);
+            picture_ops(&mut out, p, index, &mut uses);
+            continue;
+        }
         item_ops(
             &mut out,
             &mut bytes,
@@ -385,7 +515,7 @@ fn page_content(d: &Drawing, mut fonts: Option<&mut Fonts>) -> Vec<u8> {
         out.push_str("Q\n");
     }
     bytes.extend_from_slice(out.as_bytes());
-    bytes
+    (bytes, uses)
 }
 
 /// A stream object, compressed.
@@ -591,9 +721,10 @@ fn name_pages(objects: &mut Vec<Vec<u8>>, pages: &[Drawing], page_ids: &[usize])
 pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     let mut fonts = Fonts::of(pages);
     // The pages first, to know which glyphs of each face they use.
-    let contents: Vec<Vec<u8>> = pages
+    let mut pictures = Pictures::default();
+    let contents: Vec<(Vec<u8>, PageUses)> = pages
         .iter()
-        .map(|d| page_content(d, fonts.as_mut()))
+        .map(|d| page_content(d, fonts.as_mut(), &mut pictures))
         .collect();
     let embedded = fonts.as_ref().filter(|f| f.embed).map(|f| f.font.clone());
     // A face no text uses is left out (#601): the regular face (slot 0), and the bold face
@@ -612,6 +743,20 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     // then the bold face's.
     let after_pages = 6 + 2 * pages.len();
     let bold_first = after_pages + if regular_used { 4 } else { 0 };
+    // The pictures come after the embedded faces: each its image, then its soft mask if it
+    // has one.
+    let mut picture_first = Vec::with_capacity(pictures.list.len());
+    let mut next = bold_first + if bold_used { 4 } else { 0 };
+    let picture_objects: Vec<Vec<Vec<u8>>> = pictures
+        .list
+        .iter()
+        .map(|p| {
+            let objects = picture_objects(p, next);
+            picture_first.push(next);
+            next += objects.len();
+            objects
+        })
+        .collect();
     let mut objects: Vec<Vec<u8>> = Vec::new();
     // 1: catalog, 2: pages, 3: font, 4: info, 5: bold font; then per page: page, content.
     let page_ids: Vec<usize> = (0..pages.len()).map(|i| 6 + 2 * i).collect();
@@ -656,11 +801,27 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     if f2 {
         names.push_str(" /F2 5 0 R");
     }
-    for ((d, content), id) in pages.iter().zip(&contents).zip(&page_ids) {
+    for ((d, (content, uses)), id) in pages.iter().zip(&contents).zip(&page_ids) {
+        // A page's pictures, and the strengths it draws them at, by name.
+        let mut more = String::new();
+        if !uses.pictures.is_empty() {
+            more.push_str(" /XObject <<");
+            for k in &uses.pictures {
+                let _ = write!(more, " /Im{k} {} 0 R", picture_first[*k]);
+            }
+            more.push_str(" >>");
+        }
+        if !uses.alphas.is_empty() {
+            more.push_str(" /ExtGState <<");
+            for a in &uses.alphas {
+                let _ = write!(more, " /Ga{a} << /ca {} >>", n(f64::from(*a) / 255.0));
+            }
+            more.push_str(" >>");
+        }
         objects.push(
             format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {} 0 R \
-                 /Resources << /Font <<{names} >> >> >>",
+                 /Resources << /Font <<{names} >>{more} >> >>",
                 n(d.size.x * PT_PER_MM),
                 n(d.size.y * PT_PER_MM),
                 id + 1
@@ -683,6 +844,12 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
         {
             objects.extend(font_objects(bold, true, bold_first, &fonts.used[1]));
         }
+    }
+    for (first, of_one) in picture_first.iter().zip(picture_objects) {
+        // (Numbered before the pages were written: the faces before them are four objects
+        // each.)
+        debug_assert_eq!(objects.len() + 1, *first);
+        objects.extend(of_one);
     }
     name_pages(&mut objects, pages, &page_ids);
     // OpenType font files in a PDF need version 1.6.

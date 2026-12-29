@@ -327,6 +327,7 @@ impl DriftApp {
         }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
+        prefs.push(format!("pngweights={}", self.png_weights.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
         prefs.push(format!("paper={}", self.sheet_paper.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
@@ -404,6 +405,11 @@ impl DriftApp {
                 "pngsketch" => {
                     if let Some(style) = crate::agent::sketch::SketchStyle::from_pref(value) {
                         self.png_sketch_style = style;
+                    }
+                }
+                "pngweights" => {
+                    if let Some(weights) = crate::agent::raster::LineWeights::from_pref(value) {
+                        self.png_weights = weights;
                     }
                 }
                 "rels" => {

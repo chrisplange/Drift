@@ -3743,6 +3743,21 @@ fn sketched_plan_pictures() {
         let png = model_png(&d, n, PngSize::Width(3000), Ground::WhiteInk, style).unwrap();
         std::fs::write(dir.join(format!("sketch_{name}_white.png")), png).unwrap();
     }
+    // Its line weights, as Export PNG's sliders set them.
+    use crate::agent::raster::{LineWeights, Lines};
+    for (name, weight, contrast, sketch) in [
+        ("as_drawn", 1.0, 1.0, None),
+        ("heavy", 2.0, 1.0, None),
+        ("light", 0.5, 1.0, None),
+        ("alike", 1.0, 0.0, None),
+        ("contrast", 1.0, 2.0, None),
+        ("prairie_heavy", 2.0, 1.5, Some(SketchStyle::PRAIRIE)),
+    ] {
+        let weights = LineWeights { weight, contrast };
+        let lines = Lines { sketch, weights };
+        let png = model_png(&d, n, PngSize::Width(1500), Ground::White, lines).unwrap();
+        std::fs::write(dir.join(format!("weights_{name}.png")), png).unwrap();
+    }
 }
 
 #[test]

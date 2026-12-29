@@ -18,9 +18,8 @@ pub(crate) struct Overlaps {
     /// leaves them (Make walls, Explode, their undo) is looked at again though it is
     /// otherwise unchanged.
     walled: HashSet<EntityId>,
-    /// Every curve of a big drawing where it was when all of them were last looked at, or
-    /// changed since: moved from there all by one offset, they overlap as they did (#253).
-    /// Empty when not known.
+    /// Every curve of a big drawing where it was at `revision`: moved from there all by one
+    /// offset, they overlap as they did (#253). Empty when not known.
     curves: Vec<(EntityId, Shape)>,
     found: std::rc::Rc<Vec<EntityId>>,
 }
@@ -30,6 +29,11 @@ pub(crate) struct Overlaps {
 const MANY_CURVES: usize = 2048;
 
 impl Overlaps {
+    /// Let go of where the curves were: the next big change looks through them all.
+    pub(super) fn rest(&mut self) {
+        self.curves = Vec::new();
+    }
+
     fn add(&mut self, upper: EntityId, lower: EntityId) {
         self.over.entry(upper).or_default().insert(lower);
         self.under.entry(lower).or_default().insert(upper);
@@ -286,6 +290,11 @@ impl Editor {
                 c.found.clone()
             }
             (Some(c), None) if self.moved_as_one(c) => {
+                for (id, was) in &mut c.curves {
+                    if let Some(now) = self.index.shape(*id) {
+                        *was = *now;
+                    }
+                }
                 c.revision = revision;
                 c.found.clone()
             }

@@ -19,6 +19,8 @@ pub struct PicksAt {
     make_up: u64,
     /// The revision they were last looked at in, and how far from here they were.
     last: Cell<(u64, DVec2)>,
+    /// How far from the origin the farthest of them was.
+    reach: f64,
     /// (None: not shown.)
     picks: Vec<(EntityId, Option<Shape>)>,
 }
@@ -34,9 +36,24 @@ impl PicksAt {
             lineage: ed.doc.lineage(),
             make_up: ed.doc.make_up(),
             last: Cell::new((ed.doc.revision(), DVec2::ZERO)),
+            reach: reach(ed),
             picks: (ed.selection.iter())
                 .map(|&id| (id, ed.index.shape(id).copied()))
                 .collect(),
+        })
+    }
+
+    /// [`moved`](Self::moved), and about as far from the origin as they were (within twice):
+    /// for what goes by a tolerance that grows with that.
+    pub fn moved_nearby(&self, ed: &Editor) -> bool {
+        self.moved(ed).is_some_and(|by| {
+            let near = |a: f64, b: f64| a <= 2.0 * b.max(1.0);
+            // (No farther off than they moved, so a short move needs no look.)
+            let most = by.abs().max_element();
+            2.0 * most <= self.reach || {
+                let now = reach(ed);
+                near(now, self.reach) && near(self.reach, now)
+            }
         })
     }
 
@@ -81,6 +98,17 @@ impl PicksAt {
         }
         by
     }
+}
+
+/// How far from the origin the picks reach.
+fn reach(ed: &Editor) -> f64 {
+    let shapes = ed.selection.iter().filter_map(|id| ed.index.shape(*id));
+    shapes
+        .map(|s| {
+            let b = s.bounds();
+            b.min.abs().max(b.max.abs()).max_element()
+        })
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -254,6 +282,93 @@ mod tests {
         ed.selection.extend(&short[..2]);
         assert!(!ed.can_distribute(), "two chains");
         ed.selection.extend(&short[2..3]);
+        assert!(ed.three_stand_apart(), "without sorting them all");
         assert!(ed.can_distribute(), "three chains");
+    }
+
+    /// Curves moved whole, one of them changed, then all but that one moved back: what
+    /// overlapped then doesn't now. (Where the curves were is kept as of the last look, not
+    /// some of them from before the first move.)
+    #[test]
+    fn overlaps_are_found_again_when_all_but_an_edited_curve_move_back() {
+        let mut ed = Editor::new(drift_core::Document::new());
+        ed.doc.begin();
+        let line = |ed: &mut Editor, k: u32| {
+            let y = f64::from(k) * 5.0;
+            let a = ed.doc.add_point(DVec2::new(0.0, y));
+            let b = ed.doc.add_point(DVec2::new(50.0, y));
+            ed.doc.add_line(a, b).unwrap()
+        };
+        for k in 0..1200 {
+            line(&mut ed, k);
+        }
+        let on_top = line(&mut ed, 7);
+        assert!(ed.commit("Lines"));
+        let other = ed.add_layer("Other");
+        assert_eq!(*ed.overlapping(), [on_top]);
+        let shift = |ed: &mut Editor, x: f64, but: Option<EntityId>| {
+            let own = ed.doc.defining_points(but);
+            let points: Vec<(EntityId, DVec2)> = (ed.doc.iter())
+                .filter(|(id, _)| !own.contains(id))
+                .filter_map(|(id, _)| Some((id, ed.doc.point(id).ok()?)))
+                .collect();
+            ed.doc.begin();
+            ed.doc.move_points(&points, DVec2::new(x, 0.0));
+            assert!(ed.commit("Move"));
+        };
+        let before = ed.overlapping();
+        shift(&mut ed, 100.0, None);
+        assert!(
+            std::rc::Rc::ptr_eq(&before, &ed.overlapping()),
+            "looked through again after a move of everything"
+        );
+        ed.doc.begin();
+        ed.doc.set_entity_layer(on_top, other).unwrap();
+        assert!(ed.commit("Layer"));
+        assert_eq!(*ed.overlapping(), [on_top]);
+        shift(&mut ed, -100.0, Some(on_top));
+        assert!(ed.overlapping().is_empty(), "{:?}", ed.overlapping());
+        shift(&mut ed, 100.0, Some(on_top));
+        assert_eq!(*ed.overlapping(), [on_top]);
+    }
+
+    /// What goes by a tolerance that grows with the distance from the origin is kept only
+    /// about as far out.
+    #[test]
+    fn picks_moved_far_out_are_not_nearby() {
+        let (doc, _) = torture_sketch();
+        let mut ed = Editor::new(doc);
+        ed.selection = ed.doc.iter().map(|(id, _)| id).collect();
+        let at = PicksAt::of(&ed).unwrap();
+        for (x, near) in [(300.0, true), (-300.0, true), (5e6, false), (-5e6, true)] {
+            let points: Vec<_> = (ed.doc.iter())
+                .filter_map(|(id, _)| Some((id, ed.doc.point(id).ok()?)))
+                .collect();
+            ed.doc.begin();
+            ed.doc.move_points(&points, DVec2::new(x, 0.0));
+            ed.doc.commit("Move");
+            ed.sync();
+            assert_eq!(at.moved_nearby(&ed), near, "{x}");
+            assert!(at.moved(&ed).is_some());
+        }
+    }
+
+    /// A move of a whole drawing leaves its stack the one it was.
+    #[test]
+    fn a_move_keeps_the_stack() {
+        let mut ed = Editor::new(drift_core::Document::new());
+        ed.doc.begin();
+        drift_io::dxf::add_to_document(&mut ed.doc, &crate::test_sketches::big_drawing(9));
+        ed.commit_import("Import");
+        ed.settle_areas();
+        let stack = ed.stack();
+        let points: Vec<_> = (ed.doc.iter())
+            .filter_map(|(id, _)| Some((id, ed.doc.point(id).ok()?)))
+            .collect();
+        ed.doc.begin();
+        ed.fill_shapes();
+        ed.doc.move_points(&points, DVec2::new(70.0, 5.0));
+        ed.sync();
+        assert!(std::rc::Rc::ptr_eq(&stack, &ed.stack()), "made again");
     }
 }

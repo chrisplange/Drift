@@ -40,6 +40,11 @@ struct Key {
 }
 
 impl CombineMemo {
+    /// Let go of where the picks were (the drawing waits in a tab behind).
+    pub(crate) fn rest(&mut self) {
+        self.at = None;
+    }
+
     pub(crate) fn of(&mut self, ed: &mut Editor) -> Result<(), NoCombine> {
         // (Compared where they are: a big pick isn't copied every frame.)
         let area = ed.selected_region.map(|p| [p.x.to_bits(), p.y.to_bits()]);
@@ -54,7 +59,8 @@ impl CombineMemo {
             return found.clone();
         }
         if let Some((k, found)) = &mut self.known
-            && self.at.as_ref().is_some_and(|at| at.moved(ed).is_some())
+            // (Ends that meet are told by a tolerance that grows with the distance out.)
+            && self.at.as_ref().is_some_and(|at| at.moved_nearby(ed))
         {
             k.drawing = drawing;
             return found.clone();

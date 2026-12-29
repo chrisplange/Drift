@@ -3216,6 +3216,32 @@ mod pick_memo_tests {
         );
     }
 
+    /// The picks are compared once between the panels of a quiet pass, and each time they are
+    /// asked about anywhere else: before the panels, on the canvas, in a pass with a click.
+    #[test]
+    fn picks_are_taken_as_sure_only_between_the_panels() {
+        let mut doc = Document::new();
+        let points = [0.0, 5.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let line = doc.add_line(points[0], points[1]).unwrap();
+        let mut ed = Editor::new(doc);
+        let mut memo = PickMemo::default();
+        for quiet in [true, false] {
+            ed.selection = [line].into();
+            memo.panels_begin(quiet);
+            assert_eq!(memo.curves(&ed).len(), 1);
+            assert!((memo.sure == Sure::Now) == quiet);
+            memo.panels_done();
+            ed.selection = points.into();
+            assert_eq!(memo.curves(&ed).len(), 0, "picked on the canvas");
+            assert!(memo.sure == Sure::Never);
+        }
+        // (Emptied for other picks, it is still as sure as it was.)
+        memo.panels_begin(true);
+        ed.selection = [line].into();
+        assert_eq!(memo.curves(&ed).len(), 1);
+        assert!(memo.sure == Sure::Now);
+    }
+
     #[test]
     fn the_inspectors_kept_answers_are_found_afresh_ones() {
         // Rectangles with a length dimension driven by a variable, a hatch, a circle and

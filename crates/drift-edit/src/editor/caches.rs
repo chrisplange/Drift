@@ -23,6 +23,9 @@ impl Editor {
         self.solid_cache.take();
         self.kept_picks = None;
         self.many_box = None;
+        if let Some(c) = self.overlap_cache.get_mut() {
+            c.rest();
+        }
         self.area_maps.take();
         self.chain_cache.take();
         self.underlay_cache = Default::default();

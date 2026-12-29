@@ -763,6 +763,42 @@ mod tests {
         );
     }
 
+    /// The drawing analyzed again as a move ends: the items keep their places and take what the
+    /// analysis says now (here a conflict, and its end), as a full rebuild gives them.
+    #[test]
+    fn items_take_a_new_analysis_in_their_places() {
+        let mut doc = drift_core::Document::new();
+        let p =
+            [(0.0, 0.0), (20.0, 0.0), (40.0, 5.0)].map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        let line = doc.add_line(p[0], p[1]).unwrap();
+        doc.add_line(p[1], p[2]).unwrap();
+        for &point in &p[..2] {
+            let at = doc.point(point).unwrap();
+            doc.add_constraint(drift_core::Constraint::Fix { point, at })
+                .unwrap();
+        }
+        let mut ed = Editor::new(doc);
+        ed.selection = [line].into();
+        let mut cache = ItemsCache::default();
+        assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+        for (n, x) in [47.0, 90.0].into_iter().enumerate() {
+            ed.doc.begin();
+            ed.doc.set_point(p[2], DVec2::new(x, 5.0)).unwrap();
+            ed.sync();
+            assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+            let (during, analyzed) = (cache.remade, ed.analyzed());
+            ed.doc.commit("Move");
+            ed.sync();
+            assert_ne!(ed.analyzed(), analyzed);
+            assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+            assert_eq!(
+                cache.remade,
+                during + 1,
+                "move {n}: made afresh as it ended"
+            );
+        }
+    }
+
     #[test]
     fn items_regrouped_by_a_stack_made_again_draw_as_a_full_rebuild_does() {
         // Inside a move only a point moves, but the stack made again for it draws another

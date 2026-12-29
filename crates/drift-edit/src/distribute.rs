@@ -448,7 +448,7 @@ impl Editor {
     /// another: three objects, whatever else is picked. Only looked for where that is all that
     /// joins curves (no walls, offsets, arrays or groups, nothing hidden), and not far: false
     /// says nothing.
-    fn three_stand_apart(&self) -> bool {
+    pub(crate) fn three_stand_apart(&self) -> bool {
         /// Curves looked at before giving up.
         const MOST: usize = 4096;
         let doc = &self.doc;

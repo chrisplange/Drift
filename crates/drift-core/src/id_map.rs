@@ -33,19 +33,21 @@ impl std::hash::Hasher for IdHasher {
     }
 
     fn write_u64(&mut self, n: u64) {
-        let block = (self.0.rotate_left(5) ^ (n >> 4)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-        self.0 = (block << 4) | (n & 15);
+        let block = (self.0.rotate_left(5) ^ (n >> 4)).wrapping_mul(SPREAD);
+        // (Each of a block in the tag too, the top bits: a look-up of an id that isn't there
+        // would otherwise stop at each of the 16.)
+        self.0 = ((block << 4) | (n & 15)) ^ ((n & 15) << 57);
     }
 
-    // (What an enum's variant is hashed by: byte by byte otherwise.)
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-
+    // (What an enum's variant is hashed by, before the id it holds: spread over all the bits,
+    // so ids of different kinds, which all count from 1, don't fall together.)
     fn write_isize(&mut self, n: isize) {
-        self.write_u64(n as u64);
+        self.0 = (self.0.rotate_left(5) ^ (n as u64)).wrapping_mul(SPREAD);
     }
 }
+
+/// Fx's multiplier.
+const SPREAD: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 
 /// What to hash ids with, for maps of something else than an [`EntityId`].
 pub type IdBuild = BuildHasherDefault<IdHasher>;
@@ -81,5 +83,33 @@ mod tests {
             tags.iter().all(|t| (even / 2..even * 2).contains(t)),
             "{tags:?}"
         );
+        // Sixteen neighbors have sixteen tags.
+        let block: HashSet<u64> = (32..48).map(|n| hash(n) >> 57).collect();
+        assert_eq!(block.len(), 16);
+    }
+
+    /// The same numbers as ids of different kinds, as the journal has them, hash apart.
+    #[test]
+    fn ids_of_different_kinds_hash_apart() {
+        #[derive(Hash)]
+        enum Key {
+            Entity(u32),
+            Constraint(u32),
+            Placement(u32),
+            Driven(u32),
+        }
+        let hash = |k: Key| IdBuild::default().hash_one(k);
+        let all: HashSet<u64> = (0..20_000)
+            .flat_map(|n| {
+                [
+                    Key::Entity(n),
+                    Key::Constraint(n),
+                    Key::Placement(n),
+                    Key::Driven(n),
+                ]
+            })
+            .map(hash)
+            .collect();
+        assert_eq!(all.len(), 80_000);
     }
 }

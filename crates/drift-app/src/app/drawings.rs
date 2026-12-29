@@ -44,6 +44,8 @@ impl Drawing {
         self.preview_cache = None;
         self.trace_cache = None;
         self.finished_preview = None;
+        self.combine_memo.rest();
+        self.distribute.rest();
     }
 
     /// More fonts have become available: have all that is kept of what was drawn made again.

@@ -35,6 +35,7 @@ fn placed(h: &Harness<'_, DriftApp>, p: &Plan) -> PlacedView {
 fn points(prim: &Prim) -> Vec<DVec2> {
     let round = |c: DVec2, r: f64, a: f64| c + DVec2::from_angle(a) * r;
     match prim {
+        Prim::Picture(p) => p.outline(),
         Prim::Line(a, b) => vec![*a, *b],
         Prim::Polyline { points, .. } => points.clone(),
         Prim::Circle { center, radius } => vec![*center, *center + DVec2::X * *radius],

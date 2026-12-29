@@ -386,6 +386,8 @@ fn picture(d: &Drawing) -> Canvas {
                 continue;
             }
             Prim::Text { .. } => continue,
+            // (A picture prints, but a DWG or DXF file has none: it is on neither side.)
+            Prim::Picture(_) => continue,
             Prim::Line(a, b) => vec![*a, *b],
             Prim::Polyline { points, closed } => {
                 let first = points.iter().take(usize::from(*closed));

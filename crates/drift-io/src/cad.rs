@@ -541,6 +541,9 @@ impl CadWriter {
                 }
                 EntityType::Text(t)
             }
+            // (DWG and DXF keep a picture as a file beside them, which Drift doesn't write:
+            // left out.)
+            Prim::Picture(_) => return,
             Prim::Insert {
                 block,
                 at,

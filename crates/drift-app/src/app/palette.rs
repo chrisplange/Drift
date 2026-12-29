@@ -433,6 +433,13 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::InsertPicture => self.pick_picture(),
+            Command::PinPicture | Command::UnpinPicture => {
+                let ed = &mut self.drawing.editor;
+                if let Some(id) = ed.selected_underlay.filter(|id| ed.is_placed_picture(*id)) {
+                    ed.pin_picture(id, command == Command::PinPicture);
+                }
+            }
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
             Command::UpdateModelViews => self.start_model_update(),
             Command::LinkedFiles => {

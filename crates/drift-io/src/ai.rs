@@ -440,6 +440,15 @@ impl Writer<'_> {
         let _ = write!(self.out, "{} {} ", coord(p.x), coord(p.y));
     }
 
+    /// The same for a path.
+    fn can_draw_path(&mut self, start: DVec2, steps: &[Step]) -> bool {
+        let points = steps.iter().flat_map(|step| match *step {
+            Step::Line(p) => [p; 3],
+            Step::Cubic(a, b, p) => [a, b, p],
+        });
+        self.can_draw(std::iter::once(start).chain(points))
+    }
+
     /// A path's points, without what paints it.
     fn outline(&mut self, start: DVec2, steps: &[Step]) {
         self.point(start);
@@ -462,11 +471,7 @@ impl Writer<'_> {
 
     /// A stroked path, closed where it comes back to its start.
     fn stroked(&mut self, start: DVec2, steps: &[Step], pen: &Pen) {
-        let points = steps.iter().flat_map(|step| match *step {
-            Step::Line(p) => [p; 3],
-            Step::Cubic(a, b, p) => [a, b, p],
-        });
-        if steps.is_empty() || !self.can_draw(std::iter::once(start).chain(points)) {
+        if steps.is_empty() || !self.can_draw_path(start, steps) {
             return;
         }
         self.set_stroke(pen);
@@ -673,9 +678,12 @@ impl Writer<'_> {
                 Some((start, path)) if dashed(&item.pen) => {
                     self.stroked(start, &steps(start, &path), &item.pen);
                 }
-                Some(p) => {
-                    run.push(p);
-                    run_pen = Some(item.pen);
+                // (One that can't be drawn doesn't take those it meets with it.)
+                Some((start, path)) => {
+                    if self.can_draw_path(start, &steps(start, &path)) {
+                        run.push((start, path));
+                        run_pen = Some(item.pen);
+                    }
                 }
                 None => self.item(item),
             }
@@ -1125,6 +1133,8 @@ struct Reader {
     /// Extra space after each character.
     char_space: f64,
     font_size: f64,
+    /// The font's letters are all as wide, by its name.
+    fixed_width: bool,
     leading: Option<f64>,
     align: TextAlign,
     /// The file's text documents (Illustrator CS on), the frame of one being referred to, and
@@ -1554,7 +1564,11 @@ impl Reader {
             let count = line.chars().count() as f64;
             // (The file doesn't say how wide its letters are: it may be in a font a third wider
             // than Helvetica.)
-            let width = text_width(line, size * CAP_HEIGHT) * 1.3;
+            let width = if self.fixed_width {
+                count * size * 0.62
+            } else {
+                text_width(line, size * CAP_HEIGHT) * 1.3
+            };
             let next = Tail {
                 group,
                 at,
@@ -1964,6 +1978,12 @@ impl Reader {
                     .iter()
                     .position(|v| matches!(v, Val::Name(_)))
                     .map_or(0, |k| k + 1);
+                if let Some(Val::Name(font)) = named.checked_sub(1).and_then(|k| self.stack.get(k))
+                {
+                    let font = font.to_ascii_lowercase();
+                    let fixed = ["courier", "mono", "consol"];
+                    self.fixed_width = fixed.iter().any(|f| font.contains(f));
+                }
                 if let Some(Val::Num(size)) = self.stack.get(named) {
                     self.font_size = *size;
                 }
@@ -2050,23 +2070,24 @@ fn corner(canvas: f64, middle: Option<DVec2>) -> DVec2 {
     middle.unwrap_or_default() + DVec2::new(-canvas, canvas) / 2.0
 }
 
-/// How far it is to the end of a document that has begun, past those in it: nothing in it is
-/// this file's, its page and its trailer among it. `None` if it is never ended.
-fn document_end(bytes: &[u8]) -> Option<usize> {
-    let mut depth = 1;
+/// Where each document in the file ends, by where it begins (one in another has its own): nothing
+/// in it is this file's, its page and its trailer among it. One never ended isn't here.
+fn documents(bytes: &[u8]) -> std::collections::HashMap<usize, usize> {
+    let mut ends = std::collections::HashMap::new();
+    let mut begun = Vec::new();
     let mut at = 0;
     for line in bytes.split_inclusive(|c| matches!(c, b'\n' | b'\r')) {
+        let start = at;
         at += line.len();
         if line.starts_with(b"%%BeginDocument") {
-            depth += 1;
-        } else if line.starts_with(b"%%EndDocument") {
-            depth -= 1;
-            if depth == 0 {
-                return Some(at);
-            }
+            begun.push(start);
+        } else if line.starts_with(b"%%EndDocument")
+            && let Some(start) = begun.pop()
+        {
+            ends.insert(start, at);
         }
     }
-    None
+    ends
 }
 
 /// The two numbers after a comment's colon.
@@ -2165,6 +2186,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         grouped: 0,
         char_space: 0.0,
         font_size: 12.0,
+        fixed_width: false,
         leading: None,
         align: TextAlign::Left,
         stories,
@@ -2184,6 +2206,8 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
     let mut hires: Option<[f64; 4]> = None;
     let mut i = 0;
     let mut skip_until: Option<&'static [&'static str]> = None;
+    // Where the documents in it end, once there is one.
+    let mut ends = None;
     // Data is marked where it ends, so far as is known.
     let mut data_ends = true;
     let at = |k: usize| bytes.get(k).copied();
@@ -2198,6 +2222,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
                 .and_then(|rest| rest.iter().position(|c| *c == b'\n' || *c == b'\r'))
                 .map_or(bytes.len(), |n| i + n);
             let line = bytes.get(i..end).unwrap_or_default();
+            let start = i;
             i = end;
             if let Some(until) = skip_until {
                 if until.iter().any(|end| line.starts_with(end.as_bytes())) {
@@ -2233,8 +2258,9 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
                     .unwrap_or(large);
                 Skip::No
             } else if line.starts_with("%%BeginDocument") {
-                if let Some(n) = document_end(bytes.get(i..).unwrap_or_default()) {
-                    i += n;
+                let ends = ends.get_or_insert_with(|| documents(bytes));
+                if let Some(end) = ends.get(&start) {
+                    i = *end;
                     if !std::mem::take(&mut r.placed) {
                         r.image();
                     }
@@ -2958,8 +2984,9 @@ mod tests {
         let pen = Pen::new(0.25);
         for odd in [f64::NAN, f64::INFINITY, 1e30] {
             let mut d = Drawing::new(v(100.0, 100.0));
-            d.line("Walls", pen, v(10.0, 10.0), v(odd, 5.0));
+            // (It starts where the other line ends.)
             d.line("Walls", pen, v(10.0, 50.0), v(60.0, 50.0));
+            d.line("Walls", pen, v(60.0, 50.0), v(odd, 5.0));
             let fill = |x: f64| Prim::Fill {
                 rings: vec![vec![v(1.0, 1.0), v(x, 1.0), v(1.0, 9.0)]],
                 triangles: Vec::new(),

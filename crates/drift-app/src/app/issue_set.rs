@@ -180,14 +180,29 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let names = file_names(doc, &doc.project().file_names, sheets);
         let pages = self.pages_of(painter, sheets);
-        let made = names.into_iter().zip(pages);
-        made.filter_map(|(name, page)| {
-            Some(match kind {
+        let several = pages.len() > 1;
+        let mut said = Vec::new();
+        let mut files = Vec::new();
+        for (name, page) in names.into_iter().zip(pages) {
+            files.push(match kind {
                 Output::Svg => (
                     format!("{name}.svg"),
                     drift_io::svg::write(&page).into_bytes(),
                 ),
-                Output::Ai => (format!("{name}.ai"), self.ai_bytes(&page)?),
+                Output::Ai => match drift_io::ai::write(&page) {
+                    Ok((bytes, note)) => {
+                        let of = |note| match several {
+                            true => format!("{name}: {note}"),
+                            false => note,
+                        };
+                        said.extend(note.map(of));
+                        (format!("{name}.ai"), bytes)
+                    }
+                    Err(e) => {
+                        said.push(format!("Couldn't export {name}: {e}"));
+                        continue;
+                    }
+                },
                 Output::Pdf | Output::Print => {
                     let title = page
                         .sheet
@@ -195,9 +210,13 @@ impl DriftApp {
                         .map_or(String::new(), |s| s.title.clone());
                     (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
                 }
-            })
-        })
-        .collect()
+            });
+        }
+        self.export_note = (!said.is_empty()).then(|| said.join(". "));
+        if files.is_empty() && self.export_note.is_some() {
+            self.status_next = self.export_note.take();
+        }
+        files
     }
 
     /// Export the sheets ticked, a file each: one is saved as any export is, several go in a
@@ -284,13 +303,7 @@ impl DriftApp {
         }
         // (Every one is tried: the one a viewer holds open doesn't stop the rest.)
         let said = match failed.first() {
-            None => {
-                let said = format!("Exported {all} files to {}", folder.display());
-                match note {
-                    Some(note) => format!("{said}. {note}"),
-                    None => said,
-                }
-            }
+            None => format!("Exported {all} files to {}", folder.display()),
             Some((name, e)) => {
                 let more = match failed.len() {
                     1 => String::new(),
@@ -301,6 +314,10 @@ impl DriftApp {
                     "Exported {written} of {all} files: {name}{more} could not be written ({e})"
                 )
             }
+        };
+        let said = match note {
+            Some(note) => format!("{said}. {note}"),
+            None => said,
         };
         self.set_status(said, !failed.is_empty(), now);
         self.block_folders.rescan();
@@ -353,7 +370,10 @@ impl DriftApp {
         match choice {
             #[cfg(not(target_arch = "wasm32"))]
             Some(true) => self.write_file_set(ctx.input(|i| i.time)),
-            Some(_) => self.file_set = None,
+            Some(_) => {
+                self.file_set = None;
+                self.export_note = None;
+            }
             None => {}
         }
     }

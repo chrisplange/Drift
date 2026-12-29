@@ -256,6 +256,113 @@ impl Clip {
         turns
     }
 
+    /// See [`winding_rings`].
+    fn told_apart(&self, budget: usize) -> Option<Vec<Option<(bool, DVec2)>>> {
+        let spend = |n: usize| {
+            self.looked.set(self.looked.get().saturating_add(n));
+            (self.looked.get() <= budget).then_some(())
+        };
+        let edges: Vec<(usize, DVec2, DVec2)> = (self.rings.iter().enumerate())
+            .flat_map(|(k, r)| (0..r.len()).map(move |i| (k, r[i], r[(i + 1) % r.len()])))
+            .filter(|(_, a, b)| a.distance(*b) >= tolerance::SAME)
+            .collect();
+        let around = |a: DVec2, b: DVec2| Bounds {
+            min: a.min(b) - BESIDE,
+            max: a.max(b) + BESIDE,
+        };
+        let boxes = BoxIndex::new(edges.iter().map(|(_, a, b)| around(*a, *b)));
+        let bits = |p: DVec2| (p.x.to_bits(), p.y.to_bits());
+        let mut found: Vec<Ring> = Vec::with_capacity(self.rings.len());
+        let mut rest = &edges[..];
+        for (k, ring) in self.rings.iter().enumerate() {
+            let (mine, others) = rest.split_at(rest.partition_point(|e| e.0 == k));
+            rest = others;
+            // One that nothing touches, itself neither, is the same all along.
+            let mut corners = std::collections::HashSet::new();
+            let mut alone = mine.iter().all(|(_, a, _)| corners.insert(bits(*a)));
+            for (_, a, b) in mine {
+                if alone {
+                    let near = boxes.near(&around(*a, *b));
+                    spend(near.len())?;
+                    alone = near.iter().all(|n| edges[*n].0 == k)
+                        && self.crossings(*a, &Seg::Line(*b)).is_empty();
+                }
+            }
+            let turn = if area(ring) < 0.0 { -1.0 } else { 1.0 };
+            let (mut outline, mut hole, mut nothing) = (false, false, false);
+            let mut inner = Vec::new();
+            for (_, a, b) in mine {
+                let (a, b) = (*a, *b);
+                let mut at = vec![0.0];
+                at.extend(self.crossings(a, &Seg::Line(b)));
+                at.push(1.0);
+                let far = a.abs().max(b.abs()).max_element();
+                let length = a.distance(b);
+                let off = BESIDE.min(length / 100.0).max(tolerance::same(far));
+                // Its own inside is on the left of a ring that runs anticlockwise.
+                let aside = (b - a).perp().normalize_or_zero() * turn * off;
+                for w in at.windows(2) {
+                    if (w[1] - w[0]) * length < off * 2.0 {
+                        continue;
+                    }
+                    let p = a + (b - a) * ((w[0] + w[1]) / 2.0);
+                    match (self.turns(p + aside) != 0, self.turns(p - aside) != 0) {
+                        (true, false) => outline = true,
+                        (false, true) => hole = true,
+                        (false, false) => nothing = true,
+                        (true, true) => {}
+                    }
+                    inner.push(p + aside);
+                }
+                spend(0)?;
+                if alone && !inner.is_empty() {
+                    break;
+                }
+            }
+            if outline && hole {
+                return None;
+            }
+            found.push(Ring {
+                filled: outline || !(hole || nothing),
+                covered: !(outline || hole || nothing || inner.is_empty()),
+                inner,
+            });
+        }
+        // One drawn twice is there once.
+        let mut seen = std::collections::HashSet::new();
+        let twice: Vec<bool> = (self.rings.iter())
+            .map(|r| !seen.insert(r.iter().map(|p| bits(*p)).collect::<Vec<_>>()))
+            .collect();
+        let size: Vec<f64> = self.rings.iter().map(|r| area(r).abs()).collect();
+        let outlines = BoxIndex::new(self.rings.iter().map(|r| {
+            let mut b = Bounds::EMPTY;
+            r.iter().for_each(|p| b.include(*p));
+            b
+        }));
+        let mut out = Vec::with_capacity(found.len());
+        for (k, ring) in found.iter().enumerate() {
+            let probe = ring.inner.first().copied();
+            let probe = probe.or(self.rings[k].first().copied()).unwrap_or_default();
+            let mut drop = twice[k];
+            if ring.covered && !drop {
+                // What it is directly in fills it already, unless that is a hole.
+                let mut round = outlines.near(&Bounds::from_point(probe));
+                round.retain(|&j| !twice[j] && (size[j], k) > (size[k], j));
+                round.sort_by(|a, b| size[*a].total_cmp(&size[*b]));
+                for j in round {
+                    spend(self.rings[j].len() * ring.inner.len())?;
+                    let within = |p: &DVec2| drift_core::polygon::contains(&self.rings[j], *p);
+                    if ring.inner.iter().all(within) {
+                        drop = found[j].filled;
+                        break;
+                    }
+                }
+            }
+            out.push((!drop).then_some((ring.filled, probe)));
+        }
+        Some(out)
+    }
+
     /// What an edge to the right of a point adds to its count, and what a count means.
     fn turn(&self, a: DVec2, b: DVec2) -> i32 {
         if self.winding && b.y < a.y { -1 } else { 1 }
@@ -668,71 +775,31 @@ fn shares_area(fill: &[Subpath], rule: FillRule, clip: &Clip) -> bool {
         })
 }
 
-/// What each ring of a path filled by the winding rule is: the edge of what is filled
-/// (`Some(true)`), of a hole (`Some(false)`), or neither, with the fill on both its sides.
-/// `None` where one is the edge of both, as where rings that run against each other cross, and
-/// where there are too many rings on top of each other to tell.
-pub(crate) fn ring_kinds(rings: Vec<Vec<DVec2>>) -> Option<Vec<Option<bool>>> {
-    /// The most edges looked at: a second or so.
-    const MOST: usize = 20_000_000;
+/// The rings of a path filled by the winding rule, each with a point just inside it: whether it
+/// is the outline of something filled or a hole. `None` for one that makes no difference, in the
+/// midst of what others fill. `None` altogether where a ring is both, as where rings that run
+/// against each other cross, or where it is more work than `budget` (edges looked at, taken off
+/// it).
+pub(crate) fn winding_rings(
+    rings: Vec<Vec<DVec2>>,
+    budget: &mut usize,
+) -> Option<Vec<Option<(bool, DVec2)>>> {
     let mut region = Clip::from_rings(rings)?;
     region.winding = true;
-    region
-        .rings
-        .iter()
-        .map(|ring| {
-            let turn = if area(ring) < 0.0 { -1 } else { 1 };
-            let mut edges = Vec::with_capacity(ring.len());
-            for i in 0..ring.len() {
-                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                if a.distance(b) >= tolerance::SAME {
-                    edges.push((a, b, region.crossings(a, &Seg::Line(b))));
-                }
-                if region.looked.get() > MOST {
-                    return None;
-                }
-            }
-            let crossed = edges.iter().any(|(_, _, at)| !at.is_empty());
-            let mut kind = None;
-            let mut covered = true;
-            for (a, b, mut at) in edges {
-                at.insert(0, 0.0);
-                at.push(1.0);
-                let far = a.abs().max(b.abs()).max_element();
-                // Its own inside is on the left of a ring that runs anticlockwise.
-                let aside = (b - a).perp().normalize_or_zero()
-                    * f64::from(turn)
-                    * BESIDE.min(a.distance(b) / 100.0).max(tolerance::same(far));
-                let mut own = true;
-                for w in at.windows(2) {
-                    if region.looked.get() > MOST {
-                        return None;
-                    }
-                    let p = a + (b - a) * ((w[0] + w[1]) / 2.0);
-                    let (within, without) = (region.turns(p + aside), region.turns(p - aside));
-                    // Others fill what is just inside it, too.
-                    covered &= within != 0 && without != 0 && within != turn;
-                    own &= within == without + turn;
-                    if (within != 0) == (without != 0) {
-                        continue;
-                    }
-                    if kind.is_some_and(|k| k != (within != 0)) {
-                        return None;
-                    }
-                    kind = Some(within != 0);
-                }
-                // Crossed nowhere, and with this edge to itself: the rest of it is the same.
-                if own && !crossed {
-                    break;
-                }
-            }
-            // (An edge it has in common with the next all round is still its own.)
-            Some(kind.or((!covered).then_some(true)))
-        })
-        .collect()
+    let found = region.told_apart(*budget);
+    *budget = budget.saturating_sub(region.looked.get());
+    found
 }
 
-/// How far beside an edge is looked at, to tell what is on each side of it (points or
+/// What is known of a ring: whether it is filled, whether what is filled goes on past it all
+/// round, and points just inside it, one for each stretch of it that is looked at.
+struct Ring {
+    filled: bool,
+    covered: bool,
+    inner: Vec<DVec2>,
+}
+
+/// How far beside an edge is looked at/// How far beside an edge is looked at, to tell what is on each side of it (points or
 /// millimetres, as the file has it): over the rounding of the coordinates files give, and
 /// under anything seen.
 const BESIDE: f64 = 1e-3;

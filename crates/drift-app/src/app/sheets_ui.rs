@@ -1280,10 +1280,10 @@ impl DriftApp {
 
     /// A page as an Illustrator file, with what is to be said of it once it is written; or it is
     /// said why there is none.
-    pub(crate) fn ai_bytes(&mut self, page: &Drawing) -> Option<Vec<u8>> {
+    fn ai_bytes(&mut self, page: &Drawing) -> Option<Vec<u8>> {
         match drift_io::ai::write(page) {
             Ok((bytes, note)) => {
-                self.export_note = note.or(self.export_note.take());
+                self.export_note = note;
                 Some(bytes)
             }
             Err(e) => {

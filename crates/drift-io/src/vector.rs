@@ -19,7 +19,7 @@ use std::f64::consts::{PI, TAU};
 use drift_core::tolerance;
 use drift_core::{DVec2, LineType, LineWeight, Rgb, Shape, TextAlign};
 
-use crate::clip::{FillRule, ring_kinds};
+use crate::clip::{FillRule, winding_rings};
 use crate::dxf_import::{DxfEntity, DxfHatch, DxfImport, DxfLayer, DxfText};
 
 /// How a path is outlined: colour, width and dashes (paper mm).
@@ -261,6 +261,8 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
             }
         })
         .collect();
+    // (Edges looked at, over all the file's fills: some two seconds' work.)
+    let mut budget = 40_000_000;
     for p in &art.paths {
         let scaled: Vec<Subpath> = p.subpaths.iter().map(|s| scale_subpath(s, k)).collect();
         if let Some(stroke) = &p.stroke {
@@ -279,7 +281,7 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
             }
         }
         if let Some(color) = p.fill {
-            for loops in fill_islands(&scaled, p.fill_rule) {
+            for loops in fill_islands(&scaled, p.fill_rule, &mut budget) {
                 out.hatches.push(DxfHatch {
                     layer: p.layer.clone(),
                     loops,
@@ -295,6 +297,12 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
                 });
             }
         }
+    }
+    if budget == 0 {
+        out.notes.push(
+            "Some fills have too many outlines to tell their holes by the file's rule: check them"
+                .into(),
+        );
     }
     for t in &art.texts {
         if t.text.trim().is_empty() {
@@ -718,7 +726,7 @@ fn line_type_of(dashes: &[f64]) -> Option<LineType> {
 /// number), with the loops directly inside it as its holes. By the winding rule, only a loop
 /// that runs the other way round is a hole, and one with the fill on both sides is nothing. A
 /// fill closes open subpaths.
-fn fill_islands(subpaths: &[Subpath], rule: FillRule) -> Vec<Vec<Vec<Shape>>> {
+fn fill_islands(subpaths: &[Subpath], rule: FillRule, budget: &mut usize) -> Vec<Vec<Vec<Shape>>> {
     let mut loops: Vec<(Vec<Shape>, Vec<DVec2>)> = subpaths
         .iter()
         .filter(|s| !s.segs.is_empty())
@@ -732,10 +740,12 @@ fn fill_islands(subpaths: &[Subpath], rule: FillRule) -> Vec<Vec<Vec<Shape>>> {
         })
         .filter(|(shapes, _)| !shapes.is_empty())
         .collect();
-    let mut kinds: Vec<bool> = Vec::new();
+    // By the winding rule: which are filled, and a point in each.
+    let mut kinds: Vec<(bool, DVec2)> = Vec::new();
     if rule == FillRule::Winding
         && loops.len() > 1
-        && let Some(all) = ring_kinds(loops.iter().map(|(_, poly)| poly.clone()).collect())
+        && let Some(all) =
+            winding_rings(loops.iter().map(|(_, poly)| poly.clone()).collect(), budget)
     {
         let mut kept = all.iter();
         loops.retain(|_| kept.next().is_none_or(Option::is_some));
@@ -750,7 +760,8 @@ fn fill_islands(subpaths: &[Subpath], rule: FillRule) -> Vec<Vec<Vec<Shape>>> {
     }));
     let parents: Vec<Vec<usize>> = (0..loops.len())
         .map(|i| {
-            let Some(&p) = loops[i].1.first() else {
+            let corner = loops[i].1.first().copied();
+            let Some(p) = kinds.get(i).map(|(_, p)| *p).or(corner) else {
                 return Vec::new();
             };
             let mut near = boxes.near(&drift_core::Bounds::from_point(p));
@@ -769,15 +780,15 @@ fn fill_islands(subpaths: &[Subpath], rule: FillRule) -> Vec<Vec<Vec<Shape>>> {
     if !kinds.is_empty() {
         // Each hole is in the smallest of the filled loops round it.
         let size = |j: &usize| drift_core::polygon::area(&loops[*j].1).abs();
-        for (j, outer) in parents.iter().enumerate().filter(|(j, _)| !kinds[*j]) {
-            let round = outer.iter().copied().filter(|&i| kinds[i]);
+        for (j, outer) in parents.iter().enumerate().filter(|(j, _)| !kinds[*j].0) {
+            let round = outer.iter().copied().filter(|&i| kinds[i].0);
             if let Some(i) = round.min_by(|a, b| size(a).total_cmp(&size(b))) {
                 children[i].push(j);
             }
         }
         out.extend(
             (0..loops.len())
-                .filter(|&i| kinds[i])
+                .filter(|&i| kinds[i].0)
                 .map(|i| island(i, &children[i])),
         );
         return out;

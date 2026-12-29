@@ -1,7 +1,7 @@
 //! Turning one of two T-joined walls (#985): what is turned stays where the turn puts it, at its
 //! lengths, whatever relations are on either.
 
-use drift_core::{LayerId, LineKind, Path, Wall, WallId};
+use drift_core::{LayerId, LineKind, Part, Path, Wall, WallId};
 
 use super::*;
 
@@ -11,50 +11,68 @@ fn v(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
 }
 
-/// A run of wall, and a second wall that starts on it: a T.
+/// A run of wall, and a second wall that starts on it: a T. (And any [more](Tee::and).)
 struct Tee {
     ed: Editor,
-    walls: [WallId; 2],
-    points: [Vec<EntityId>; 2],
-    lines: [Vec<EntityId>; 2],
+    walls: Vec<WallId>,
+    points: Vec<Vec<EntityId>>,
+    lines: Vec<Vec<EntityId>>,
 }
 
 /// `run`, and a wall along `second` teed on the run's piece `on`.
 fn tee(run: &[DVec2], on: u16, second: [DVec2; 2]) -> Tee {
     let mut ed = Editor::default();
     ed.prefs.auto_relations = false;
-    ed.doc.begin();
-    let mut wall = |at: &[DVec2], tee| {
-        let points: Vec<EntityId> = at.iter().map(|at| ed.doc.add_point(*at)).collect();
-        let curves: Vec<EntityId> = points
-            .windows(2)
-            .map(|p| ed.doc.add_line(p[0], p[1]).unwrap())
-            .collect();
-        for &line in &curves {
-            ed.doc.set_style(line, LineKind::Construction);
-        }
-        let path = Path {
-            curves: curves.clone(),
-            closed: false,
-        };
-        let mut wall = Wall::new(ed.doc.add_path(path).unwrap(), THICK, LayerId::DEFAULT);
-        wall.ends[0].tee = tee;
-        (ed.doc.add_wall(wall).unwrap(), points, curves)
-    };
-    let (host, p, l) = wall(run, None);
-    let (branch, q, m) = wall(&second, Some((host, on)));
-    assert!(ed.commit("Walls"));
     let t = Tee {
         ed,
-        walls: [host, branch],
-        points: [p, q],
-        lines: [l, m],
+        walls: Vec::new(),
+        points: Vec::new(),
+        lines: Vec::new(),
     };
+    let t = t.wall(run, None).and(second, 0, on);
     assert!(t.teed());
     t
 }
 
 impl Tee {
+    fn wall(mut self, at: &[DVec2], tee: Option<(WallId, u16)>) -> Self {
+        let doc = &mut self.ed.doc;
+        doc.begin();
+        let points: Vec<EntityId> = at.iter().map(|at| doc.add_point(*at)).collect();
+        let curves: Vec<EntityId> = points
+            .windows(2)
+            .map(|p| doc.add_line(p[0], p[1]).unwrap())
+            .collect();
+        for &line in &curves {
+            doc.set_style(line, LineKind::Construction);
+        }
+        let path = Path {
+            curves: curves.clone(),
+            closed: false,
+        };
+        let mut wall = Wall::new(doc.add_path(path).unwrap(), THICK, LayerId::DEFAULT);
+        wall.ends[0].tee = tee;
+        self.walls.push(doc.add_wall(wall).unwrap());
+        self.points.push(points);
+        self.lines.push(curves);
+        assert!(self.ed.commit("Wall"));
+        self
+    }
+
+    /// With another wall along `at` too, teed on the piece `on` of wall `host`.
+    fn and(self, at: [DVec2; 2], host: usize, on: u16) -> Self {
+        let host = self.walls[host];
+        self.wall(&at, Some((host, on)))
+    }
+
+    /// The left face of a wall's first piece.
+    fn face(&self, wall: usize) -> EntityId {
+        let made = &self.ed.doc.wall(self.walls[wall]).unwrap().made;
+        let mut faces = made.curves.iter();
+        let left = faces.find(|(k, _)| k.part == Part::Left && k.seg == 0);
+        *left.unwrap().1
+    }
+
     fn teed(&self) -> bool {
         let second = self.ed.doc.wall(self.walls[1]).unwrap();
         second.ends[0].tee.is_some_and(|(h, _)| h == self.walls[0])
@@ -69,8 +87,13 @@ impl Tee {
 
     /// Whether the second wall's joined end is on the run.
     fn meets(&self) -> bool {
-        let joined = self.ed.doc.point(self.points[1][0]);
-        joined.map_or(true, |at| off(&self.at(0), at) < 1e-6)
+        self.gap(1, 0) < 1e-6
+    }
+
+    /// How far a wall's joined end is from wall `host`. (None at all where the two are one point.)
+    fn gap(&self, wall: usize, host: usize) -> f64 {
+        let joined = self.ed.doc.point(self.points[wall][0]);
+        joined.map_or(0.0, |at| off(&self.at(host), at))
     }
 
     fn relate(&mut self, c: Constraint) {
@@ -215,18 +238,196 @@ fn a_run_with_a_wall_kept_square_to_it_still_turns() {
     assert!(t.ed.analysis().conflicts.is_empty());
 }
 
+/// A second wall kept square to its run takes the run with it when it turns: the join isn't let
+/// go of on the way, to be made again, unmet, where the run ends up.
+#[test]
+fn a_wall_kept_square_to_the_run_it_ends_on_turns_the_run_and_stays_on_it() {
+    let second = [v(1500.0, 0.0), v(1500.0, -2500.0)];
+    let mut t = tee(&[v(0.0, 0.0), v(5000.0, 0.0)], 0, second);
+    let square = Constraint::Perpendicular {
+        a: t.lines[0][0],
+        b: t.lines[1][0],
+    };
+    t.ed.add_constraints("Relate", &[square]).unwrap();
+    let pivot = v(4624.0, -3080.0);
+    assert!(t.turn(1, pivot, 1.0));
+    assert!(apart(&t.at(1), &turned(&second, pivot, 1.0)) < 1e-6);
+    assert!(t.ed.analysis().conflicts.is_empty());
+    assert!(t.teed() && t.meets());
+    assert!(t.moves_when_opened() < 1e-6);
+}
+
+/// Where a wall whose joined end is fixed holds the run back, the others on it still follow it.
+#[test]
+fn a_wall_whose_joined_end_is_fixed_takes_no_other_off_the_run() {
+    for (pivot, degrees) in [(v(3990.0, 971.0), 6.0), (v(3622.0, 71.0), 90.0)] {
+        let second = [v(1500.0, 0.0), v(1500.0, -2500.0)];
+        let mut t = tee(&[v(0.0, 0.0), v(5000.0, 0.0)], 0, second).and(
+            [v(3500.0, 0.0), v(3500.0, -2500.0)],
+            0,
+            0,
+        );
+        let fix = Constraint::Fix {
+            point: t.points[1][0],
+            at: second[0],
+        };
+        t.ed.add_constraints("Relate", &[fix]).unwrap();
+        assert!(t.turn(0, pivot, degrees));
+        assert!(t.gap(2, 0) < 1e-6, "{degrees}: {:?} {:?}", t.at(0), t.at(2));
+        assert!(t.ed.analysis().conflicts.is_empty());
+    }
+}
+
+/// A third wall, on the second and kept square to the run, can't turn with the run and stay on
+/// the second: the turn is refused, as it was, not made with that wall flung off its join.
+#[test]
+fn a_turn_that_would_take_a_wall_off_its_join_is_refused() {
+    let run = [v(0.0, 0.0), v(3300.0, 0.0), v(3300.0, -2650.0)];
+    let mut t = tee(&run, 0, [v(1900.0, 0.0), v(1900.0, 3500.0)]).and(
+        [v(1900.0, 1750.0), v(3700.0, 1750.0)],
+        1,
+        0,
+    );
+    let square = Constraint::Perpendicular {
+        a: t.lines[0][1],
+        b: t.lines[2][0],
+    };
+    t.ed.add_constraints("Relate", &[square]).unwrap();
+    let was: Vec<_> = (0..3).map(|k| t.at(k)).collect();
+    assert!(!t.turn(0, v(3778.0, -809.0), 90.0));
+    assert_eq!(was, (0..3).map(|k| t.at(k)).collect::<Vec<_>>());
+}
+
+/// The second wall turned so little that it still reaches the run stays on it: its end goes onto
+/// the run's line, as with no relations, and the run stays as it is.
+#[test]
+fn a_wall_turned_a_little_leaves_the_run_it_ends_on_alone() {
+    let run = [v(0.0, 0.0), v(3700.0, 0.0), v(3700.0, 2450.0)];
+    let second = [v(1500.0, 0.0), v(1500.0, -3250.0)];
+    let mut t = tee(&run, 0, second);
+    let fix = Constraint::Fix {
+        point: t.points[1][1],
+        at: second[1],
+    };
+    t.ed.add_constraints("Relate", &[fix]).unwrap();
+    let pivot = v(-102.0, -7.0);
+    assert!(t.turn(1, pivot, 1.5));
+    assert!(apart(&t.at(0), &run) < 1e-6, "{:?}", t.at(0));
+    assert!(t.teed() && t.meets());
+    let there = turned(&second, pivot, 1.5);
+    assert!(t.at(1)[1].distance(there[1]) < 1e-6);
+    assert!(t.at(1)[0].distance(there[0]) < THICK / 2.0);
+    assert!(t.moves_when_opened() < 1e-6);
+}
+
+/// A wall that ends on a curved run comes to it where it is turned.
+#[test]
+fn a_wall_that_ends_on_a_curved_run_follows_it() {
+    let mid = v(1.0, 1.0).normalize();
+    let mut t = tee(
+        &[v(9000.0, 0.0), v(9000.0, 3000.0)],
+        0,
+        [v(9000.0, 1500.0), v(7000.0, 1500.0)],
+    );
+    let doc = &mut t.ed.doc;
+    doc.begin();
+    let at = [v(0.0, 0.0), v(3000.0, 0.0), v(0.0, 3000.0)];
+    let p = at.map(|at| doc.add_point(at));
+    let arc = doc.add_arc(p[0], p[1], p[2]).unwrap();
+    let path = Path {
+        curves: vec![arc],
+        closed: false,
+    };
+    let wall = Wall::new(doc.add_path(path).unwrap(), THICK, LayerId::DEFAULT);
+    let host = doc.add_wall(wall).unwrap();
+    t.walls.push(host);
+    t.points.push(p.to_vec());
+    t.lines.push(vec![arc]);
+    assert!(t.ed.commit("Curved"));
+    let mut t = t.and([mid * 3000.0, mid * 5000.0], 2, 0);
+    let fix = Constraint::Fix {
+        point: t.points[3][1],
+        at: mid * 5000.0,
+    };
+    t.ed.add_constraints("Relate", &[fix]).unwrap();
+    let pivot = v(0.0, -2000.0);
+    assert!(t.turn(2, pivot, 20.0));
+    let there = turned(&at, pivot, 20.0);
+    assert!(apart(&t.at(2), &there) < 1e-6, "{:?}", t.at(2));
+    let end = t.at(3)[0];
+    assert!((end.distance(there[0]) - 3000.0).abs() < 1e-6, "{end}");
+    assert!(t.at(3)[1].distance(mid * 5000.0) < 1e-6);
+    assert!(t.ed.analysis().conflicts.is_empty());
+    assert!(t.moves_when_opened() < 1e-6);
+}
+
+/// Small turns at random of a run or of one of two walls on it, the walls related to one another:
+/// all stay joined, with no conflict.
+#[test]
+fn random_small_turns_of_related_t_joined_walls_leave_them_joined() {
+    let mut random = randoms(986);
+    for case in 0..120 {
+        let run = [v(0.0, 0.0), v(5000.0, 0.0)];
+        let x = 1000.0 + (20.0 * random()).round() * 50.0;
+        let second = [v(x, 0.0), v(x, -2500.0)];
+        let third = [v(x + 2000.0, 0.0), v(x + 2000.0, -2500.0)];
+        let mut t = tee(&run, 0, second).and(third, 0, 0);
+        let square = Constraint::Perpendicular {
+            a: t.lines[0][0],
+            b: t.lines[1][0],
+        };
+        let between = Constraint::PointLineDistance {
+            point: t.face(1),
+            line: t.face(2),
+            value: 2000.0,
+        };
+        let along = Constraint::HorizontalDistance {
+            a: t.points[0][0],
+            b: t.points[1][0],
+            value: x,
+        };
+        let fix = Constraint::Fix {
+            point: t.points[1][0],
+            at: second[0],
+        };
+        let relations: &[Constraint] = match case % 6 {
+            0 => &[square],
+            1 => &[square, between],
+            2 => &[square, along],
+            3 => &[between],
+            4 => &[fix],
+            _ => &[square, fix],
+        };
+        t.ed.add_constraints("Relate", relations).unwrap();
+        let wall = (3.0 * random()) as usize;
+        let pivot = v(9000.0 * random() - 3000.0, 9000.0 * random() - 4500.0).round();
+        let degrees = 0.5 + (12.0 * random()).floor() * 0.5;
+        let told = format!("{case}: {x} wall {wall} about {pivot} by {degrees}");
+        assert!(t.turn(wall, pivot, degrees), "{told}");
+        assert!(t.ed.analysis().conflicts.is_empty(), "{told}");
+        for k in [1, 2] {
+            assert!(k == wall || t.gap(k, 0) < 1e-3, "{told}: {:?}", t.at(k));
+        }
+        assert!(t.moves_when_opened() < 1e-3, "{told}");
+    }
+}
+
+/// Numbers at random from 0 to 1.
+fn randoms(mut seed: u64) -> impl FnMut() -> f64 {
+    move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    }
+}
+
 /// Runs at random with relations at random, and a second wall that nothing holds, that is held
 /// level or plumb, or whose far end is fixed: either wall turned alone stays where the turn puts
 /// it, with no conflict, and a second wall that stays meets the run it ends on.
 #[test]
 fn random_turns_of_one_of_two_t_joined_walls_leave_it_where_it_was_turned() {
-    let mut seed = 985u64;
-    let mut random = || {
-        seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 33) as f64 / (1u64 << 31) as f64
-    };
+    let mut random = randoms(985);
     let mut done = [0, 0];
     for case in 0..240 {
         let round = |x: f64| (x / 50.0).round() * 50.0;

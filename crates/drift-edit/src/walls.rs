@@ -1101,22 +1101,7 @@ impl Editor {
             .filter(|(_, w)| w.ends.iter().any(|e| e.tee.is_some()))
             .map(|(id, w)| (id, w.clone()))
             .collect();
-        // Ends a solve holds on what they meet (walls that relations hold: see
-        // `drift_geom::walls::lower`) are where it put them.
-        let solved: HashSet<EntityId> =
-            self.lowering()
-                .map(|l| {
-                    l.extra
-                        .iter()
-                        .filter_map(|x| match x {
-                            drift_solver::Lowered::Relation(
-                                drift_core::Constraint::PointOnCurve { point, .. },
-                            ) => Some(*point),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        let solved = ends_solved(self.lowering().as_deref());
         for (id, wall) in walls {
             let mut changed = wall.clone();
             for which in 0..2 {
@@ -1135,18 +1120,11 @@ impl Editor {
                 };
                 // An end that wasn't moved itself follows what it meets however far that
                 // went; one pulled away lets go beyond its reach.
-                let pulled = self.doc.touched_in_transaction(point);
+                let pulled = self.moved_in_edit(point);
                 if let Some((host, _)) = wall.ends[which].tee {
                     let target = self.doc.wall(host).and_then(|h| {
-                        let (segs, ..) = drift_geom::walls::regen::centreline(&self.doc, h).ok()?;
-                        // (The host may have more or fewer segments now: its nearest.)
-                        let (k, s) = segs.iter().enumerate().min_by(|a, b| {
-                            let d =
-                                |s: &drift_geom::walls::Seg| drift_geom::distance(&s.shape(), at);
-                            d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
-                        })?;
-                        let u = s.param(at).clamp(0.0, s.length());
-                        Some((k, s.at(u), h.thickness / 2.0 + snap))
+                        let (k, on) = self.nearest_on(h, at)?;
+                        Some((k, on, h.thickness / 2.0 + snap))
                     });
                     match target {
                         Some((k, on, reach)) if !pulled || on.distance(at) <= reach => {
@@ -1163,6 +1141,23 @@ impl Editor {
                 let _ = self.doc.set_wall(id, changed);
             }
         }
+    }
+
+    /// Whether the open transaction moved a point: one put back where it was isn't.
+    fn moved_in_edit(&self, point: EntityId) -> bool {
+        let was = self.doc.entity_before_transaction(point);
+        was.map(|e| e.kind) != self.doc.get(point).map(|e| e.kind)
+    }
+
+    /// The place on a wall's centreline nearest to `at`, and the segment it is on. (A wall may
+    /// have more or fewer segments than when an end was teed into it.)
+    fn nearest_on(&self, host: &Wall, at: DVec2) -> Option<(usize, DVec2)> {
+        let (segs, ..) = drift_geom::walls::regen::centreline(&self.doc, host).ok()?;
+        let (k, s) = segs.iter().enumerate().min_by(|a, b| {
+            let d = |s: &drift_geom::walls::Seg| drift_geom::distance(&s.shape(), at);
+            d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
+        })?;
+        Some((k, s.at(s.param(at).clamp(0.0, s.length()))))
     }
 
     /// The teed ends a turn of `points` parts from their hosts: each end, which end of which
@@ -1197,20 +1192,22 @@ impl Editor {
     /// once the turned points are where the turn puts them and before anything is solved: what
     /// is turned stays there, and the other wall comes to it (#985). An end whose host turned
     /// goes to the nearest place on it, and is given back, for the solve to keep there; one that
-    /// turned away from its host lets go of it. This is what a commit does with walls no
-    /// relations hold ([`follow_tees`](Self::follow_tees)). It can't be left to the commit where
-    /// they do: its solve comes first, holds the end on its host's line, and knows nothing of
-    /// which of the two was turned.
+    /// turned away from its host lets go of it, or goes onto its line if still in reach. This is
+    /// what a commit does with walls no relations hold ([`follow_tees`](Self::follow_tees)). It
+    /// can't be left to the commit where they do: its solve comes first, holds the end on its
+    /// host's line, and knows nothing of which of the two was turned.
     ///
-    /// An end that is `held`, or that [relations hold](Self::end_is_held), is left for the solve
-    /// to bring.
+    /// An end that is `locked`, or that relations hold ([`curves_at`](Self::curves_at)), is left
+    /// for the solve to bring. `scope` is what that solves.
     pub(crate) fn follow_turned_hosts(
         &mut self,
         ends: &[TeedEnd],
         points: &BTreeSet<EntityId>,
-        held: impl Fn(EntityId) -> bool,
+        locked: impl Fn(EntityId) -> bool,
+        scope: &HashSet<EntityId>,
     ) -> Vec<EntityId> {
         let snap = drift_geom::walls::regen::snap(&self.doc);
+        let (uses, held) = self.curves_at(ends, scope);
         let mut brought = Vec::new();
         for &TeedEnd { wall, which, point } in ends {
             let Some(mut changed) = self.doc.wall(wall).cloned() else {
@@ -1222,62 +1219,135 @@ impl Editor {
             else {
                 continue;
             };
-            let (Ok(at), Ok((segs, run, closed))) = (
-                self.doc.point(point),
-                drift_geom::walls::regen::centreline(&self.doc, host),
-            ) else {
+            let Ok(at) = self.doc.point(point) else {
                 continue;
             };
-            let on = |s: &drift_geom::walls::Seg| s.at(s.param(at).clamp(0.0, s.length()));
-            let nearest = segs
-                .iter()
-                .map(on)
-                .enumerate()
-                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
-            let Some((seg, to)) = nearest else {
+            let Some((seg, mut to)) = self.nearest_on(host, at) else {
                 continue;
             };
-            if points.contains(&point) {
-                if to.distance(at) > host.thickness / 2.0 + snap {
-                    changed.ends[which].tee = None;
-                    let _ = self.doc.set_wall(wall, changed);
-                }
+            let turned = points.contains(&point);
+            if turned && to.distance(at) > host.thickness / 2.0 + snap {
+                changed.ends[which].tee = None;
+                let _ = self.doc.set_wall(wall, changed);
                 continue;
             }
-            if held(point) || self.end_is_held(point) {
+            if locked(point) || held.contains(&point) {
                 continue;
             }
             // (Near a free end of the run they make a corner, which would take that end back to
             // where this one is: it goes to the run's end instead.)
-            let corner = changed.thickness / 2.0 + host.thickness + snap;
-            let free = [run.first(), run.last()]
-                .into_iter()
-                .zip(&host.ends)
-                .filter(|(_, end)| !closed && end.join)
-                .filter_map(|(p, _)| p.filter(|p| self.doc.users_of(**p).count() == 1))
-                .filter_map(|p| self.doc.point(*p).ok())
-                .filter(|end| end.distance(to) <= corner)
-                .min_by(|a, b| a.distance(to).total_cmp(&b.distance(to)));
+            if !turned {
+                let corner = changed.thickness / 2.0 + host.thickness + snap;
+                let free = (0..2)
+                    .filter(|&k| host.ends[k].join)
+                    .filter_map(|k| self.run_end_point(host, k))
+                    .filter(|p| uses.get(p) == Some(&1))
+                    .filter_map(|p| self.doc.point(p).ok())
+                    .filter(|end| end.distance(to) <= corner)
+                    .min_by(|a, b| a.distance(to).total_cmp(&b.distance(to)));
+                to = free.unwrap_or(to);
+                brought.push(point);
+            }
             changed.ends[which].tee = Some((id, seg as u16));
             let _ = self.doc.set_wall(wall, changed);
-            let _ = self.doc.set_point(point, free.unwrap_or(to));
-            brought.push(point);
+            let _ = self.doc.set_point(point, to);
         }
         brought
     }
 
-    /// Whether a driving relation names point `p` (a Fix, a dimension from it), or holds more of
-    /// a curve that ends there than its direction: the curve can't just stretch to take `p`
-    /// elsewhere.
-    fn end_is_held(&self, p: EntityId) -> bool {
-        let driving = |of: EntityId| {
-            self.doc
-                .constraints_on(of)
-                .filter(|c| !self.doc.is_driven(*c))
-                .filter_map(|c| self.doc.constraint(c))
-        };
-        driving(p).next().is_some()
-            || (self.doc.users_of(p)).any(|curve| driving(curve).any(|c| !slide_keeps(c, curve)))
+    /// How many curves end at each of the teed `ends` and of their hosts' own, and which of the
+    /// teed ends relations hold: a driving one that names the end (a Fix, a dimension from it), or
+    /// that holds more of a curve there than its direction, so that the curve can't just stretch
+    /// to take the end elsewhere.
+    ///
+    /// (Asked on every frame of a turn: one look through `scope`, which holds all that ends
+    /// there, and one through the relations, however many ends there are.)
+    fn curves_at(
+        &self,
+        ends: &[TeedEnd],
+        scope: &HashSet<EntityId>,
+    ) -> (HashMap<EntityId, usize>, HashSet<EntityId>) {
+        let teed: HashSet<EntityId> = ends.iter().map(|t| t.point).collect();
+        let hosts = (ends.iter())
+            .filter_map(|t| self.doc.wall(t.wall)?.ends[t.which].tee)
+            .filter_map(|(h, _)| self.doc.wall(h));
+        let mut uses: HashMap<EntityId, usize> = hosts
+            .flat_map(|h| [self.run_end_point(h, 0), self.run_end_point(h, 1)])
+            .flatten()
+            .chain(teed.iter().copied())
+            .map(|p| (p, 0))
+            .collect();
+        let mut curves: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+        for &id in scope {
+            let points = self.doc.get(id).into_iter().flat_map(|e| e.kind.points());
+            for p in points {
+                if let Some(n) = uses.get_mut(&p) {
+                    *n += 1;
+                    if teed.contains(&p) {
+                        curves.entry(id).or_default().push(p);
+                    }
+                }
+            }
+        }
+        let mut held = HashSet::new();
+        for (id, c) in self.doc.constraints() {
+            for e in c.entities() {
+                let at = curves.get(&e).filter(|_| !slide_keeps(c, e));
+                let at = at.map_or(&[][..], |at| at).iter().copied();
+                let named = teed.contains(&e).then_some(e);
+                for p in at.chain(named) {
+                    if !self.doc.is_driven(id) {
+                        held.insert(p);
+                    }
+                }
+            }
+        }
+        (uses, held)
+    }
+
+    /// Whether every wall that ends on another still does where a solve of `scope` put them, but
+    /// for the ends `left` to it: no end it moved, or held on what it meets, is out of reach.
+    /// (One that it did neither to follows at the commit, see
+    /// [`follow_tees`](Self::follow_tees).)
+    pub(crate) fn tees_still_meet(
+        &self,
+        scope: &HashSet<EntityId>,
+        lowering: Option<&drift_solver::Lowering>,
+        left: &HashSet<EntityId>,
+    ) -> bool {
+        let snap = drift_geom::walls::regen::snap(&self.doc);
+        let solved = ends_solved(lowering);
+        self.doc.walls().all(|(_, wall)| {
+            let path = self.doc.path(wall.centre);
+            if !path.is_some_and(|p| p.curves.iter().any(|c| scope.contains(c))) {
+                return true;
+            }
+            (wall.ends.iter().enumerate()).all(|(which, end)| {
+                let host = end.tee.and_then(|(host, _)| self.doc.wall(host));
+                let (Some(host), Some(p)) = (host, self.run_end_point(wall, which)) else {
+                    return true;
+                };
+                let off = (self.doc.point(p).ok())
+                    .and_then(|at| Some(self.nearest_on(host, at)?.1.distance(at)));
+                off.is_none_or(|off| off <= host.thickness / 2.0 + snap)
+                    || left.contains(&p)
+                    || !(solved.contains(&p) || self.moved_in_edit(p))
+            })
+        })
+    }
+
+    /// The points of the walls the teed `ends` that are among `points` are on.
+    pub(crate) fn hosts_of_turned(
+        &self,
+        ends: &[TeedEnd],
+        points: &BTreeSet<EntityId>,
+    ) -> Vec<EntityId> {
+        (ends.iter())
+            .filter(|t| points.contains(&t.point))
+            .filter_map(|t| self.doc.wall(t.wall)?.ends[t.which].tee)
+            .filter_map(|(host, _)| self.doc.path(self.doc.wall(host)?.centre))
+            .flat_map(|path| self.doc.defining_points(path.curves.iter().copied()))
+            .collect()
     }
 
     /// The centreline point at a run's start (0) or end (1); None for a closed run.
@@ -2688,6 +2758,19 @@ fn slide_keeps(c: &drift_core::Constraint, line: EntityId) -> bool {
         C::Symmetric { a, b, axis } => axis == line && a != line && b != line,
         _ => false,
     }
+}
+
+/// The ends a solve with this `lowering` holds on the walls they meet, where relations hold
+/// either (see `drift_geom::walls::lower`): they are where it put them.
+fn ends_solved(lowering: Option<&drift_solver::Lowering>) -> HashSet<EntityId> {
+    use drift_solver::Lowered;
+    let extra = lowering.into_iter().flat_map(|l| &l.extra);
+    extra
+        .filter_map(|x| match x {
+            Lowered::Relation(drift_core::Constraint::PointOnCurve { point, .. }) => Some(*point),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether relation `c` on a line still holds when the line moves across, keeping its

@@ -1209,8 +1209,8 @@ impl Editor {
     /// lifted (they can't hold at an arbitrary angle) and returned, so a quarter-turn can put
     /// them back; fixed points are re-fixed where they land. Where only one of two T-joined
     /// walls turns, it stays where the turn puts it: the other, if it is the one that ends
-    /// there, stretches to reach it, and if not they part (#985). Returns false if the solve
-    /// conflicts.
+    /// there, stretches to reach it, and if not they part (#985), unless relations want them
+    /// elsewhere ([`solve_turned`](Self::solve_turned)). Returns false if the solve conflicts.
     pub fn rotate_geometry(
         &mut self,
         ids: &[EntityId],
@@ -1288,7 +1288,7 @@ impl Editor {
         self.put_back(&locked);
         let dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
         let held = |p: EntityId| is_locked(p) || !scope.contains(&p);
-        let ok = self.solve_turned(points, &dragged, &teed, held, &scope) || {
+        let ok = self.solve_turned(points, &teed, held, &scope) || {
             let report = self.solve_in(&dragged, scope.clone());
             !self.new_conflicts(&report)
         };
@@ -1297,14 +1297,16 @@ impl Editor {
         (ok, removed)
     }
 
-    /// Solve `scope` with `points` turned, keeping them where they are, and the `teed` ends of
-    /// walls with them (see [`follow_turned_hosts`](Self::follow_turned_hosts)). False, with
-    /// all as it was, where that conflicts: a wall kept square to the one it ends on, say, when
-    /// only one of them turned.
+    /// Solve `scope` with `points` turned, the walls joined to them at the `teed` ends settled
+    /// first (see [`follow_turned_hosts`](Self::follow_turned_hosts)). That goes by where the
+    /// turn puts things, so it is only good if the solve leaves them there: no conflict, what was
+    /// turned where the turn put it, a wall it turned away from where it was, and no other wall
+    /// off the one it ends on. Relations may want something else (a wall kept square to the one
+    /// it ends on, when only one of them turned, or an end that is fixed): then this is false,
+    /// with all as it was, the joins too, for the relations and the joins to be solved together.
     fn solve_turned(
         &mut self,
         points: &BTreeSet<EntityId>,
-        dragged: &[Param],
         teed: &[TeedEnd],
         held: impl Fn(EntityId) -> bool,
         scope: &std::rc::Rc<HashSet<EntityId>>,
@@ -1317,16 +1319,32 @@ impl Editor {
             .iter()
             .filter_map(|t| Some((t.wall, self.doc.wall(t.wall)?.clone())))
             .collect();
-        let brought = self.follow_turned_hosts(teed, points, held);
+        let hosts = self.hosts_of_turned(teed, points);
+        let brought = self.follow_turned_hosts(teed, points, held, scope);
+        let stay: Vec<(EntityId, DVec2)> = (points.iter().copied().chain(hosts))
+            .filter_map(|p| Some((p, self.doc.point(p).ok()?)))
+            .collect();
+        // (An end that can't be brought may come away from the wall that turned.)
+        let left: HashSet<EntityId> = (teed.iter().map(|t| t.point))
+            .filter(|p| !points.contains(p) && !brought.contains(p))
+            .collect();
         let options = SolveOptions {
-            dragged: dragged.to_vec(),
+            dragged: points.iter().copied().flat_map(Param::point).collect(),
             carried: brought.into_iter().flat_map(Param::point).collect(),
             scope: Some(scope.clone()),
             lowering: self.lowering(),
             ..Default::default()
         };
         let report = drift_solver::solve(&mut self.doc, &options);
-        if !self.new_conflicts(&report) {
+        let stayed = |&(p, was): &(EntityId, DVec2)| {
+            let near =
+                drift_core::tolerance::NEAR * drift_core::tolerance::scale(was.abs().max_element());
+            self.doc.point(p).is_ok_and(|at| at.distance(was) <= near)
+        };
+        if !self.new_conflicts(&report)
+            && stay.iter().all(stayed)
+            && self.tees_still_meet(scope, options.lowering.as_deref(), &left)
+        {
             return true;
         }
         self.restore_geometry(&start);

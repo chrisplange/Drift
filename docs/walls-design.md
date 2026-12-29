@@ -537,9 +537,10 @@ One function, `drift_geom::walls::node(ends) -> Vec<Corner>`, covers every case:
    `seg` (or on the curve), clamped to it. That is topology-like behaviour, as shared points
    are, not a relation. If the end is in a constrained scope, the lowered relations handle it
    (§4.2), but for a turn of only one of the two walls: what is turned stays where it is put,
-   so the end goes to its host first, or lets go of it (#985). If the host is deleted, or the
-   end is pulled clear of it (further than the host's half thickness plus the snap tolerance),
-   `tee` or `against` is cleared and the end caps.
+   so the end goes to its host first, or lets go of it (#985). Where relations won't have
+   that, they are solved with the join as in any edit. If the host is deleted, or the end is
+   pulled clear of it (further than the host's half thickness plus the snap tolerance), `tee`
+   or `against` is cleared and the end caps.
 5. **A wall drawn along another** (overlapping and parallel) doesn't join, and the notice
    offers to merge them into one run.
 6. **Welding.** Joins need shared point ids. A pasted, imported or scripted wall whose end

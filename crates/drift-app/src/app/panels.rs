@@ -1411,7 +1411,9 @@ impl DriftApp {
                 C::ZoomToSelection,
                 C::ZoomPrintSize,
             ] {
-                self.checked_menu_item(ui, command);
+                if self.menu_has(command) {
+                    self.checked_menu_item(ui, command);
+                }
             }
             ui.separator();
             // (The canvas's own switches: none of them shows anything on a sheet, whose

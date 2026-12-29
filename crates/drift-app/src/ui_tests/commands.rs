@@ -170,6 +170,7 @@ fn menus_leave_out_what_the_canvas_cannot_do() {
     assert!(has(&mut h, "File", "Insert block from file…"));
     assert!(!has(&mut h, "Draw", "3-point arc"));
     assert!(!has(&mut h, "View", "Grid"));
+    assert!(!has(&mut h, "View", "Zoom to selection"));
     assert!(has(&mut h, "View", "Sheet guides"));
     // Nothing of these works on a sheet: their names stay, greyed.
     for menu in ["Build", "Modify"] {

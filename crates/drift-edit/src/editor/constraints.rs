@@ -63,6 +63,11 @@ enum Shapes {
 /// and the first solve stands.
 const FLUNG: f64 = 3.0;
 
+/// Within how many times its length a line still counts as having kept it, when a solve that
+/// keeps nothing in place is weighed against one that flung a line (see
+/// [`Editor::better_not_kept`]).
+const KEPT_LENGTH: f64 = 1.01;
+
 /// How many times an edit that grew a round nothing lets grow is solved again with the
 /// rounds it grew pinned (see [`Editor::hold_held_rounds`]).
 const HOLD_TRIES: usize = 3;
@@ -140,7 +145,7 @@ impl Editor {
         if !constraints.is_empty() && constraints.iter().all(|c| self.fixes_in_place(c)) {
             return self.add_fixes(label, constraints);
         }
-        let before = self.analysis().clone();
+        let mut before = self.analysis().clone();
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         // A gap between circles holds them concentric too, in the same step, where nothing
         // does yet: picked with centres that merely sit together, they would otherwise drift
@@ -149,8 +154,10 @@ impl Editor {
         for c in constraints {
             if let Constraint::RadialGap { a, b, .. } = *c
                 && !self.centres_held_together(a, b, &all)
-                && !self.implied(Constraint::Concentric { a, b })
+                && let Some(repeated) = self.repeats(Constraint::Concentric { a, b })
             {
+                // (What of it the drawing holds already isn't the gap's to be refused for.)
+                before.dependent_equations += repeated;
                 all.push(Constraint::Concentric { a, b });
             }
         }
@@ -221,22 +228,26 @@ impl Editor {
         false
     }
 
-    /// Whether relation `c`, met as drawn, holds nothing the drawing doesn't already: added,
-    /// the analysis finds it redundant (two centres each fixed at one spot are concentric
-    /// already, #523). The drawing is left as it was.
-    fn implied(&mut self, c: Constraint) -> bool {
+    /// How many of relation `c`'s equations the drawing holds already, with `c` met as drawn;
+    /// None where it holds them all, so that `c` would add nothing (two centres each fixed at
+    /// one spot are concentric already, #523). Centres held only level with each other can
+    /// still come apart sideways: Concentric adds that. The drawing is left as it was.
+    fn repeats(&mut self, c: Constraint) -> Option<usize> {
         let analyze = |ed: &Self| drift_solver::analyze_with(&ed.doc, ed.lowering().as_deref());
         // (As it is now: inside a script's batch it may have changed since the last sync.)
         let base = analyze(self);
         self.doc.begin();
-        let implied = self.doc.add_constraint(c).is_ok() && {
-            let with = analyze(self);
-            with.converged
-                && (with.dependent_equations > base.dependent_equations
-                    || with.redundant.iter().any(|r| !base.redundant.contains(r)))
+        let repeated = match self.doc.add_constraint(c) {
+            Ok(_) => {
+                let with = analyze(self);
+                let adds_nothing = with.converged && with.dof == base.dof;
+                (!adds_nothing)
+                    .then(|| (with.dependent_equations).saturating_sub(base.dependent_equations))
+            }
+            Err(_) => Some(0),
         };
         self.doc.rollback();
-        implied
+        repeated
     }
 
     /// Fix geometry where it is (one undoable step), pinning only what is still free (#203):
@@ -625,9 +636,98 @@ impl Editor {
                 bits(&whole_left) == bits(&left),
                 "the keeping try's geometry, whole drawing and its part"
             );
-            return taken;
+            return taken
+                && !self.better_not_kept(ids, named, keep, degenerate_before, saved, shapes);
         }
         self.keep_in_place_in(ids, named, keep, degenerate_before, saved, shapes, false)
+            && !self.better_not_kept(ids, named, keep, degenerate_before, saved, shapes)
+    }
+
+    /// After constraints `ids` were met with an element kept in place: whether that flung a
+    /// line they don't name (past [`FLUNG`] times its length, or under that share of it)
+    /// where the solve without it (or, for a size, with another of those it names kept in its
+    /// stead) leaves every such line its length. An active wall squared
+    /// to one leg of an L left the other leg 18 m long from 4, and the plain solve turned
+    /// both walls and stretched nothing (the late review of #860). True with the drawing as
+    /// that solve left it; else it is left as it was kept. (Not by which moves less: keeping
+    /// one always moves the other farther than the two sharing the change. And not where the
+    /// plain solve stretches such a line too: an Equal side's opposite follows it, kept or
+    /// not. A typed radius has its own rule: `went_past_the_change`.)
+    fn better_not_kept(
+        &mut self,
+        ids: &[ConstraintId],
+        named: &HashSet<EntityId>,
+        keep: EntityId,
+        degenerate_before: &[EntityId],
+        saved: &Geometry,
+        shapes: Shapes,
+    ) -> bool {
+        if !self.sized_rounds(ids).is_empty() {
+            return false;
+        }
+        // (A face's centreline is what a relation on it names.)
+        let centres = drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied());
+        let mut asked = named.clone();
+        asked.extend(centres.values().map(|(centre, _)| *centre));
+        if !self.resized_a_line(saved, &asked, FLUNG) {
+            return false;
+        }
+        let kept = self.points_and_circles();
+        self.restore_geometry(saved);
+        let report = self.solve_new_constraints(ids, named.clone(), None, shapes);
+        if !self.new_conflicts(&report)
+            && !self.unfinished(&report)
+            && !self.new_degeneracy(degenerate_before)
+            && !self.left_a_sliver(saved)
+            && !self.resized_a_line(saved, &asked, KEPT_LENGTH)
+        {
+            return true;
+        }
+        self.restore_geometry(saved);
+        // (Not for relations: Equal to a longer active line, met by shortening that one
+        // instead, would stretch nothing either.)
+        let mut others: Vec<EntityId> = if self.only_relations(ids) {
+            Vec::new()
+        } else {
+            (named.iter())
+                .map(|e| centres.get(e).map_or(*e, |(centre, _)| *centre))
+                .filter(|e| *e != keep)
+                .collect()
+        };
+        others.sort_unstable();
+        others.dedup();
+        for other in others {
+            if self.keep_in_place_in(ids, named, other, degenerate_before, saved, shapes, false)
+                && !self.left_a_sliver(saved)
+                && !self.resized_a_line(saved, &asked, KEPT_LENGTH)
+            {
+                return true;
+            }
+            self.restore_geometry(saved);
+        }
+        self.restore_geometry(&kept);
+        false
+    }
+
+    /// Whether a line not in `asked` is now over `times` its length in `saved`, or under that
+    /// share of it.
+    fn resized_a_line(&self, saved: &Geometry, asked: &HashSet<EntityId>, times: f64) -> bool {
+        let was: HashMap<EntityId, DVec2> = saved.points.iter().copied().collect();
+        self.doc.iter().any(|(id, e)| match e.kind {
+            EntityKind::Line { a, b } if !asked.contains(&id) => {
+                let (Some(a0), Some(b0), Ok(a1), Ok(b1)) = (
+                    was.get(&a),
+                    was.get(&b),
+                    self.doc.point(a),
+                    self.doc.point(b),
+                ) else {
+                    return false;
+                };
+                let (l0, l1) = (a0.distance(*b0), a1.distance(b1));
+                l0 > 0.0 && (l1 > times * l0 || l1 * times < l0)
+            }
+            _ => false,
+        })
     }
 
     /// [`keep_in_place`](Self::keep_in_place); `whole`: solved over the whole drawing, as

@@ -788,6 +788,130 @@ impl Editor {
         (!report.converged
             && (report.unwritten || self.new_conflict_named(report) || self.newly_failing(report)))
             || self.left_a_gap_unmet()
+            || self.left_a_wall_no_room()
+            || self.asks_too_tight_a_wall()
+    }
+
+    /// Whether the edit set a radius on a curved wall's face that would put its centreline
+    /// through its centre: that is lowered to nothing, so the solve passes it over and it was
+    /// taken with the wall left as it was. One already so (in a file) blocks nothing.
+    fn asks_too_tight_a_wall(&self) -> bool {
+        if !self.doc.has_walls() {
+            return false;
+        }
+        let sizes = |id: &ConstraintId| {
+            !self.doc.is_driven(*id)
+                && matches!(
+                    self.doc.constraint(*id),
+                    Some(Constraint::Radius { .. } | Constraint::Diameter { .. })
+                )
+        };
+        // (A wall made thicker asks it of every radius on it.)
+        let (walls, _) = self.doc.walls_and_paths_touched_in_transaction();
+        let thicker = walls.into_iter().any(|w| {
+            let offsets = |w: Option<&drift_core::Wall>| w.map(drift_core::Wall::offsets);
+            offsets(self.doc.wall(w)) != offsets(self.doc.wall_before_transaction(w).as_ref())
+        });
+        let asked: Vec<ConstraintId> = if thicker {
+            self.doc.constraints().map(|(id, _)| id).collect()
+        } else {
+            self.doc.constraints_touched_in_transaction()
+        };
+        asked.iter().filter(|id| sizes(id)).any(|id| {
+            self.doc.constraint(*id).is_some_and(|c| {
+                matches!(
+                    drift_geom::walls::lower::lower_constraint(&self.doc, c),
+                    Some(Err(why)) if why == drift_geom::walls::lower::TOO_TIGHT
+                )
+            })
+        })
+    }
+
+    /// Whether a size on a curved wall (a driving radius, diameter or gap, on its centreline
+    /// or a face of it) leaves it no room inside: its inner face at or through its centre. The
+    /// wall can't be made then, and was left drawn as before with the new size on it (the late
+    /// review of #860). Only where the edit left it so: a wall without room before it is the
+    /// drawing's, and blocks nothing.
+    fn left_a_wall_no_room(&self) -> bool {
+        self.doc.walls().any(|(id, wall)| {
+            let Some(path) = self.doc.path(wall.centre) else {
+                return false;
+            };
+            // (Hardly ever: no arc is as tight as its wall is thick, and nothing more is read.)
+            let tight = |c: &EntityId| {
+                matches!(
+                    self.doc.get(*c).map(|e| e.kind),
+                    Some(EntityKind::Arc { .. })
+                ) && drift_solver::radius_of(&self.doc, *c)
+                    .is_some_and(|r| r <= wall.thickness * (1.0 + 1e-6))
+            };
+            if !path.curves.iter().any(tight) {
+                return false;
+            }
+            let Ok((segs, ..)) = drift_geom::walls::regen::centreline(&self.doc, wall) else {
+                return false;
+            };
+            let was = self.doc.wall_before_transaction(id);
+            path.curves
+                .iter()
+                .zip(&segs)
+                .enumerate()
+                .any(|(k, (&arc, seg))| {
+                    let drift_geom::walls::Seg::Arc { radius, ccw, .. } = *seg else {
+                        return false;
+                    };
+                    let room = |w: &drift_core::Wall, radius: f64| {
+                        // (Turning left, counter-clockwise, the left face is towards the centre.)
+                        let (left, right) = w.offsets();
+                        let inner = if ccw {
+                            left.max(right)
+                        } else {
+                            -left.min(right)
+                        };
+                        // (Past what a solve leaves over: a size for no room at all can land a hair
+                        // inside it.)
+                        radius - inner > 1e-6 * w.thickness.max(1.0)
+                    };
+                    !room(wall, radius)
+                        && was
+                            .as_ref()
+                            .is_none_or(|w| self.arc_radius_before(arc).is_none_or(|r| room(w, r)))
+                        && self.sized_on_wall(wall, k, arc)
+                })
+        })
+    }
+
+    /// An arc's radius as the open transaction began, if it was there.
+    fn arc_radius_before(&self, arc: EntityId) -> Option<f64> {
+        let at = |p| match self.doc.entity_before_transaction(p)?.kind {
+            EntityKind::Point(at) => Some(at),
+            _ => None,
+        };
+        match self.doc.entity_before_transaction(arc)?.kind {
+            EntityKind::Arc { center, start, .. } => Some(at(center)?.distance(at(start)?)),
+            _ => None,
+        }
+    }
+
+    /// Whether a driving radius, diameter or gap names centreline arc `arc`, segment `seg` of
+    /// `wall`, or a face made along it.
+    fn sized_on_wall(&self, wall: &drift_core::Wall, seg: usize, arc: EntityId) -> bool {
+        let faces = (wall.made.curves.iter())
+            .filter(|(key, _)| usize::from(key.seg) == seg)
+            .map(|(_, id)| *id);
+        std::iter::once(arc).chain(faces).any(|e| {
+            self.doc.constraints_on(e).any(|c| {
+                !self.doc.is_driven(c)
+                    && matches!(
+                        self.doc.constraint(c),
+                        Some(
+                            Constraint::Radius { .. }
+                                | Constraint::Diameter { .. }
+                                | Constraint::RadialGap { .. }
+                        )
+                    )
+            })
+        })
     }
 
     /// Whether a gap between circles isn't what it says: a solve that needs a circle's radius
@@ -919,9 +1043,11 @@ impl Editor {
         self.explode_copies_in_block_edit();
         self.adopt_into_open_group();
         self.make_new_curves_construction();
-        // Joined ends shared a point after the solve: what driven dimensions measure moved.
-        // (Never an end relations hold: see `share_joined_points`.)
-        if self.follow_walls() {
+        // What driven dimensions measure moved: the walls' faces were made again after the
+        // solve (a gap read on them made driving held its size from before), and joined ends
+        // may have come to share a point. (Never an end relations hold: see
+        // `share_joined_points`.)
+        if self.follow_walls() || self.doc.has_walls() {
             self.refresh_driven();
         }
         // (After the walls: a cut or rounded centreline's new pieces are the wall's now.)

@@ -382,12 +382,12 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
         },
         ToolSpec {
             name: "add_walls",
-            description: "Add walls, as Drift's Wall tool makes them: each runs along `points` and has faces, joins and a fill of its own; one undo step. Prefer the script's `room` and `wall`, which use this. `thickness` may use variables. `side`: which side of the line the wall lies on, going along it (default centre). `closed`: a ring, as round a room. An end on another wall's centreline joins it. Returns each wall's id (w..), its centreline curves and points: relate and dimension those, or the wall's faces, to other walls only.",
+            description: "Add walls, as Drift's Wall tool makes them: each runs along `points` and has faces, joins and a fill of its own; one undo step. Prefer the script's `room` and `wall`, which use this. `thickness` and `height` may use variables; a wall without a `height` is as high as the drawing's walls. `side`: which side of the line the wall lies on, going along it (default centre). `closed`: a ring, as round a room. An end on another wall's centreline joins it. Returns each wall's id (w..), its centreline curves and points: relate and dimension those, or the wall's faces, to other walls only.",
             schema: object(
                 json!({
                     "walls": { "type": "array", "items": { "type": "object", "properties": {
                         "points": { "type": "array", "items": point_ref() }, "closed": { "type": "boolean" },
-                        "thickness": value(), "side": { "type": "string", "enum": ["centre", "left", "right"] },
+                        "thickness": value(), "height": value(), "side": { "type": "string", "enum": ["centre", "left", "right"] },
                         "layer": layer, "with_layer_of": { "type": "array", "items": { "type": "string" }, "description": "Walls (w..): if the new one joins one of these, it goes on that one's layer instead, unless that is locked, so that no line parts them (`on_layer_of` in the result says which; `parted_from` those it joins on other layers)" }, "auto_relations": { "type": "boolean", "description": "Level or plumb relations for lines within 3 degrees (default true)" }
                     }, "required": ["points", "thickness"] } }
                 }),
@@ -397,10 +397,11 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
         },
         ToolSpec {
             name: "set_walls",
-            description: "Change walls' thickness, which side of their line they lie on, or their fill; one undo step.",
+            description: "Change walls' thickness, their height (null: as high as the drawing's walls), which side of their line they lie on, or their fill; one undo step.",
             schema: object(
                 json!({
                     "ids": ids("Wall ids (w..)"), "thickness": value(),
+                    "height": { "anyOf": [value(), { "type": "null" }] },
                     "side": { "type": "string", "enum": ["centre", "left", "right"] },
                     "fill": object(json!({
                         "kind": { "type": "string", "enum": ["solid", "paper", "hatch", "none"] },
@@ -414,13 +415,13 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
         },
         ToolSpec {
             name: "add_openings",
-            description: "Add doors, windows and plain openings in walls, drawn with their symbols; one undo step. Prefer the script's `door`, `window` and `opening`, which use this. `width` is the door or window itself: the cut is wider by its frame. `at`: \"centred\" on the segment (the default), or {from: start|end of the segment, offset: to the nearer jamb}, or {from, between: [a, b]} to centre it between two distances from that end. `hinge`: the jamb a door turns on, nearer the segment's start or end; `swing`: the side of the wall a door opens to (a window's room side), going along the segment. Lengths may use variables. Returns each opening's id (o..), cut and jambs.",
+            description: "Add doors, windows and plain openings in walls, drawn with their symbols; one undo step. Prefer the script's `door`, `window` and `opening`, which use this. `width` is the door or window itself: the cut is wider by its frame. `at`: \"centred\" on the segment (the default), or {from: start|end of the segment, offset: to the nearer jamb}, or {from, between: [a, b]} to centre it between two distances from that end. `hinge`: the jamb a door turns on, nearer the segment's start or end; `swing`: the side of the wall a door opens to (a window's room side), going along the segment. `sill`: how far over the floor it starts (left out: a door stands on the floor, a window's isn't known). Lengths may use variables. Returns each opening's id (o..), cut and jambs.",
             schema: object(
                 json!({
                     "openings": { "type": "array", "items": { "type": "object", "properties": {
                         "kind": { "type": "string", "enum": ["door", "window", "opening"] },
                         "wall": id("Wall id (w..)"), "segment": { "type": "integer", "description": "Which segment of the wall's centreline, from 0 (the default)" },
-                        "width": value(),
+                        "width": value(), "sill": value(),
                         "at": { "anyOf": [{ "type": "string", "enum": ["centred"] }, object(json!({
                             "from": { "type": "string", "enum": ["start", "end"] }, "offset": value(),
                             "between": { "type": "array", "items": value() }

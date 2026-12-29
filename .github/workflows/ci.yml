@@ -49,8 +49,29 @@ jobs:
             cargo clippy --target wasm32-unknown-unknown -p "$crate"
           done
 
+  # On main only: whether the macOS tests already passed on exactly these contents, on the
+  # pull request just merged (scripts/already_tested.py says when that counts).
+  tested:
+    name: Already tested on macOS
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      macos: ${{ steps.look.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/already_tested.py
+
   test:
     name: Test (${{ matrix.os }})
+    # A pull request skips `tested`, and if that job fails the tests all run.
+    needs: tested
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -58,8 +79,9 @@ jobs:
     # ubuntu-latest became Ubuntu 26.04 (Mesa 26.0.8), where drift-app's UI tests segfault
     # under lavapipe (#450). Run them on 24.04 until that is fixed; the check keeps its name.
     # The repository variable MACOS_CI_RUNNER sends the macOS tests to a self-hosted Mac instead
-    # (docs/releasing.md); the check keeps its name.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os == 'macos-latest' && vars.MACOS_CI_RUNNER || matrix.os }}
+    # (docs/releasing.md); the check keeps its name. Where they already passed on the same
+    # contents, the check only says so, from Linux, and takes no Mac.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os == 'macos-latest' && (needs.tested.outputs.macos && 'ubuntu-24.04' || vars.MACOS_CI_RUNNER) || matrix.os }}
     env:
       # The UI and smoke tests fail without a graphics adapter instead of skipping. Each test
       # log says which adapter they rendered on: lavapipe on Linux, WARP on Windows, Metal on
@@ -74,10 +96,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ matrix.os == 'macos-latest' && needs.tested.outputs.macos || '' }}
         run: |
           code=true
+          if [ -n "$TESTED" ]; then
+            code=false
+            echo "::notice::The macOS tests passed on $TESTED, which has the same contents; not run again."
+          fi
           if [ "${{ github.event_name }}" = pull_request ] && command -v gh >/dev/null; then
-            files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only -R "${{ github.repository }}")
+            # (The list of files, not `gh pr diff`: GitHub refuses a diff over 20,000 lines. If the
+            # list can't be had, the tests run.)
+            files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --jq '.[].filename') || files=
             if [ -n "$files" ] && ! echo "$files" | grep -qv '\.md$'; then
               code=false
               echo "::notice::Only Markdown files changed; skipping the tests."
@@ -111,9 +140,10 @@ jobs:
         env:
           DRIFT_LOG_UI_TESTS: "1"
         run: cargo test --workspace
-      # The editor, edits and tools without a window (no GPU; also part of the line above).
-      - run: cargo test -p drift-edit
-        if: steps.changes.outputs.code == 'true'
+      # drift-edit's tests run in the line above. Built there, it gets features drift-app turns
+      # on, so check that it and its tests still build by themselves. One system is enough.
+      - run: cargo check -p drift-edit --all-targets
+        if: runner.os == 'Linux' && steps.changes.outputs.code == 'true'
       - name: Upload render test images
         if: always() && steps.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v4
@@ -147,23 +177,47 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s scripts/tests -v
 
-  # The add-on in a real Blender (the oldest it supports), headless. It downloads Blender, so
-  # it is optional: a failure to fetch it doesn't fail the build.
+  # The add-on in a real Blender, without a window: the oldest it supports (the manifest's
+  # blender_version_min) and a current one. Blender comes from PyPI, as the `bpy` module, and each
+  # release of it needs the Python it was built with. Both checks are required
+  # (scripts/protect-main.ps1), so their names give no patch version.
   blender-headless:
-    name: Blender add-on (headless Blender 4.2)
-    runs-on: ubuntu-latest
-    continue-on-error: true
+    name: Blender add-on (Blender ${{ matrix.blender }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blender: "5.0"
+            bpy: "5.0.1"
+            python: "3.11"
+          - blender: "5.3"
+            bpy: "5.3.1"
+            python: "3.13"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch Blender 4.2 LTS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      # On its own, so that a failure to get Blender isn't taken for a failing test.
+      - name: Install Blender ${{ matrix.bpy }} (not the test)
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libxxf86vm1 libxfixes3
-          curl -sSfL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
-      - name: Import, sweep, lathe and reload
-        run: >
-          "$RUNNER_TEMP/blender-4.2.0-linux-x64/blender" --background --factory-startup
-          --python-exit-code 1 --python integrations/blender/tests/blender_headless.py
+          install() {
+            sudo apt-get update -q &&
+            sudo apt-get install -y -q libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libxxf86vm1 libxfixes3 &&
+            python -m pip install --disable-pip-version-check "bpy==${{ matrix.bpy }}" &&
+            python -c "import bpy; print('Blender', bpy.app.version_string)"
+          }
+          for wait in 15 60 120 0; do
+            if install; then exit 0; fi
+            echo "::warning::Blender ${{ matrix.bpy }} could not be installed"
+            sleep "$wait"
+          done
+          echo "::error title=Blender could not be installed::The add-on was not tested. This is not a failing test: run the job again."
+          exit 1
+      - name: Test the add-on in Blender ${{ matrix.bpy }}
+        run: python integrations/blender/tests/run_headless.py
 
   deny:
     name: Licences and advisories

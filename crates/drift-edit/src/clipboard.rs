@@ -777,8 +777,14 @@ fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String
         drift_core::params::evaluate_text(doc, &eval, e, drift_core::Kind::Length)
             .is_ok_and(|v| (v.value - size).abs() <= 1e-9 * size.abs().max(1.0))
     };
+    let unmatched = |a: &Option<drift_core::Amount>| {
+        let expr = a.as_ref().and_then(|a| Some((a.expr.as_deref()?, a.value)));
+        expr.filter(|(e, size)| !gives(e, *size))
+            .map(|(e, _)| e.to_owned())
+    };
     let mut unlinked = Vec::new();
     let mut walls = Vec::new();
+    let mut heights = Vec::new();
     for (id, w) in doc.walls().filter(|(id, _)| !before.walls.contains(id)) {
         if let Some(e) = w
             .thickness_expr
@@ -787,6 +793,10 @@ fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String
         {
             unlinked.push(format!("wall thickness `{e}`"));
             walls.push(id);
+        }
+        if let Some(e) = unmatched(&w.height) {
+            unlinked.push(format!("wall height `{e}`"));
+            heights.push(id);
         }
     }
     let mut openings = Vec::new();
@@ -814,6 +824,11 @@ fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String
                 changed = true;
             }
         }
+        if let Some(e) = unmatched(&o.sill) {
+            unlinked.push(format!("opening sill `{e}`"));
+            o.sill = o.sill.map(|s| s.value.into());
+            changed = true;
+        }
         if changed {
             openings.push((id, o));
         }
@@ -828,6 +843,12 @@ fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String
     for id in walls {
         if let Some(mut w) = doc.wall(id).cloned() {
             w.thickness_expr = None;
+            let _ = doc.set_wall(id, w);
+        }
+    }
+    for id in heights {
+        if let Some(mut w) = doc.wall(id).cloned() {
+            w.height = w.height.map(|h| h.value.into());
             let _ = doc.set_wall(id, w);
         }
     }

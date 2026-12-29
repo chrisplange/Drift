@@ -74,6 +74,10 @@ The **Inspector** shows the same and more:
   follows it). The width grows about the opening's middle; the leaf keeps its frame.
 - **Height** and **Leaf** (read only): the type's height, and the leaf width when it differs
   from the opening.
+- **Sill**: how far over the floor the opening starts, a length or an expression of variables. Left
+  empty, a door or a plain opening stands on the floor, and a window's sill isn't known. With
+  the sill and the height known, **Head** says how high the top is. Pick several openings to give
+  them one sill.
 - **Opens**: the four ways round; **Flip hinge**, **Flip side**, **Centre** and **Delete**.
 - **Size set**: which sizes this drawing uses (also on the tool's bar).
 

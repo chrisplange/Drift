@@ -318,6 +318,10 @@ impl DriftApp {
             Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
             Command::BlenderLink => self.toggle_blender_link(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::OpenInBlender => self.open_in_blender(),
+            #[cfg(target_arch = "wasm32")]
+            Command::OpenInBlender => {}
             Command::ExportModelSvg => self.export_model(&painter, false),
             Command::ExportModelAi => self.export_model_ai(&painter),
             Command::ExportModelPdf => self.export_model(&painter, true),
@@ -430,6 +434,7 @@ impl DriftApp {
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
+            Command::UpdateModelViews => self.start_model_update(),
             Command::LinkedFiles => {
                 self.show_linked_files = true;
                 self.drawing.links.look_soon();

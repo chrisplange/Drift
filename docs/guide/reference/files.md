@@ -131,6 +131,7 @@ session, so the next start is fresh.
 handle gives an error and leaves the drawing as it was. See [Underlays and DXF import](../tutorials/11-underlays-and-dxf.md). Binary DXF isn't read. |
 | Import | `.drift`, DWG, DXF as a block | The whole drawing as one block, or a block in it: **File → Insert block from file…**. See [Blocks as files](../tutorials/07-blocks.md#blocks-as-files). |
 | Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
+| Import | OBJ, STL as views on a sheet (experimental) | Turn it on in **Preferences → Experimental**. **File → Import…** asks which views and sections to draw. When the model has changed, **File → Update 3D views…** changes those views in place: dimensions and notes stay on the lines that are still there, and what can't be kept is listed before anything changes. Lines are told by where they are, so check the dimensions that matter. |
 | Import | `.drift`, DWG, DXF as a linked file (XREF) | A block that follows its file, and is drawn again when the file is saved again: **File → Link a file…**; **File → Linked files…** lists them. Desktop. See [Link a file](../tutorials/07-blocks.md#link-a-file-so-the-block-follows-it). |
 | Import | A newer version of a file already in the drawing | In the place of the old one: **Replace file…** on an underlay in the **Layers** panel ([Underlays](../tutorials/11-underlays-and-dxf.md#when-a-revised-plan-arrives)), **Replace from file…** on a block ([Blocks](../tutorials/07-blocks.md#replace-a-block-with-a-newer-version)). |
 | Import | SVG, PDF, Illustrator (`.ai`) | As geometry or an underlay, at a drawing scale (found from its dimensions where it can be) or calibrated: **File → Import…**. See [Part 3](../tutorials/11-underlays-and-dxf.md#part-3-import-svg-pdf-and-illustrator-artwork). A PDF's vector drawing comes in as curves; a scanned PDF, which has none, comes in as its picture (an underlay). |
@@ -147,7 +148,8 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
 | Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
-| Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). See below. |
+| Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
+| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the Drift Profiles add-on. See below. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).
@@ -195,10 +197,55 @@ drawing's coordinates. It holds:
   copy's own values, with the type they change).
 - `copies`: each copy's block, place, angle, scale, mirroring and layer.
 - `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
-  kind, mark, width, height and the two stretches of wall face it took out.
-- `held`: walls that can't be made as they are just now, which Blender leaves as they were.
+  kind, mark, width, height and the two stretches of wall face it took out, with the rooms on either side
+  of it. A door or a window also has a `symbol`: its family, type and layer, its leaf and jamb sizes, its
+  hand and the face it swings to, and where it stands: the hinge jamb on that face, the angle of the wall
+  there (a curved wall's chord), whether it is mirrored, and the opening's width and depth.
+  `faces` says which faces are inside (`i`) and which outside (`o`), a letter for each piece of each
+  outline and one for each of an opening's two stretches: a face is inside where it bounds a room or an
+  area the walls close round. Where the drawing says how high things are, an opening has its `sill`, and a
+  run with walls that have a height of their own has those in `heights`, with the `walls` round each
+  outline and `of`, whose face each piece of it is. `fill` is the color of a solid wall fill that has a
+  color of its own.
+- `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
+  it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
+- `marks`: each section and elevation mark's id and points (a section's cutting line with its jogs, or
+  where an elevation mark stands), and each way it looks: the angle in degrees, the number and sheet it
+  reads, and the id of the view it points at. Marks have no depth in Drift. The add-on reads these but
+  makes nothing of them yet. (Drift draws the model at them when it
+  [comes back](../tutorials/16-plans-in-blender.md#back-in-drift-sections-and-elevations).)
+- `wall_height`: how high the drawing says its walls are.
+- `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which
+  Blender leaves as they were.
 
-Texts, dimensions, fills, underlays and sheets are left out.
+Texts, dimensions, fills, underlays, sheets and other annotations are left out, and so are the sections and
+elevations drawn from the model that comes back.
+
+## The model file from Blender
+
+With **Send Model to Drift** ticked for a plan in Blender, the add-on writes `Plan.drift-model.obj` beside the
+link file on each save of the .blend; see
+[Send the model from Blender](../tutorials/16-plans-in-blender.md#send-the-model-from-blender). It is an
+ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't, so
+Drift never asks its unit or which way is up, also when you import it by hand:
+
+```
+# Drift model 1
+# source: Plan.drift
+# unit: m
+# up: Z
+```
+
+- Coordinates are the drawing's own, x and y as in the drawing and z up, in meters whatever the scene's units
+  are, to a thousandth of a millimeter.
+- Each object has an `o` line with a name no other has, which is the same from save to save while the
+  object keeps its name in Blender. Block copies, doors and windows are written out as what they show.
+- `usemtl` names the material of the faces after it. One without a name means that those after it have none.
+- There are only vertices (`v`) and faces (`f`, of three corners or more), and no `.mtl` file. Faces go
+  counterclockwise seen from outside.
+
+It is written under a temporary name in the same folder and then renamed. One that would say the same is
+left alone.
 
 ## The clipboard
 

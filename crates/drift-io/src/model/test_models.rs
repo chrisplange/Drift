@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use drift_core::{DVec2, DVec3, Document};
 
 use super::{
-    CUT_LAYER, HATCH_LAYER, HIDDEN_LAYER, Ink, Mesh, VISIBLE_LAYER, ViewSet, add_to_document,
+    CUT_LAYER, HATCH_LAYER, HIDDEN_LAYER, Ink, Mesh, Model, VISIBLE_LAYER, ViewSet, add_to_document,
 };
 
 /// `set` in a drawing of its own, which has it as it is: as many curves as the set draws in each
@@ -154,4 +154,28 @@ pub fn together(parts: &[Mesh]) -> Mesh {
             .extend(part.triangles.iter().map(|t| t.map(|i| i + first)));
     }
     all.welded()
+}
+
+/// Parts, each with its name and its material's, by way of an OBJ file of them.
+pub fn obj(parts: &[(&str, &str, Mesh)]) -> Model {
+    Model::read("parts.obj", obj_text(parts).as_bytes()).unwrap()
+}
+
+/// The OBJ file of them, as Blender writes it.
+pub fn obj_text(parts: &[(&str, &str, Mesh)]) -> String {
+    let mut text = String::new();
+    let mut first = 1;
+    for (name, material, mesh) in parts {
+        text.push_str(&format!("o {name}\n"));
+        for v in &mesh.vertices {
+            text.push_str(&format!("v {} {} {}\n", v.x, v.y, v.z));
+        }
+        text.push_str(&format!("usemtl {material}\n"));
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| i + first);
+            text.push_str(&format!("f {a} {b} {c}\n"));
+        }
+        first += mesh.vertices.len() as u32;
+    }
+    text
 }

@@ -2436,6 +2436,38 @@ fn walls_and_openings_by_their_tools() {
             .walls()
             .all(|(_, w)| w.thickness == 150.0 && w.poche.is_none())
     );
+    // How high they are, by a formula too; null leaves one to the drawing's.
+    let v2 = ok(
+        &mut s,
+        "add_openings",
+        json!({ "openings": [{ "kind": "window", "wall": "w1", "segment": 3, "width": 900, "sill": "900 mm" }] }),
+    );
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "H", "value": "2700 mm" }] }),
+    );
+    ok(
+        &mut s,
+        "set_walls",
+        json!({ "ids": ["w1", "w2"], "height": "H - 100 mm" }),
+    );
+    ok(
+        &mut s,
+        "set_walls",
+        json!({ "ids": ["w2"], "height": null }),
+    );
+    let info = ok(&mut s, "drawing_info", json!({}));
+    assert_eq!(info["walls"][0]["height_mm"], 2600.0, "{info}");
+    assert!(info["walls"][1].get("height_mm").is_none(), "{info}");
+    assert_eq!(info["openings"][2]["sill_mm"], 900.0, "{info}");
+    let low = json!({ "ids": ["w1"], "height": 0 });
+    assert!(err(&mut s, "set_walls", low).contains("more than 0"));
+    ok(
+        &mut s,
+        "delete",
+        json!({ "ids": [v2["openings"][0]["id"]] }),
+    );
     let door = v["openings"][0]["id"].clone();
     ok(&mut s, "delete", json!({ "ids": [door] }));
     assert_eq!(s.editor.doc.openings().count(), 1);

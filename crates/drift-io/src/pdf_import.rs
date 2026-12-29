@@ -106,6 +106,11 @@ struct PageDrawing {
     soft_masks: bool,
     /// It has more than the reader takes, and was cut short.
     cut_short: bool,
+    /// An Illustrator file saved without its PDF copy has only a page saying so.
+    stands_in: bool,
+    /// What Illustrator keeps in the file for itself, where the page isn't all there is to
+    /// read: it is a stand-in, or has no layers.
+    own: Option<Result<Vec<u8>, String>>,
 }
 
 /// A run of text, in points on the upright page: where its baseline starts and ends, its
@@ -145,8 +150,11 @@ const MAX_GLYPH_POINTS: usize = 2_000_000;
 /// The layer what opaque fills hide comes in on (hidden).
 const COVERED: &str = "Covered by fills";
 
-/// Illustrator's stand-in page for a file saved without its PDF copy.
-const NO_PDF_CONTENT: &str = "without PDF Content";
+/// Whether text is from Illustrator's stand-in page for a file saved without its PDF copy.
+fn says_no_content(text: &str) -> bool {
+    const SAYS: &str = "without pdf content";
+    text.len() >= SAYS.len() && text.to_ascii_lowercase().contains(SAYS)
+}
 
 /// A painted path, in points on the upright page.
 #[derive(Clone)]
@@ -196,7 +204,9 @@ impl PdfPath {
 /// Read the curves of page `number` (1-based), as outlines to trace over.
 pub fn read_page(bytes: &[u8], number: u32) -> Result<PdfPage, String> {
     let page = read_drawing(bytes, number, true)?;
-    refuse_stand_in(&page)?;
+    if page.stands_in {
+        return own_page(&page);
+    }
     let mut prims = Vec::new();
     for path in &page.paths {
         // Filled shapes trace as their outlines, which are closed.
@@ -259,22 +269,116 @@ fn glyph_outlines(runs: &[GlyphRun]) -> (Vec<RefPrim>, usize) {
     (out, lost)
 }
 
-/// An Illustrator file saved without its PDF copy has only a page saying so.
-fn refuse_stand_in(page: &PageDrawing) -> Result<(), String> {
-    let stand_in = page.texts.iter().any(|t| {
-        t.text
-            .to_ascii_lowercase()
-            .contains(&NO_PDF_CONTENT.to_ascii_lowercase())
-    });
-    if stand_in {
-        Err(
-            "the Illustrator file was saved without its PDF copy: open it in Illustrator and \
-             save it again with \u{201c}Create PDF Compatible File\u{201d} on"
-                .into(),
-        )
-    } else {
-        Ok(())
+/// What an Illustrator file keeps for itself is read when its page can't be, or has lost its
+/// layers.
+impl PageDrawing {
+    /// The drawing of a file whose page is a stand-in, from Illustrator's own data.
+    fn own_artwork(&self, name: &str) -> Result<Artwork, String> {
+        const AGAIN: &str = "open it in Illustrator and save it again with \u{201c}Create PDF \
+                             Compatible File\u{201d} on";
+        const WITHOUT: &str = "the Illustrator file was saved without its PDF copy";
+        match &self.own {
+            None => Err(format!("{WITHOUT}: {AGAIN}")),
+            Some(own) => own
+                .as_deref()
+                .map_err(String::clone)
+                .and_then(|data| crate::ai::read_private(data, name, self.size))
+                .map_err(|why| {
+                    format!("{WITHOUT}, and what it has instead can't be read ({why}): {AGAIN}")
+                }),
+        }
     }
+
+    /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
+    /// earlier), from Illustrator's own data, if that has them and shows all the page does.
+    /// What a clipping mask hides comes in whole that way, which is easier to put right than
+    /// a drawing with all its layers in one; an image left out isn't.
+    fn layered_artwork(&self, name: &str) -> Option<Artwork> {
+        let data = self.own.as_ref()?.as_ref().ok()?;
+        let mut art = crate::ai::read_private(data, name, self.size).ok()?;
+        let whole = art
+            .skipped
+            .keys()
+            .all(|what| what == crate::ai::MASKS || what == crate::ai::HIDDEN);
+        if art.layers.len() < 2 || !whole {
+            return None;
+        }
+        art.note("Its layers are from Illustrator's own data: the file's PDF copy has none");
+        Some(art)
+    }
+}
+
+/// The page of a file that has only a stand-in for it, as outlines to trace over.
+fn own_page(page: &PageDrawing) -> Result<PdfPage, String> {
+    let mut art = page.own_artwork("Artwork")?;
+    // (As in a PDF, what is on a hidden layer doesn't show.)
+    let flags = std::mem::take(&mut art.layer_flags);
+    let shows = |layer: &str| flags.get(layer).is_none_or(|f| f.visible);
+    art.paths.retain(|p| shows(&p.layer));
+    art.texts.retain(|t| shows(&t.layer));
+    let in_points = |prims: Vec<RefPrim>| {
+        let k = 1.0 / drift_core::underlays::MM_PER_POINT;
+        prims
+            .into_iter()
+            .map(|p| match p {
+                RefPrim::Line(a, b) => RefPrim::Line(a * k, b * k),
+                RefPrim::Polyline(points) => {
+                    RefPrim::Polyline(points.into_iter().map(|p| p * k).collect())
+                }
+                other => other,
+            })
+            .collect()
+    };
+    let skipped = |what: &str| art.skipped.get(what).copied().unwrap_or(0);
+    Ok(PdfPage {
+        number: page.number,
+        pages: page.pages,
+        size: art.size / drift_core::underlays::MM_PER_POINT,
+        prims: in_points(crate::vector::outlines(&art)),
+        images: Vec::new(),
+        glyphs: in_points(crate::vector::text_outlines(&art)),
+        skipped_text: skipped(crate::ai::UNREAD_TEXT),
+        skipped_images: skipped(crate::ai::IMAGES),
+    })
+}
+
+/// What Illustrator keeps in a PDF page for itself: its own form of the drawing, in numbered
+/// pieces that are one file joined. `None`: the page has none.
+fn illustrator_data(doc: &Document, page: lopdf::ObjectId) -> Option<Result<Vec<u8>, String>> {
+    let private = doc
+        .get_dictionary(page)
+        .ok()?
+        .get_deref(b"PieceInfo", doc)
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get_deref(b"Illustrator", doc))
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get_deref(b"Private", doc))
+        .and_then(Object::as_dict)
+        .ok()?;
+    let mut data: Vec<u8> = Vec::new();
+    for k in 1.. {
+        let key = format!("AIPrivateData{k}");
+        let Ok(piece) = private
+            .get_deref(key.as_bytes(), doc)
+            .and_then(Object::as_stream)
+        else {
+            break;
+        };
+        let left = crate::ai::UNPACKED - data.len();
+        match piece.filters().unwrap_or_default()[..] {
+            [] if piece.content.len() <= left => data.extend(&piece.content),
+            [b"FlateDecode"] => {
+                match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&piece.content, left)
+                {
+                    Ok(unpacked) => data.extend(unpacked),
+                    Err(_) => return Some(Err("it can't be unpacked".into())),
+                }
+            }
+            [] => return Some(Err("it is too big".into())),
+            _ => return Some(Err("it is packed in a way Drift doesn't know".into())),
+        }
+    }
+    (!data.is_empty()).then_some(Ok(data))
 }
 
 /// Read page `number` (1-based) as artwork to edit: its paths with their strokes and fills
@@ -282,7 +386,12 @@ fn refuse_stand_in(page: &PageDrawing) -> Result<(), String> {
 /// named `name`.
 pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, String> {
     let page = read_drawing(bytes, number, false)?;
-    refuse_stand_in(&page)?;
+    if page.stands_in {
+        return page.own_artwork(name);
+    }
+    if let Some(art) = page.layered_artwork(name) {
+        return Ok(art);
+    }
     let mm = drift_core::underlays::MM_PER_POINT;
     let mut art = Artwork {
         size: page.size * mm,
@@ -518,6 +627,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         blending: false,
         soft_masks: false,
         cut_short: false,
+        stands_in: false,
     };
     let content = doc.get_page_content(page_id);
     let (resources, inherited_ids) = doc
@@ -546,7 +656,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         clips: vec![Rc::new(Clip::rect(DVec2::ZERO, size))],
     };
     reader.run(&content, state, &res, &mut Vec::new(), 0)?;
-    Ok(PageDrawing {
+    let mut page = PageDrawing {
         number,
         pages: count,
         size,
@@ -567,7 +677,14 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         blending: reader.blending,
         soft_masks: reader.soft_masks,
         cut_short: reader.cut_short,
-    })
+        stands_in: reader.stands_in,
+        own: None,
+    };
+    page.stands_in |= page.texts.iter().any(|t| says_no_content(&t.text));
+    if page.stands_in || (page.layer_order.is_empty() && count == 1) {
+        page.own = illustrator_data(&doc, page_id);
+    }
+    Ok(page)
 }
 
 /// The graphics state that painting uses.
@@ -815,6 +932,8 @@ struct Reader<'a> {
     blending: bool,
     soft_masks: bool,
     cut_short: bool,
+    /// It says the file has no PDF copy of its drawing.
+    stands_in: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -1195,6 +1314,8 @@ impl<'a> Reader<'a> {
                 hidden: false,
             });
         }
+        // (Seen or not: a small artboard shows little of the stand-in's text, or none.)
+        self.stands_in |= says_no_content(&text);
         if unreadable && font.unreadable {
             self.skipped_text += 1;
             return;

@@ -594,6 +594,241 @@ fn illustrator_files_that_are_odd_or_broken_come_in_or_fail_cleanly() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Illustrator (its own data in the PDF kind of file)
+
+/// A file saved without its PDF copy: a page that says so, and `pieces` as Illustrator's data.
+fn own_data(pieces: Vec<Stream>) -> Vec<u8> {
+    let content = b"BT /F1 12 Tf 10 100 Td (This file was saved without PDF Content.) Tj ET";
+    let bytes = pdf(content, A4, 0, |_| {
+        dictionary! { "Font" => dictionary! { "F1" => dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        } } }
+    });
+    let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let mut private = dictionary! { "NumBlock" => pieces.len() as i64 };
+    for (k, piece) in pieces.into_iter().enumerate() {
+        let id = doc.add_object(piece);
+        private.set(format!("AIPrivateData{}", k + 1), id);
+    }
+    let page = doc.get_pages()[&1];
+    doc.get_dictionary_mut(page).unwrap().set(
+        "PieceInfo",
+        dictionary! { "Illustrator" => dictionary! { "Private" => private } },
+    );
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn own_file(data: Vec<u8>) -> Vec<u8> {
+    own_data(vec![Stream::new(dictionary! {}, data)])
+}
+
+/// A text document: one story of two lines in one frame.
+const TEXT_TREE: &[u8] = b" /0 << /5 << /0 [ << /0 << /6 << /1 12.0 >> >> >> ] >> \
+    /6 << /0 [ << /0 << /5 << /0 2 >> >> >> ] >> \
+    /8 << /0 [ << /0 << /0 [ 7770.0 8488.0 ] /1 << /0 [ 0 0 1 1 2 2 3 3 ] >> \
+    /2 << /0 0 /2 [ 1.0 0.0 0.0 1.0 56.0 -56.0 ] /6 [ 0.0 0.9 ] >> >> >> ] >> >> \
+    /1 << /1 [ << /0 << /0 (one\rtwo\r) /5 << /0 [ << /0 << /0 0 >> /1 8 >> ] >> \
+    /6 << /0 [ << /0 << /0 0 >> /1 4 >> << /0 << /0 << /5 0 /6 << /1 6.0 \
+    /53 << /0 << /0 1 /1 [ 1 0 0 1 ] >> >> >> >> >> /1 4 >> ] >> >> \
+    /1 << /0 [ << /0 0 >> ] /2 [ << /99 /PC /6 [ << /99 /F /10 0 /0 << /0 [ 7770.0 8488.0 ] >> \
+    /6 [ << /99 /R /1 [ 0 0 100 100 ] /6 [ \
+    << /99 /L /6 [ << /99 /S /15 << /0 4 >> /6 [ << /99 /G /1 [ 0 -10 20 3 ] /5 [ 1 2 3 4 ] >> ] >> ] >> \
+    << /99 /L /0 << /0 [ 0 14 ] >> /6 [ << /99 /S /15 << /0 4 >> /6 [ << /99 /G /1 [ 0 -10 20 3 ] \
+    /21 << /0 [ 1 2 3 4 ] /1 [ 0 5 10 15 20 ] >> >> ] >> ] >> ] >> ] >> ] >> ] >> >> ] >> ";
+
+fn ascii85(bytes: &[u8]) -> String {
+    let mut out = String::from("%");
+    for chunk in bytes.chunks(4) {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let mut n = u32::from_be_bytes(word);
+        let mut digits = [0u8; 5];
+        for d in digits.iter_mut().rev() {
+            *d = b'!' + (n % 85) as u8;
+            n /= 85;
+        }
+        out.extend(digits.iter().take(chunk.len() + 1).map(|d| char::from(*d)));
+    }
+    out + "~>"
+}
+
+/// An Illustrator file whose layer shows a frame of a text document, among other things only
+/// newer files have.
+fn with_text(tree: &[u8]) -> Vec<u8> {
+    format!(
+        "%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 24.0\n%%Canvassize: 16383\n\
+         %AI3_Cropmarks: 0 0 200 200\n%AI3_TemplateBox: 100.5 99.5 100.5 99.5\n\
+         %AI5_ArtSize: 14400 14400\n%AI24_LargeCanvasScale: 1\n%%EndComments\n%%BeginSetup\n\
+         /AI11TextDocument : /ASCII85Decode ,\n{}\n;\n%%EndSetup\n%AI5_BeginLayer\n\
+         1 1 1 1 0 0 1 0 79 128 255 0 50 0 Lb\n(Text) Ln\n0 A\n0 Xw\n1 Xw\nu\n0 Xw\n\
+         0 0 m 5 5 L S\nU\n/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n0 /StoryIndex ,\n;\n\
+         %_%%BeginData: 8\nXI\nabcde\n%_%%EndData\n%%BeginData: 6\nXI\nabcdefgh\n%%EndData\n\
+         %AI17_Begin_Content_if_version_gt:24 4\n(((\n%AI17_Alternate_Content\n9 9 m 5 5 L S\n\
+         %AI17_End_Versioned_Content\n/SymbolInstance :\n(S) /SymbolRef ,\n;\nLB\n%%Trailer\n",
+        ascii85(tree)
+    )
+    .into_bytes()
+}
+
+const OWN_PLAIN: &[u8] = include_bytes!("fixtures/illustrator-2026.ai");
+const OWN_PACKED: &[u8] = include_bytes!("fixtures/illustrator-2026-packed.ai");
+
+#[test]
+fn a_text_document_made_by_hand_is_read() {
+    // (So that the ones below, which are this one broken, get as far as it does.)
+    let art = pdf_import::read_artwork(&own_file(with_text(TEXT_TREE)), 1, "art").unwrap();
+    let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["one", "two"], "{art:?}");
+    assert_eq!(art.paths.len(), 1);
+    assert_eq!(art.skipped.values().sum::<usize>(), 3, "{:?}", art.skipped);
+}
+
+#[test]
+fn illustrators_own_data_that_is_odd_or_broken_comes_in_or_fails_cleanly() {
+    let packed = |filter: Object, data: &[u8]| {
+        own_data(vec![Stream::new(
+            dictionary! { "Filter" => filter },
+            data.to_vec(),
+        )])
+    };
+    let zeros = |mark: &str, n: usize| {
+        let mut b = mark.as_bytes().to_vec();
+        b.extend(vec![0; n]);
+        own_file(b)
+    };
+    let tree = |t: String| own_file(with_text(t.as_bytes()));
+    let nested = |open: &str, n: usize| format!("/0 {}", open.repeat(n));
+    let strikes = " /1 << /1 [ << /0 << /0 (abc) >> /1 << /0 [ << /0 0 >> ] /2 ";
+    for (name, bytes) in [
+        ("no pieces", own_data(Vec::new())),
+        ("an empty piece", own_file(Vec::new())),
+        (
+            "not flate",
+            packed("FlateDecode".into(), b"not deflate at all"),
+        ),
+        ("a filter of no kind", packed(5.into(), b"x")),
+        (
+            "filters in a row",
+            packed(
+                vec!["ASCII85Decode".into(), "FlateDecode".into()].into(),
+                b"x",
+            ),
+        ),
+        (
+            "not zstandard",
+            own_file(b"%AI24_ZStandard_Data nor this".to_vec()),
+        ),
+        (
+            "zstandard, but cut",
+            own_file(b"%AI24_ZStandard_Data(\xB5/\xFD\x00X".to_vec()),
+        ),
+        ("zstandard of nothing", zeros("%AI24_ZStandard_Data", 5000)),
+        (
+            "a window of terabytes",
+            own_file(b"%AI24_ZStandard_Data(\xB5/\xFD\x00\xFF\x01\0\0".to_vec()),
+        ),
+        ("zlib of nothing", zeros("%AI12_CompressedData", 5000)),
+        (
+            "nothing drawn",
+            own_file(b"%!PS-Adobe-3.0 \n%%EndComments\n%%Trailer\n".to_vec()),
+        ),
+        ("no text document", own_file(with_text(b""))),
+        ("a tree not closed", tree("/0 << /1 [ << /2 (abc".into())),
+        ("a deep tree", tree(nested("<< /0 ", 100_000))),
+        ("a deep list", tree(nested("[ ", 100_000))),
+        (
+            "strikes in strikes",
+            tree(format!("{strikes} {}", "[ << /99 /R /6 ".repeat(20))),
+        ),
+        (
+            "a style on itself",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("<< /6 << /1 12.0", "<< /5 0 /6 << /2 1"),
+            ),
+        ),
+        (
+            "numbers of any size",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("7770.0", "1e308")
+                    .replace("/1 4", "/1 -4e300"),
+            ),
+        ),
+        (
+            "text on a path",
+            tree(String::from_utf8_lossy(TEXT_TREE).replace("/2 << /0 0", "/2 << /0 2")),
+        ),
+        (
+            "text on a path of no length",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("/2 << /0 0", "/2 << /0 2")
+                    .replace("0 0 1 1 2 2 3 3", "5 5 5 5 5 5 5 5"),
+            ),
+        ),
+        (
+            "a frame shown over and over",
+            own_file(
+                String::from_utf8_lossy(&with_text(TEXT_TREE))
+                    .replace(
+                        "/SymbolInstance :",
+                        &"/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n0 /StoryIndex ,\n;\n"
+                            .repeat(5000),
+                    )
+                    .into_bytes(),
+            ),
+        ),
+        (
+            "frames of no story",
+            own_file(
+                String::from_utf8_lossy(&with_text(TEXT_TREE))
+                    .replace("0 /StoryIndex", "-1 /StoryIndex")
+                    .replace("0 /FreeUndo", "1e300 /FreeUndo")
+                    .into_bytes(),
+            ),
+        ),
+        (
+            "data that never ends",
+            own_file(
+                [
+                    &b"%!PS-Adobe-3.0 \n%%EndSetup\n0 0 m 5 5 L S\n"[..],
+                    &b"%%BeginData: 3\nXI\n".repeat(20_000),
+                ]
+                .concat(),
+            ),
+        ),
+    ] {
+        survives(name, move || import_pdf(bytes));
+    }
+    // The pieces cut short, packed and not.
+    for (name, whole) in [("packed", OWN_PACKED), ("plain", OWN_PLAIN)] {
+        let doc = lopdf::Document::load_mem(whole).unwrap();
+        let data: Vec<u8> = (7..)
+            .map_while(|k| {
+                Some(
+                    doc.get_object((k, 0))
+                        .ok()?
+                        .as_stream()
+                        .ok()?
+                        .content
+                        .clone(),
+                )
+            })
+            .flatten()
+            .collect();
+        assert!(data.len() > 5000, "{name}");
+        for end in (0..data.len()).step_by(data.len() / 40) {
+            let cut = own_file(data[..end].to_vec());
+            survives(&format!("{name} cut at {end}"), move || import_pdf(cut));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // DXF
 
 fn dxf_doc(entities: &str, blocks: &str) -> String {
@@ -898,6 +1133,17 @@ proptest! {
         let (name, bytes) = &corpus[which % corpus.len()];
         let bytes = mutate(bytes.clone(), &edits);
         survives(name, move || import_ai(bytes));
+    }
+
+    #[test]
+    fn mutated_own_data_never_panics(which in 0usize..4, edits in edits()) {
+        let bytes = match which {
+            0 => mutate(OWN_PLAIN.to_vec(), &edits),
+            1 => mutate(OWN_PACKED.to_vec(), &edits),
+            2 => own_file(mutate(with_text(TEXT_TREE), &edits)),
+            _ => own_file(with_text(&mutate(TEXT_TREE.to_vec(), &edits))),
+        };
+        survives("own data", move || import_pdf(bytes));
     }
 
     #[test]

@@ -22,12 +22,6 @@ fn main() {
     };
     let mut web_options = eframe::WebOptions::default();
     let search = window.location().search().unwrap_or_default();
-    // `?bench` logs solver timings to the console at startup (works even in a hidden tab).
-    if search.contains("bench") {
-        for line in drift_app::run_benchmark() {
-            log::info!("solver benchmark: {line}");
-        }
-    }
     // `?backend=webgl` forces the WebGL2 fallback, for testing browsers without WebGPU.
     if search.contains("backend=webgl")
         && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
@@ -53,6 +47,30 @@ fn main() {
             return;
         };
 
+        let failed = |why: &str| {
+            if let Some(loading) = document.get_element_by_id("loading") {
+                loading.set_inner_html(why);
+            }
+        };
+
+        // The fonts drawings are set in are files beside this one, asked for by the page while
+        // this was on its way.
+        if let Err(err) = drift_app::fonts::load_fonts().await {
+            log::error!("Drift failed to start: {err}");
+            failed(
+                "<p>Drift failed to start: its fonts didn't load.</p>\
+                 <p>Check your connection and reload the page.</p>",
+            );
+            return;
+        }
+
+        // `?bench` logs solver timings to the console at startup (works even in a hidden tab).
+        if search.contains("bench") {
+            for line in drift_app::run_benchmark() {
+                log::info!("solver benchmark: {line}");
+            }
+        }
+
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -61,17 +79,19 @@ fn main() {
             )
             .await;
 
-        if let Some(loading) = document.get_element_by_id("loading") {
-            match result {
-                Ok(()) => loading.remove(),
-                Err(err) => {
-                    log::error!("Drift failed to start: {err:?}");
-                    loading.set_inner_html(
-                        "<p>Drift failed to start.</p>\
-                         <p>Your browser may not support WebGPU or WebGL2. \
-                         See the developer console for details.</p>",
-                    );
+        match result {
+            Ok(()) => {
+                if let Some(loading) = document.get_element_by_id("loading") {
+                    loading.remove();
                 }
+            }
+            Err(err) => {
+                log::error!("Drift failed to start: {err:?}");
+                failed(
+                    "<p>Drift failed to start.</p>\
+                     <p>Your browser may not support WebGPU or WebGL2. \
+                     See the developer console for details.</p>",
+                );
             }
         }
     });

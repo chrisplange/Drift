@@ -1094,7 +1094,7 @@ Each crate with its version, the licence its authors declare, the licence Drift 
 under where they offer a choice, and its copyright notices (from its licence files, or its
 listed authors where those files name none).
 
-acadrust 0.6.9
+acadrust 0.7.0
     Licence: MPL-2.0
     Copyright the authors: Hakan AK
     https://github.com/hakanaktt/acadrust
@@ -11044,7 +11044,7 @@ Used by: untrusted 0.9.0
 
 4.64 ACadSharp's licence (MIT)
 ------------------------------
-Used by: acadrust 0.6.9
+Used by: acadrust 0.7.0
 
 MIT License
 
@@ -12095,7 +12095,7 @@ DEALINGS IN THE SOFTWARE.
 
 4.104 Mozilla Public License 2.0 (MPL-2.0)
 ------------------------------------------
-Used by: acadrust 0.6.9
+Used by: acadrust 0.7.0
 
 Mozilla Public License Version 2.0
 ==================================

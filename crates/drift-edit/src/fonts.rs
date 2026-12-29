@@ -245,6 +245,16 @@ impl Editor {
         font
     }
 
+    /// More fonts have become available: what was set in another for want of them is set again.
+    pub fn fonts_arrived(&mut self) {
+        drift_draft::outline::forget_missing_fonts();
+        self.text_cache.borrow_mut().clear();
+        // (Its key is the family's name, which is the same when the font has come.)
+        self.font_cache.borrow_mut().take();
+        // (What a view shows of a text goes by its size.)
+        self.legends_kept.clear();
+    }
+
     /// Whether the drawing names a font for its annotations that can't be found: neither in
     /// the drawing nor on this computer.
     pub fn drawing_font_missing(&self) -> Option<String> {
@@ -258,6 +268,39 @@ mod tests {
     use drift_core::{EmbeddedFont, FontFile, FontSet, TextFont};
 
     use crate::editor::Editor;
+
+    /// In the browser some fonts come after the drawing is shown: its text, in the built-in
+    /// sans until then, is set in them once they do.
+    #[test]
+    fn text_is_set_again_when_its_font_arrives() {
+        let family = "Inter";
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let id = ed.doc.add_text(drift_core::SketchText {
+            text: "HOB".into(),
+            font: TextFont::System(family.into()),
+            bold: true,
+            ..drift_core::SketchText::new("", drift_core::DVec2::ZERO, 10.0)
+        });
+        ed.doc.set_fonts(FontSet {
+            drawing: Some(family.into()),
+            ..Default::default()
+        });
+        ed.commit("Text");
+        // As it is while the font is on its way.
+        drift_draft::outline::register_font(family, None);
+        drift_draft::outline::register_bold_font(family, None);
+        *ed.font_cache.borrow_mut() = Some(((family.into(), 0), None));
+        let before = ed.text_outline(id).unwrap();
+        assert_eq!(ed.drawing_font_missing().as_deref(), Some(family));
+
+        ed.fonts_arrived();
+        assert_ne!(ed.text_outline(id).unwrap().contours, before.contours);
+        assert_eq!(drift_draft::outline::font_known(family), Some(true));
+        assert_eq!(drift_draft::outline::bold_font_known(family), Some(true));
+        assert_eq!(ed.own_drawing_font().unwrap().regular.family, family);
+        assert_eq!(ed.drawing_font_missing(), None);
+    }
 
     /// A family whose bold face was earlier recorded as missing (another drawing, or a
     /// computer without one) still gets the bold face a later drawing carries.

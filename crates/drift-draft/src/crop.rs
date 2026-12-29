@@ -650,6 +650,7 @@ mod tests {
                 prim,
                 clip: Some(W),
                 hatch: false,
+                group: None,
             });
         }
         d.crop_to_windows();

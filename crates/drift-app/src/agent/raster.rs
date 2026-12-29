@@ -1294,6 +1294,7 @@ mod tests {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         }
     }
 

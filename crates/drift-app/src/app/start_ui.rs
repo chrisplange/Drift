@@ -1,6 +1,8 @@
 //! The start panel over an empty sketch (new, open, recent files, a few tips), the About
 //! window, and Preferences.
 
+use std::sync::LazyLock;
+
 use crate::app::new_drawing::NewUnits;
 use crate::*;
 
@@ -37,8 +39,13 @@ fn system_name() -> String {
 pub(crate) const VERSION: &str = drift_platform::VERSION;
 
 /// The licences and copyright notices of the fonts and crates built into Drift, made by
-/// scripts/notices.py. They also ship as a file beside the program.
-const NOTICES: &str = include_str!("../../../../THIRD-PARTY-NOTICES.txt");
+/// scripts/notices.py. They also ship as a file beside the program. Kept packed (build.rs),
+/// and unpacked when first shown.
+static NOTICES: LazyLock<String> = LazyLock::new(|| {
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/notices.z"));
+    let text = miniz_oxide::inflate::decompress_to_vec_zlib(packed).unwrap_or_default();
+    String::from_utf8(text).unwrap_or_default()
+});
 
 /// A hairline across the start panel.
 fn rule(ui: &mut egui::Ui) {
@@ -1385,6 +1392,17 @@ pub(crate) fn show_logs_folder() {
 #[cfg(test)]
 mod report_tests {
     use super::*;
+
+    #[test]
+    fn the_notices_unpack_to_the_file() {
+        let file = include_str!("../../../../THIRD-PARTY-NOTICES.txt");
+        assert!(
+            *NOTICES == file,
+            "{} bytes of {}",
+            NOTICES.len(),
+            file.len()
+        );
+    }
 
     #[test]
     fn the_report_email_is_a_short_encoded_link() {

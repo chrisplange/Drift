@@ -1,5 +1,6 @@
 """The model file for Drift, without Blender: python -m unittest discover integrations/blender/tests"""
 
+import json
 import os
 import re
 import sys
@@ -103,6 +104,82 @@ class ObjTest(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(b"\xff\xfe")
             self.assertTrue(obj.save(path, "v 4 5 6\n"))
+
+
+def camera(name="South", **said):
+    """One that looks north from 9 m south of the origin, at a frame 10 m by 4 m, 1.5 m up."""
+    looks = {
+        "name": name,
+        "at": (0.5, -9.0, 1.5),
+        "right": (1.0, 0.0, 0.0),
+        "up": (0.0, 0.0, 1.0),
+        "toward": (0.0, -1.0, 0.0),
+        "width": 10.0,
+        "height": 4.0,
+        "near": 0.1,
+        "far": 20.0,
+    }
+    return {**looks, **said}
+
+
+def moved(by):
+    return [([tuple(c + d for c, d in zip(p, by)) for p in CORNERS], FACES, [None] * 4)]
+
+
+class Cameras(unittest.TestCase):
+    def test_a_view_is_a_line_after_the_first_ones_that_nothing_else_reads(self):
+        text = obj.write("Plan.drift", {key("Wall"): solid()}, [camera(), camera("Above")])
+        lines = text.split("\n")
+        self.assertEqual(lines[:4], obj.HEAD.format("Plan.drift").split("\n")[:4])
+        self.assertTrue(all(line.startswith("#") for line in lines[:6]) and lines[6] == "o Wall")
+        said = [json.loads(line[len(obj.CAMERA) :]) for line in lines[4:6]]
+        self.assertEqual([c["name"] for c in said], ["Above", "South"])
+        south = said[1]
+        self.assertEqual(set(south), {*obj.CAMERA_SAYS, "name"})
+        self.assertEqual(south["at"], [0.5, -9, 1.5])
+        self.assertEqual((south["width"], south["height"]), (10, 4))
+        self.assertEqual((south["near"], south["far"]), (0.1, 20))
+        # Without one, the file is as it was before there were any.
+        self.assertEqual(
+            obj.write("Plan.drift", {key("Wall"): solid()}),
+            "".join(line + "\n" for line in lines[:4] + lines[6:-1]),
+        )
+
+    def test_the_same_camera_writes_the_same_line(self):
+        a = obj.camera_line(camera(at=(0.1 + 0.2, -0.0, 1e-9)), "South")
+        b = obj.camera_line(camera(at=(0.3, 0.0, 0.0)), "South")
+        self.assertEqual(a, b)
+        self.assertNotIn("-0,", a)
+        self.assertTrue(a.endswith("\n") and a.count("\n") == 1)
+        # A name is on one line, and two that come out the same are told apart.
+        lines = obj.camera_lines([camera("Cam\nA"), camera("Cam A"), camera("#")])
+        names = [json.loads(line[len(obj.CAMERA) :])["name"] for line in lines]
+        self.assertEqual(sorted(names), ["Cam A", "Cam A (2)", "Camera"])
+        self.assertFalse(obj.same(obj.write("s", {key("W"): solid()}, [camera()]),
+                                  obj.write("s", {key("W"): solid()}, [camera(width=11.0)])))
+
+    def test_only_what_a_limiting_camera_may_see_goes_and_goes_whole(self):
+        things = {
+            key("Before"): moved((0.0, 0.0, 1.0)),
+            key("Beside"): moved((7.0, 0.0, 1.0)),
+            key("Across"): moved((5.2, 0.0, 1.0)),
+            key("Above"): moved((0.0, 0.0, 4.0)),
+            key("Behind"): moved((0.0, -12.0, 1.0)),
+            key("Far"): moved((0.0, 12.0, 1.0)),
+            key("Two"): moved((0.0, 0.0, 1.0)) + moved((40.0, 0.0, 1.0)),
+        }
+        seen = obj.limited(things, [camera()])
+        self.assertEqual({k[0] for k in seen}, {"Before", "Across", "Two"})
+        # Whole: the piece of it that is out of sight too, and one that only reaches in.
+        self.assertEqual(seen[key("Two")], things[key("Two")])
+        self.assertEqual(seen[key("Across")], things[key("Across")])
+        # What any of several sees; and with none, everything.
+        east = camera("East", at=(7.5, 0.0, 1.5), width=2.0)
+        both = obj.limited(things, [camera(), east])
+        self.assertEqual({k[0] for k in both}, {"Before", "Across", "Two", "Beside"})
+        self.assertIs(obj.limited(things, []), things)
+        self.assertEqual(obj.limited(things, [camera(far=0.5)]), {})
+        self.assertFalse(obj.in_sight(camera(), []))
 
 
 if __name__ == "__main__":

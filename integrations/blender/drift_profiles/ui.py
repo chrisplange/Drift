@@ -288,6 +288,24 @@ class DRIFT_PG_send(bpy.types.PropertyGroup):
     )
 
 
+class DRIFT_PG_camera(bpy.types.PropertyGroup):
+    """What an orthographic camera is to Drift. (The two are apart: a camera can frame a view of
+    everything, or only keep the rest of a big scene out of the file.)"""
+
+    view: BoolProperty(
+        name="Send as a View",
+        description="Send this camera with the model: Drift can draw what it sees, as it frames it",
+        default=False,
+    )
+    limit: BoolProperty(
+        name="Limit What Is Sent",
+        description="Send only the objects this camera may see: those that reach into its frame, "
+        "between its clip start and end. Each goes whole or not at all. With several such cameras, "
+        "what any of them sees",
+        default=False,
+    )
+
+
 class DRIFT_PG_window(bpy.types.PropertyGroup):
     mark: StringProperty()
     own_sill: BoolProperty(
@@ -775,6 +793,19 @@ class DRIFT_MT_follow(bpy.types.Menu):
         layout.operator(DRIFT_OT_clear_gone.bl_idname, text="Delete What Is Gone from Drift")
 
 
+def draw_cameras(layout, scene):
+    """Which of the scene's cameras go with a model, and which limit it: set on each camera."""
+    ticked = [o for o in scene.objects if model.is_ortho(o)]
+    views = [o.name for o in ticked if o.drift_camera.view]
+    limits = [o.name for o in ticked if o.drift_camera.limit]
+    if views:
+        layout.label(text="Views: {}".format(", ".join(views)), icon="CAMERA_DATA")
+    if limits:
+        layout.label(text="Only what {} see{}".format(", ".join(limits), "s" * (len(limits) == 1)))
+    if not (views or limits):
+        layout.label(text="A camera's properties have Drift's ticks", icon="CAMERA_DATA")
+
+
 def draw_file(layout, obj):
     row = layout.row(align=True)
     row.label(text=os.path.basename(obj[source.SOURCE]), icon="FILE")
@@ -941,6 +972,7 @@ class DRIFT_PT_send(PlanPanel, bpy.types.Panel):
         column.active = settings.send_model
         column.label(text="With each save of the .blend")
         column.prop(settings, "around")
+        draw_cameras(layout, source.scene_of(root, context.scene))
         layout.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
 
 
@@ -966,13 +998,15 @@ class DRIFT_PT_send_scene(DriftTab, bpy.types.Panel):
         else:
             name = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
             layout.label(text=name + model.obj.EXTENSION, icon="FILE")
+        draw_cameras(layout, context.scene)
         row = layout.row(align=True)
         row.operator(DRIFT_OT_send_scene.bl_idname, text="Send Now", icon="EXPORT")
         row.operator(DRIFT_OT_open_in_drift.bl_idname, text="Open in Drift")
 
 
 class DRIFT_PT_object(bpy.types.Panel):
-    """Properties → Object: what is set for this one run of walls, door, window or block copy."""
+    """Properties → Object: what is set for this one run of walls, door, window or block copy, and
+    what a camera is to Drift."""
 
     bl_label = "Drift"
     bl_idname = "DRIFT_PT_object"
@@ -983,18 +1017,33 @@ class DRIFT_PT_object(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         obj = context.object
-        if obj is None or plan.root_of(obj) is None:
+        if obj is None:
+            return False
+        if obj.type == "CAMERA":
+            return True
+        if plan.root_of(obj) is None:
             return False
         return plan.is_walls(obj) or plan.is_copy(obj) or openings.is_opening(obj)
 
     def draw(self, context):
         obj = context.object
-        if plan.is_walls(obj):
+        if obj.type == "CAMERA":
+            self.draw_camera(self.layout, obj)
+        elif plan.is_walls(obj):
             self.draw_walls(self.layout, obj)
         elif plan.is_copy(obj):
             self.draw_copy(self.layout, obj)
         else:
             self.draw_opening(self.layout, obj)
+
+    def draw_camera(self, layout, obj):
+        if not model.is_ortho(obj):
+            layout.label(text="Drift draws orthographic views", icon="INFO")
+            layout.prop(obj.data, "type")
+            return
+        layout.prop(obj.drift_camera, "view")
+        layout.prop(obj.drift_camera, "limit")
+        layout.label(text="Goes with Send Model and Send Scene to Drift")
 
     def draw_walls(self, layout, obj):
         own = obj.drift_walls_settings
@@ -1131,6 +1180,7 @@ classes = (
     DRIFT_PG_choice,
     DRIFT_PG_plan,
     DRIFT_PG_send,
+    DRIFT_PG_camera,
     DRIFT_PG_window,
     DRIFT_PG_walls,
     DRIFT_OT_import_profiles,
@@ -1163,6 +1213,7 @@ def register():
     )
     bpy.types.WindowManager.drift_status = StringProperty(name="Drift status")
     bpy.types.Scene.drift_send = PointerProperty(type=DRIFT_PG_send)
+    bpy.types.Object.drift_camera = PointerProperty(type=DRIFT_PG_camera)
     bpy.types.Object.drift_plan_settings = PointerProperty(type=DRIFT_PG_plan)
     bpy.types.Object.drift_walls_settings = PointerProperty(type=DRIFT_PG_walls)
     bpy.types.Collection.drift_model = PointerProperty(
@@ -1193,6 +1244,7 @@ def unregister():
     del bpy.types.Collection.drift_model
     del bpy.types.Object.drift_walls_settings
     del bpy.types.Object.drift_plan_settings
+    del bpy.types.Object.drift_camera
     del bpy.types.Scene.drift_send
     del bpy.types.WindowManager.drift_status
     del bpy.types.Scene.drift_auto_reload

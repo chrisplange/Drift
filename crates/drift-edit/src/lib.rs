@@ -121,6 +121,7 @@ pub mod test_sketches;
 pub mod texts;
 mod tips;
 pub mod tools;
+pub mod trace;
 pub mod transform;
 pub mod underlays;
 pub mod view_things;

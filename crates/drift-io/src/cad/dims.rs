@@ -531,6 +531,8 @@ impl Look {
         d.dimdli = paper(s.text_height * 2.0);
         d.dimcen = 0.0;
         d.dimtofl = true;
+        // Each end has its own head (DIMBLK1 and DIMBLK2), also where they are the same.
+        d.dimsah = true;
         // Text over its line or under it, or in a break in it, along it or level.
         d.dimtad = match s.text_at {
             DimTextAt::Above => 1,

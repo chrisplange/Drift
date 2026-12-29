@@ -87,7 +87,7 @@ fn tabs(doc: &CadDocument) -> Vec<&CadLayout> {
         .objects
         .values()
         .filter_map(|o| match o {
-            ObjectType::Layout(l) if l.name != "Model" => Some(l),
+            ObjectType::Layout(l) if l.name != "Model" => Some(l.as_ref()),
             _ => None,
         })
         .collect();

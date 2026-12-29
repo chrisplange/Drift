@@ -162,9 +162,9 @@ Drawings made in Illustrator (with or without CADTools), Inkscape, Affinity or F
 from any CAD program, come in the same way. Illustrator `.ai` files are read through the PDF
 copy of the artwork Illustrator saves in them. If **Create PDF Compatible File** was off when
 the file was saved, or it is from Illustrator 8 or earlier, Drift reads Illustrator's own form
-of the drawing instead: layers, sublayers, paths, fills and text come in, but clipping masks
-aren't applied (what they hide comes in whole), and images and symbols are left out. To have
-those too, save the file again in Illustrator with that option on.
+of the drawing instead: layers, sublayers, paths, fills and text come in, cut to their
+clipping masks, but images and symbols are left out, and what a mask made of text hides comes
+in whole. To have those right too, save the file again in Illustrator with that option on.
 
 1. Choose **File → Import…** and pick an SVG, PDF or `.ai` file. Or drop one on the window.
 2. In the import dialog, choose the options below.
@@ -252,7 +252,8 @@ constraints where you want them.
 Clipping is applied: what a clipping path, a mask or the edge of the artboard hides is left
 out, strokes are trimmed exactly where they leave it, and fills are cut to rectangular and
 other convex clips. A fill crossing a clip of another shape comes in whole, and the dialog
-says so.
+says so; one wholly outside it is left out. In a PDF or Illustrator file, a piece of text comes
+in whole if any of it shows, and the dialog counts the ones left out.
 
 What doesn't come across: an SVG's images, gradients (they come in as their first colour, so
 presentation artwork will look different), transparency, blend modes and soft masks. Illustrator's brushes, width

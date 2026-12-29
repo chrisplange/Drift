@@ -352,7 +352,71 @@ impl Drawing {
     }
 }
 
+/// What the status bar's Blender pill is asked to do.
+#[cfg(not(target_arch = "wasm32"))]
+enum PillAsks {
+    Open,
+    UpdateViews,
+    Stop,
+}
+
 impl DriftApp {
+    /// The status bar's word on the link to Blender, while the drawing in front is linked: that it
+    /// is, or that the model Blender sent back has views to draw. A click has what there is to do
+    /// about either, so nobody has to know that the link is under File → Export.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn blender_pill(&mut self, ui: &mut egui::Ui) {
+        if !self.drawing.is_blender_linked() {
+            return;
+        }
+        let waits = self.model_waits();
+        let has_model = self.model_views && self.drawing.model_follow.is_there();
+        let dark = ui.visuals().dark_mode;
+        let (text, color, hover) = if waits {
+            (
+                "Blender model changed",
+                theme::amber(dark),
+                "The model Blender sent has sections or elevations to draw again. Click for \
+                 Update views, and the rest of the link to Blender",
+            )
+        } else {
+            (
+                "Linked to Blender",
+                theme::accent(dark),
+                "Blender follows this drawing as you work. Click to open it in Blender, or to \
+                 stop",
+            )
+        };
+        let pill = theme::pill(ui, text, color);
+        let click = ui
+            .interact(
+                pill.rect,
+                ui.id().with("blender_link"),
+                egui::Sense::click(),
+            )
+            .on_hover_text(hover);
+        click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+        let mut asked = None;
+        egui::Popup::menu(&click).show(|ui| {
+            if ui.button("Open in Blender").clicked() {
+                asked = Some(PillAsks::Open);
+            }
+            if has_model && ui.button("Update views").clicked() {
+                asked = Some(PillAsks::UpdateViews);
+            }
+            ui.separator();
+            if ui.button("Stop following").clicked() {
+                asked = Some(PillAsks::Stop);
+            }
+        });
+        match asked {
+            Some(PillAsks::Open) => self.open_in_blender(),
+            Some(PillAsks::UpdateViews) => self.update_at_marks_now(),
+            Some(PillAsks::Stop) => self.toggle_blender_link(),
+            None => {}
+        }
+    }
+
     /// The live link to Blender: keep the files for it up to date, of every drawing that is open
     /// (a change just before another tab was shown still goes out), whether or not the window is
     /// in sight. See `Drawing::keep_blender`.
@@ -438,12 +502,14 @@ impl DriftApp {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let drawing = drift_platform::file_name(&path);
             match done {
                 Ok(()) => {
                     self.status_next = Some(if start {
                         format!(
-                            "Linked to Blender: import {name}, beside the drawing, with the Drift \
-                             Profiles add-on. It follows the drawing as you work"
+                            "Linked to Blender: drop {drawing} on Blender\u{2019}s 3D view, or \
+                             choose File \u{2192} Import \u{2192} Drift there. It follows the \
+                             drawing as you work"
                         )
                     } else {
                         format!(

@@ -23,7 +23,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use std::rc::Rc;
 
-use crate::clip::{Clip, clip_paint};
+use crate::clip::{Clip, clip_painted};
 use crate::vector::{Artwork, Painted, Seg, Stroke, Subpath, Text};
 
 /// `<use>` copies and nested documents go at most this deep.
@@ -947,7 +947,6 @@ impl<'a, 'input> Reader<'a, 'input> {
                 if subpaths.is_empty() {
                     return;
                 }
-                let (stroke_parts, fill_parts, clipped) = clip_paint(&subpaths, &clips);
                 let scale = ctm.determinant().abs().sqrt();
                 let stroke = self
                     .color_of(&style.stroke.clone(), &style, style.stroke_opacity)
@@ -962,6 +961,8 @@ impl<'a, 'input> Reader<'a, 'input> {
                 } else {
                     self.color_of(&style.fill.clone(), &style, 1.0)
                 };
+                let (stroke_parts, fill_parts, clipped) =
+                    clip_painted(&subpaths, &clips, stroke.is_some() || fill.is_none(), true);
                 self.art.clipping.add_painted(clipped, fill.is_some());
                 let fill_opacity = style.fill_opacity.min(1.0);
                 if stroke.is_none() && fill.is_none() {

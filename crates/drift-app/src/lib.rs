@@ -918,6 +918,9 @@ pub struct DriftApp {
     font_filter: String,
     /// Where the screen's text renderer is with the drawing's font.
     screen_font: fonts::ScreenFont,
+    /// How many times fonts have arrived ([`drift_platform::fonts::arrivals`]), of those what
+    /// is shown has been set again for.
+    font_arrivals: usize,
     /// The relations pie (Q), while it is open.
     pie: Option<app::pie::Pie>,
     /// The Selection filter pie (Shift+Q), open.
@@ -1248,6 +1251,11 @@ impl DriftApp {
         let files = Files::new(move || ctx.request_repaint());
         #[cfg(not(target_arch = "wasm32"))]
         let files = files.owned_by(cc);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ctx = cc.egui_ctx.clone();
+            drift_platform::fonts::web::on_arrival(move || ctx.request_repaint());
+        }
 
         let mut app = Self {
             parked: Vec::new(),
@@ -1291,6 +1299,7 @@ impl DriftApp {
             font_families: None,
             font_filter: String::new(),
             screen_font: Default::default(),
+            font_arrivals: drift_platform::fonts::arrivals(),
             pie: None,
             select_pie: None,
             snap_pie: None,
@@ -1771,6 +1780,11 @@ impl eframe::App for DriftApp {
         }
         self.handle_file_events(now);
         self.keep_note_font(now);
+        let arrivals = drift_platform::fonts::arrivals();
+        if self.font_arrivals != arrivals {
+            self.font_arrivals = arrivals;
+            self.drawing.fonts_arrived();
+        }
         if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
             // (A page set while they were on their way was set in another.)
             self.drawing.preview_cache = None;

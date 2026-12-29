@@ -27,11 +27,15 @@
 use std::borrow::Cow;
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use drift_core::{Bounds, DVec2, Rgb, TextAlign};
-use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Group, Item, Pen, Prim, dash_pattern};
+use drift_draft::page::{
+    Align, CAP_HEIGHT, Drawing, Group, Item, Pen, Prim, dash_pattern, text_width,
+};
 
 use crate::ai_text::Stories;
+use crate::clip::{Clip, clip_painted, shows_text};
 use crate::svg::{Piece, chains, dashed, pieces, stretches};
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
 
@@ -876,7 +880,7 @@ const MAX_LAYERS: usize = 500;
 pub(crate) const UNPACKED: usize = 512 << 20;
 
 /// What is left out of a file, as [`Artwork::skipped`] calls it.
-pub(crate) const MASKS: &str = "clipping masks (what they hide comes in whole)";
+pub(crate) const MASKS: &str = "clipping masks Drift can't apply (what they hide comes in whole)";
 pub(crate) const HIDDEN: &str = "hidden objects";
 pub(crate) const IMAGES: &str = "images";
 pub(crate) const UNREAD_TEXT: &str = "texts Drift can't read";
@@ -966,6 +970,25 @@ struct Compound {
     stroke: bool,
     /// Its last path was filled, or stroked, with a gradient.
     gradient: Gradient,
+    /// It is a clipping mask.
+    mask: bool,
+}
+
+/// A clip group (`q` … `Q`): what is in it shows only inside its mask. Illustrator 8 (and
+/// [`write`]) puts the mask first in the group and later versions last, so what the groups
+/// hold is clipped once the whole file is read.
+struct ClipGroup {
+    /// The group it is in.
+    outer: Option<usize>,
+    masks: Vec<Rc<Clip>>,
+    /// The masks that are painted too: filled under what is in the group and stroked over it,
+    /// and not clipped by themselves.
+    painted: Vec<Painted>,
+    /// How many paths there were when it began, how many layers it is in, and how many groups
+    /// of any kind.
+    paths: usize,
+    layers: usize,
+    groups: usize,
 }
 
 /// What a gradient paints: a path's fill, or (Illustrator CS6 on) its stroke.
@@ -994,7 +1017,17 @@ struct Reader {
     numbered: std::collections::HashMap<String, usize>,
     path: Option<Subpath>,
     compound: Option<Compound>,
+    /// The path being drawn is a clipping mask, or the text that comes next is.
     clip_next: bool,
+    text_mask: bool,
+    /// A ring in another is a hole whichever way round it runs.
+    even_odd: bool,
+    /// The file's clip groups, and those being read, innermost last.
+    clip_groups: Vec<ClipGroup>,
+    clipping: Vec<usize>,
+    /// The clip group each path and each text is in, so far as [`Reader::settle`] has got.
+    path_groups: Vec<Option<usize>>,
+    text_groups: Vec<Option<usize>>,
     gradient: Gradient,
     /// What is drawn now is hidden by itself, and so is one of the groups it is in: how it was
     /// for each when it began.
@@ -1098,10 +1131,14 @@ impl Reader {
         name
     }
 
-    /// Whether what is drawn now is hidden, though its layer isn't: it is left out, as it is
-    /// from a PDF.
+    /// Whether what is drawn now is hidden, though its layer isn't.
+    fn is_hidden(&self) -> bool {
+        self.hidden || self.hidden_in.contains(&true)
+    }
+
+    /// Whether what is drawn now is hidden, and so left out, as it is from a PDF.
     fn left_hidden(&mut self) -> bool {
-        let hidden = self.hidden || self.hidden_in.contains(&true);
+        let hidden = self.is_hidden();
         if hidden {
             self.art.skip(HIDDEN);
         }
@@ -1142,9 +1179,189 @@ impl Reader {
         });
     }
 
-    /// The path drawn so far is finished: painted, kept for its compound path, or used up
-    /// as a mask.
+    /// What was drawn since a clip group last began or ended is in the one being read.
+    fn settle(&mut self) {
+        let group = self.clipping.last().copied();
+        self.path_groups.resize(self.art.paths.len(), group);
+        self.text_groups.resize(self.art.texts.len(), group);
+    }
+
+    fn begin_clip_group(&mut self) {
+        self.settle();
+        // (A line of text isn't carried on from one clip group into another.)
+        self.tail = None;
+        self.clip_groups.push(ClipGroup {
+            outer: self.clipping.last().copied(),
+            masks: Vec::new(),
+            painted: Vec::new(),
+            paths: self.art.paths.len(),
+            layers: self.layers.len(),
+            groups: self.hidden_in.len(),
+        });
+        self.clipping.push(self.clip_groups.len() - 1);
+        self.hidden_in.push(self.hidden);
+    }
+
+    fn end_clip_group(&mut self) {
+        self.settle();
+        self.tail = None;
+        self.clip_next = false;
+        self.text_mask = false;
+        let Some(group) = self
+            .clipping
+            .pop()
+            .and_then(|k| self.clip_groups.get_mut(k))
+        else {
+            return;
+        };
+        // (With any group in it that was never closed.)
+        self.hidden_in.truncate(group.groups);
+        let outer = group.outer;
+        let mut under = group.paths;
+        for mut mask in std::mem::take(&mut group.painted) {
+            let stroke = mask.stroke.take();
+            if mask.fill.is_some() {
+                self.art.paths.insert(under, mask.clone());
+                self.path_groups.insert(under, outer);
+                under += 1;
+            }
+            if stroke.is_some() {
+                self.art.paths.push(Painted {
+                    stroke,
+                    fill: None,
+                    ..mask
+                });
+                self.path_groups.push(outer);
+            }
+        }
+    }
+
+    /// A path is the mask of the clip group being read. One that is hidden hides nothing.
+    fn mask(&mut self, subpaths: Vec<Subpath>, fill: bool, stroke: bool) {
+        if self.is_hidden() {
+            return;
+        }
+        let clip = if self.even_odd {
+            Clip::from_subpaths(&subpaths)
+        } else {
+            Clip::from_subpaths_winding(&subpaths)
+        };
+        let (Some(clip), Some(group)) = (clip, self.clipping.last().copied()) else {
+            self.art.skip(MASKS);
+            return;
+        };
+        let before = self.art.paths.len();
+        self.painted(subpaths, fill, stroke);
+        let painted = self.art.paths.split_off(before);
+        if let Some(group) = self.clip_groups.get_mut(group) {
+            group.masks.push(Rc::new(clip));
+            group.painted.extend(painted);
+        }
+    }
+
+    /// Cut what is in the clip groups to their masks, as [`crate::pdf_import`] does. Text
+    /// comes in whole if any of it shows.
+    fn clip(&mut self) {
+        // (One never closed ends with the file.)
+        while !self.clipping.is_empty() {
+            self.end_clip_group();
+        }
+        self.settle();
+        // For each group, itself or the nearest it is in that has a mask.
+        let mut masked: Vec<Option<usize>> = Vec::with_capacity(self.clip_groups.len());
+        for (k, group) in self.clip_groups.iter().enumerate() {
+            masked.push(if group.masks.is_empty() {
+                group.outer.and_then(|o| masked.get(o).copied().flatten())
+            } else {
+                Some(k)
+            });
+        }
+        if masked.iter().all(Option::is_none) {
+            return;
+        }
+        let masked = |group: Option<usize>| masked.get(group?).copied().flatten();
+        // A group's masks and those of the groups it is in, outermost first.
+        let masks = |group: usize| {
+            let mut out: Vec<Rc<Clip>> = Vec::new();
+            let mut next = Some(group);
+            while let Some(group) = next.and_then(|k| self.clip_groups.get(k)) {
+                out.extend(group.masks.iter().rev().cloned());
+                next = masked(group.outer);
+            }
+            out.reverse();
+            out
+        };
+        let mut of: (Option<usize>, Vec<Rc<Clip>>) = (None, Vec::new());
+        let paths = std::mem::take(&mut self.art.paths);
+        for (path, group) in paths.into_iter().zip(&self.path_groups) {
+            let Some(group) = masked(*group) else {
+                self.art.paths.push(path);
+                continue;
+            };
+            if of.0 != Some(group) {
+                of = (Some(group), masks(group));
+            }
+            let (lines, areas, clipped) = clip_painted(
+                &path.subpaths,
+                &of.1,
+                path.stroke.is_some(),
+                path.fill.is_some(),
+            );
+            self.art.clipping.add(clipped);
+            if lines == areas {
+                if !lines.is_empty() {
+                    self.art.paths.push(Painted {
+                        subpaths: lines,
+                        ..path
+                    });
+                }
+                continue;
+            }
+            // Clipped differently: the outline and the fill apart.
+            let (stroke, fill) = (path.stroke.clone(), path.fill);
+            if stroke.is_some() && !lines.is_empty() {
+                self.art.paths.push(Painted {
+                    subpaths: lines,
+                    fill: None,
+                    ..path.clone()
+                });
+            }
+            if fill.is_some() && !areas.is_empty() {
+                self.art.paths.push(Painted {
+                    subpaths: areas,
+                    stroke: None,
+                    ..path
+                });
+            }
+        }
+        let texts = std::mem::take(&mut self.art.texts);
+        for (text, group) in texts.into_iter().zip(&self.text_groups) {
+            if let Some(group) = masked(*group) {
+                if of.0 != Some(group) {
+                    of = (Some(group), masks(group));
+                }
+                let height = text.size * CAP_HEIGHT;
+                let along = DVec2::from_angle(text.angle.to_radians());
+                // (As wide as it is in Helvetica: the file doesn't say.)
+                let run = along * text_width(&text.text, height);
+                let start = match text.align {
+                    TextAlign::Left => text.at,
+                    TextAlign::Center => text.at - run / 2.0,
+                    TextAlign::Right => text.at - run,
+                };
+                if !shows_text(&of.1, start, start + run, along.perp() * height) {
+                    self.art.clipping.texts += 1;
+                    continue;
+                }
+            }
+            self.art.texts.push(text);
+        }
+    }
+
+    /// The path drawn so far is finished: painted, kept for its compound path, or used as a
+    /// mask.
     fn finish(&mut self, close: bool, fill: bool, stroke: bool) {
+        let mask = std::mem::take(&mut self.clip_next);
         let Some(mut path) = self.path.take() else {
             return;
         };
@@ -1160,18 +1377,15 @@ impl Reader {
         if path.segs.is_empty() {
             return;
         }
-        if self.clip_next {
-            self.clip_next = false;
-            self.art.skip(MASKS);
-            return;
-        }
         match &mut self.compound {
             Some(c) => {
+                c.mask |= mask;
                 c.fill |= fill;
                 c.stroke |= stroke;
                 c.gradient = self.gradient;
                 c.subpaths.push(path);
             }
+            None if mask => self.mask(vec![path], fill, stroke),
             None => self.painted(vec![path], fill, stroke),
         }
     }
@@ -1309,8 +1523,12 @@ impl Reader {
 
     /// The text of a frame, line by line as Illustrator set it.
     fn show_frame(&mut self, frame: FrameRef, story: usize) {
+        let mask = std::mem::take(&mut self.text_mask);
         if self.left_hidden() {
             return;
+        }
+        if mask {
+            self.art.skip(MASKS);
         }
         let lines = self
             .stories
@@ -1396,6 +1614,8 @@ impl Reader {
                 }
             }
             "W" => self.clip_next = true,
+            // (After no path: the text that comes next is the mask.)
+            "H" => self.text_mask = self.path.is_none(),
             "N" => self.finish(false, false, false),
             "n" => self.finish(true, false, false),
             "S" => self.finish(false, false, true),
@@ -1411,13 +1631,18 @@ impl Reader {
                     fill: false,
                     stroke: false,
                     gradient: Gradient::default(),
+                    mask: false,
                 })
             }
             "*U" => {
                 if let Some(c) = self.compound.take() {
                     // (A gradient is over by the time its compound path is.)
                     let after = std::mem::replace(&mut self.gradient, c.gradient);
-                    self.painted(c.subpaths, c.fill, c.stroke);
+                    if c.mask {
+                        self.mask(c.subpaths, c.fill, c.stroke);
+                    } else {
+                        self.painted(c.subpaths, c.fill, c.stroke);
+                    }
                     self.gradient = after;
                 }
                 self.hidden_in.pop();
@@ -1432,11 +1657,9 @@ impl Reader {
                 self.groups.pop();
                 self.clip_next = false;
             }
-            "q" => self.hidden_in.push(self.hidden),
-            "Q" => {
-                self.hidden_in.pop();
-                self.clip_next = false;
-            }
+            "q" => self.begin_clip_group(),
+            "Q" => self.end_clip_group(),
+            "XR" => self.even_odd = self.one() == Some(1.0),
             // Whether the object that comes next (a group, too) is hidden.
             "Xw" => self.hidden = self.one().is_some_and(|v| v != 0.0),
             "w" => {
@@ -1564,6 +1787,16 @@ impl Reader {
                 // (An empty layer is still a layer.)
                 if matches!(self.layers.last(), Some((None, _))) {
                     self.name_layer("Layer");
+                }
+                // A clip group in it that was never closed ends with it.
+                while !self.layers.is_empty()
+                    && let Some(group) = self.clipping.last()
+                    && self
+                        .clip_groups
+                        .get(*group)
+                        .is_some_and(|g| g.layers >= self.layers.len())
+                {
+                    self.end_clip_group();
                 }
                 self.layers.pop();
             }
@@ -1757,6 +1990,12 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         path: None,
         compound: None,
         clip_next: false,
+        text_mask: false,
+        even_odd: false,
+        clip_groups: Vec::new(),
+        clipping: Vec::new(),
+        path_groups: Vec::new(),
+        text_groups: Vec::new(),
         gradient: Gradient::default(),
         hidden: false,
         hidden_in: Vec::new(),
@@ -1997,7 +2236,9 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
             }
         }
     }
+    r.clip();
     let mut art = r.art;
+    art.note_clipping();
     // The page: the artboard, else the artwork's box as the file gives it, else what was drawn.
     let drawn = || {
         let points = art
@@ -2512,7 +2753,7 @@ LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trai
         assert_eq!(masked.fill, Some(Rgb([0, 0, 0])));
         assert!(masked.stroke.is_some());
         assert_eq!(masked.subpaths[0].segs.len(), 3);
-        assert!(art.skipped.keys().any(|k| k.starts_with("clipping masks")));
+        assert!(art.skipped.is_empty() && art.clipping == Default::default());
         // Two lines of text, turned a quarter, the second a leading on (to the right, turned).
         assert_eq!(art.texts.len(), 2);
         let (a, b) = (&art.texts[0], &art.texts[1]);
@@ -2526,6 +2767,226 @@ LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trai
             "{:?}",
             b.at - a.at
         );
+    }
+
+    /// A path's subpaths, each as its points.
+    type Outline = Vec<Vec<(f64, f64)>>;
+
+    /// What a file with this artwork, in points, brings in.
+    fn masked(body: &str) -> (Artwork, Vec<Outline>) {
+        let file = format!(
+            "%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n%%HiResBoundingBox: 0 0 100 100\n\
+             %%EndComments\n{body}\n%%Trailer\n"
+        );
+        let art = read(file.as_bytes(), "loose").unwrap();
+        let at = |p: DVec2| ((p.x * PT).round(), (p.y * PT).round());
+        let paths = art
+            .paths
+            .iter()
+            .map(|p| {
+                p.subpaths
+                    .iter()
+                    .map(|s| {
+                        std::iter::once(at(s.start))
+                            .chain(s.segs.iter().map(|g| at(g.end())))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        (art, paths)
+    }
+
+    const MASK: &str = "10 10 m 50 10 L 50 50 L 10 50 L h W n\n";
+    const LINE: &str = "0 20 m 90 20 L S\n";
+
+    #[test]
+    fn a_mask_clips_its_group_wherever_it_is_in_it() {
+        let cut = vec![vec![(10.0, 20.0), (50.0, 20.0)]];
+        let whole = vec![vec![(0.0, 20.0), (90.0, 20.0)]];
+        // First, last, in the middle; what is outside the group isn't clipped.
+        let texts = "0 To 1 0 0 1 20 20 0 Tp (in) Tx TO 0 To 1 0 0 1 60 20 0 Tp (out) Tx TO\n";
+        for group in [
+            format!("{MASK}{LINE}{texts}{LINE}"),
+            format!("{LINE}{texts}{LINE}{MASK}"),
+            format!("{LINE}{MASK}{texts}{LINE}"),
+        ] {
+            let (art, paths) = masked(&format!("{LINE}q\n{group}Q\n{LINE}"));
+            assert_eq!(
+                paths,
+                [whole.clone(), cut.clone(), cut.clone(), whole.clone()]
+            );
+            assert_eq!(art.texts.len(), 1);
+            assert_eq!(art.texts[0].text, "in");
+            assert_eq!(art.clipping.trimmed, 2);
+            assert!(art.skipped.is_empty());
+        }
+        // Never closed: to the end of its layer, or of the file.
+        let layer = |body: &str| format!("1 1 1 1 Lb\n(L) Ln\n{body}LB\n");
+        let (_, paths) = masked(&format!(
+            "{}{}q\n{LINE}{MASK}",
+            layer(&format!("q\n{MASK}{LINE}")),
+            layer(LINE)
+        ));
+        assert_eq!(paths, [cut.clone(), whole, cut]);
+    }
+
+    #[test]
+    fn masks_nest_and_can_be_compound() {
+        // Clipped to both, whichever way round each group has its mask.
+        let inner = "30 0 m 90 0 L 90 90 L 30 90 L h W n\n";
+        for body in [
+            format!("q\n{MASK}q\n{inner}{LINE}Q\n{LINE}Q\n"),
+            format!("q\nq\n{LINE}{inner}Q\n{LINE}{MASK}Q\n"),
+            // (A group with no mask of its own between them.)
+            format!("q\nq\nq\n{LINE}{inner}Q\nQ\n{LINE}{MASK}Q\n"),
+        ] {
+            let (art, paths) = masked(&body);
+            assert_eq!(
+                paths,
+                [
+                    vec![vec![(30.0, 20.0), (50.0, 20.0)]],
+                    vec![vec![(10.0, 20.0), (50.0, 20.0)]]
+                ]
+            );
+            assert_eq!(art.clipping.trimmed, 2);
+        }
+        // A compound mask's inner path is a hole if it runs the other way round, or if the
+        // file says it is either way.
+        let against = "20 15 m 20 30 L 40 30 L 40 15 L h W n\n";
+        let along = "20 15 m 40 15 L 40 30 L 20 30 L h W n\n";
+        for (inner, rule, runs) in [
+            (against, "0 XR", vec![(10.0, 20.0), (40.0, 50.0)]),
+            (along, "0 XR", vec![(10.0, 50.0)]),
+            (along, "1 XR", vec![(10.0, 20.0), (40.0, 50.0)]),
+        ] {
+            let wanted: Vec<_> = runs
+                .into_iter()
+                .map(|(a, b)| vec![(a, 20.0), (b, 20.0)])
+                .collect();
+            for body in [
+                format!("q\n{rule}\n*u\n{MASK}{inner}*U\n{LINE}Q\n"),
+                format!("q\n{LINE}*u\n{rule}\n{MASK}{inner}*U\nQ\n"),
+            ] {
+                assert_eq!(masked(&body).1, std::slice::from_ref(&wanted), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_over_a_masks_edge_comes_in_and_what_is_left_out_is_counted() {
+        let text = |s: &str, x: f64, y: f64, align: u8| {
+            format!("0 To 1 0 0 1 {x} {y} 0 Tp /_ArialMT 12 Tf {align} Ta ({s}) Tx TO\n")
+        };
+        let body = [
+            text("in", 20.0, 30.0, 0),
+            text("starts left of it", 5.0, 20.0, 0),
+            text("ends right of it", 55.0, 30.0, 2),
+            text("centred beside it", 60.0, 40.0, 1),
+            text("under", 20.0, 4.0, 0),
+            // Beside it, though the last is anchored at its other end.
+            text("off", 52.0, 20.0, 0),
+            text("off", 8.0, 20.0, 2),
+            text("off", 90.0, 20.0, 2),
+            text("too low", 20.0, 0.0, 0),
+        ]
+        .concat();
+        for group in [format!("q\n{MASK}{body}Q\n"), format!("q\n{body}{MASK}Q\n")] {
+            let (art, _) = masked(&group);
+            let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                [
+                    "in",
+                    "starts left of it",
+                    "ends right of it",
+                    "centred beside it",
+                    "under"
+                ]
+            );
+            assert_eq!(art.clipping.texts, 4);
+            assert_eq!(art.notes, ["Clipping is applied: 4 texts left out"]);
+        }
+    }
+
+    #[test]
+    fn a_compound_masks_rings_that_cross_are_one_region() {
+        // The second starts in the first; then neither starts in the other.
+        for (rings, y, run) in [
+            (
+                "10 10 m 40 10 L 40 40 L 10 40 L h W n 25 25 m 60 25 L 60 60 L 25 60 L h W n",
+                30.0,
+                (10.0, 60.0),
+            ),
+            (
+                "10 25 m 70 25 L 70 35 L 10 35 L h W n 30 10 m 40 10 L 40 60 L 30 60 L h W n",
+                30.0,
+                (10.0, 70.0),
+            ),
+        ] {
+            let line = format!("0 {y} m 90 {y} L S\n");
+            let (art, paths) = masked(&format!("q\n{line}0 XR *u\n{rings}\n*U\nQ\n"));
+            assert_eq!(paths, [vec![vec![(run.0, y), (run.1, y)]]]);
+            assert!(art.skipped.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_mask_that_cant_be_applied_is_counted() {
+        // One with no shape, and one in no group: what follows comes in whole.
+        for body in [
+            format!("q\n0 0 m 50 50 L W N\n{LINE}Q\n"),
+            format!("{MASK}{LINE}"),
+        ] {
+            let (art, paths) = masked(&body);
+            assert_eq!(paths, [vec![vec![(0.0, 20.0), (90.0, 20.0)]]]);
+            assert_eq!(art.skipped[MASKS], 1);
+        }
+    }
+
+    #[test]
+    fn a_view_on_a_sheet_reads_back_cut_to_its_frame() {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(200.0, 100.0));
+        let pen = Pen::new(0.25);
+        d.line("Walls", pen, v(0.0, 50.0), v(200.0, 50.0));
+        d.push(
+            "Walls",
+            pen,
+            Prim::Fill {
+                rings: vec![vec![v(0.0, 0.0), v(60.0, 0.0), v(60.0, 40.0), v(0.0, 40.0)]],
+                triangles: Vec::new(),
+                mask: false,
+            },
+        );
+        d.text("Walls", pen, v(50.0, 60.0), 3.0, Align::Center, "in");
+        d.text("Walls", pen, v(150.0, 60.0), 3.0, Align::Center, "out");
+        for item in &mut d.items {
+            item.clip = Some(Bounds {
+                min: v(20.0, 10.0),
+                max: v(100.0, 90.0),
+            });
+        }
+        // The sheet's own line isn't in the view.
+        d.line("Border", pen, v(5.0, 5.0), v(195.0, 5.0));
+        let art = read(&write(&d), "loose").unwrap();
+        let ends = |k: usize| {
+            let s = &art.paths[k].subpaths[0];
+            (s.start, s.segs.last().unwrap().end())
+        };
+        let near = |a: DVec2, x: f64, y: f64| a.distance(v(x, y)) < 1e-3;
+        let (a, b) = ends(0);
+        assert!(near(a, 20.0, 50.0) && near(b, 100.0, 50.0), "{a} {b}");
+        let fill = &art.paths[1].subpaths[0];
+        let corners: Vec<_> = std::iter::once(fill.start)
+            .chain(fill.segs.iter().map(Seg::end))
+            .collect();
+        assert!((area2(&corners).abs() / 2.0 - 40.0 * 30.0).abs() < 1e-1);
+        let (a, b) = ends(2);
+        assert!(near(a, 5.0, 5.0) && near(b, 195.0, 5.0));
+        let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["in"]);
+        assert!(art.skipped.is_empty());
     }
 
     #[test]

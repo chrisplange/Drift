@@ -100,7 +100,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
   on it.
 - **Preset styles** for dimensions, notes and view templates, to start from.
-- **Seven fonts come with Drift**, two of them hand-drawn. Three are in the browser version.
+- **Seven fonts come with Drift**, two of them hand-drawn, in the browser version too.
 
 ## Panels and settings
 

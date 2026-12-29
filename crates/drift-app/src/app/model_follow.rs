@@ -265,6 +265,11 @@ impl DriftApp {
         cuts
     }
 
+    /// Whether the model Blender sent has views to draw or redraw (whatever was answered).
+    pub(crate) fn model_waits(&mut self) -> bool {
+        self.model_behind().is_some()
+    }
+
     /// The same, if it wasn't answered already.
     fn model_offer(&mut self) -> Option<Offer> {
         let cuts = self.model_behind()?;

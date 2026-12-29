@@ -23,6 +23,11 @@
 /app/*.js
   Cache-Control: public, max-age=31536000, immutable
 
+# The app's fonts keep their names, and change about never: used from the browser's cache for a
+# day, then while a newer copy is looked for.
+/app/fonts/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=2592000
+
 # The app's page must always be fresh, so it loads the newest hashed files.
 /app/
   Cache-Control: no-cache

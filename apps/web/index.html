@@ -7,6 +7,28 @@
     <title>Drift</title>
     <link data-trunk rel="rust" data-bin="drift-web" data-wasm-opt="z" />
     <link data-trunk rel="copy-file" href="../../THIRD-PARTY-NOTICES.txt" />
+    <!-- The fonts drawings are set in, with their licences. Those the app needs before it
+         starts are asked for here, to come while it does (drift_app::fonts::load_fonts, and
+         FIRST in drift-platform's fonts.rs); it asks for the others when they are wanted. -->
+    <link
+      data-trunk
+      rel="copy-dir"
+      href="../../crates/drift-platform/assets/fonts"
+      data-target-path="fonts"
+    />
+    <link
+      data-trunk
+      rel="copy-dir"
+      href="../../crates/drift-draft/assets/fonts"
+      data-target-path="fonts/standard"
+    />
+    <link rel="preload" href="fonts/standard/LiberationSans-Regular.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/standard/LiberationSans-Bold.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/ArchitectsDaughter-Regular.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/Geist-Regular.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/Geist-Bold.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/GeistMono-Regular.ttf" as="fetch" crossorigin />
+    <link rel="preload" href="fonts/GeistMono-Bold.ttf" as="fetch" crossorigin />
     <style>
       html,
       body {

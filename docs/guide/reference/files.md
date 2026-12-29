@@ -148,9 +148,10 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | PNG | The selection, or everything that prints, as a picture for slides, Canva and the like: cropped tight on a clear (transparent) background, drawn as it prints at the annotation scale. **File → Export → PNG…** asks how big: **Auto** (3000 to 6000 pixels on its longer side), a **PPI** (pixels per inch of paper), or an exact **Width** or **Height** in pixels (the other side follows); and **White background**. It shows the size in pixels it makes, and reduces anything over 64 megapixels. Click its preview to zoom in there (or scroll) and drag it about to check fine detail; another click goes back out: at 100% it shows the picture's own pixels, as the file will have them. The PNG records its PPI. **Copy** in the same dialog, or **Edit → Copy as PNG** (Ctrl+Shift+C), puts the picture on the clipboard instead, transparent, to paste straight in. **Dimensions and notes** works as for the model exports. |
 | Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
-| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
+| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for Drift's add-on for Blender: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
 | Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
-| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the Drift Profiles add-on. See below. |
+| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the add-on. See below. |
+| From Blender | Which .blend follows (`.drift-blend.json`) | Written beside the drawing by the add-on when a .blend with its plan is saved: **Open in Blender** opens that .blend again. Delete it to start from a new Blender. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).
@@ -159,9 +160,9 @@ Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 
 When any block is marked as a **Blender profile**, Drift keeps `Trim.drift-profiles.json` beside
 `Trim.drift`: written on saving, and as the drawing changes, up to ten times a second, without saving
-the drawing. Blender's Auto-reload uses this to follow your edits as you work. When no block is
+the drawing. Blender uses this to follow your edits as you work. When no block is
 marked, saving deletes the file.
-Blender's Drift Profiles add-on reads it; see
+Drift's add-on for Blender reads it; see
 [Profiles in Blender](../tutorials/13-profiles-in-blender.md).
 
 The file has its own format, versioned separately from `.drift`
@@ -224,7 +225,8 @@ elevations drawn from the model that comes back.
 
 ## The model file from Blender
 
-With **Send Model to Drift** ticked for a plan in Blender, the add-on writes `Plan.drift-model.obj` beside the
+With **Send Model to Drift** on for a plan in Blender (ticked, or by itself for a plan opened from a Drift
+that draws views from models, once the drawing has a section or an elevation mark), the add-on writes `Plan.drift-model.obj` beside the
 link file on each save of the .blend; see
 [Send the model from Blender](../tutorials/16-plans-in-blender.md#send-the-model-from-blender). It is an
 ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't, so

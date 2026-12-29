@@ -34,10 +34,22 @@ impl Classes {
 }
 
 pub(crate) fn tidy(drawing: &mut Drawing, options: &Options) {
-    level_and_plumb(drawing, options.straighten.to_radians(), options.smoothness);
+    let straighten = options.straighten.to_radians();
+    level_and_plumb(drawing, straighten, options.smoothness);
     one_line(drawing, options);
+    // The far side of each part that mirrors itself is kept the near side's image, exactly,
+    // after each step that moves things.
+    let mirrors = drawing.mirrors.clone();
+    let mirrored = |drawing: &mut Drawing| {
+        if !mirrors.is_empty() {
+            let to = crate::symmetry::mirror_exactly(drawing, &mirrors);
+            move_nodes(drawing, &to);
+        }
+    };
+    mirrored(drawing);
     equal_radii(drawing, options.smoothness);
     tangent_arcs(drawing, options.smoothness);
+    mirrored(drawing);
 }
 
 /// Move the nodes, a pen curve's handles going with the end they belong to.

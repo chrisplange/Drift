@@ -13,8 +13,9 @@
 //!    share a point; specks and the stubs thinning leaves are dropped.
 //! 3. [`fit`]: each stroke cut at its corners, and each piece fitted with a line, an arc, a
 //!    circle or pen curves, within the tolerance.
-//! 4. [`tidy`]: lines nearly level or plumb made so, nearly equal radii made equal, and an
-//!    arc nearly tangent to a line made tangent.
+//! 4. [`tidy`]: lines nearly level or plumb made so, nearly equal radii made equal, an arc
+//!    nearly tangent to a line made tangent, and ([`symmetry`]) a part that nearly mirrors
+//!    itself made to.
 //!
 //! The curves come back in the image's own pixels, x to the right and **y up** from the
 //! image's lower-left corner, for the caller to place. No relations or dimensions are made.
@@ -22,6 +23,7 @@
 mod fit;
 mod graph;
 mod ink;
+mod symmetry;
 mod tidy;
 
 use drift_core::{DVec2, Shape};
@@ -74,6 +76,10 @@ pub struct Options {
     /// lines a few pixels apart stay apart and curves come out smoother. `None`: 3 for a
     /// picture up to 1.5 megapixels, 2 up to 4, else 1.
     pub finer: Option<u32>,
+    /// Notice symmetry: a part of the picture that is nearly its own mirror image about a
+    /// plumb line is traced on one side and mirrored, where its two sides match; what is on
+    /// one side only stays.
+    pub symmetry: bool,
 }
 
 impl Default for Options {
@@ -86,6 +92,7 @@ impl Default for Options {
             pen: None,
             ignore_text: true,
             finer: None,
+            symmetry: true,
         }
     }
 }
@@ -136,7 +143,13 @@ pub fn trace(image: Image<'_>, options: &Options) -> Vec<Shape> {
     ink.thin();
     let mut strokes = graph::strokes(&mut ink, k * options.detail);
     strokes.shrink(finer);
+    let plan = if options.symmetry {
+        symmetry::plan(&mut strokes, options.smoothness)
+    } else {
+        symmetry::Plan::default()
+    };
     let mut drawing = fit::fit(&strokes, &options);
+    drawing.mirrors = symmetry::reflect(&mut drawing, &plan);
     tidy::tidy(&mut drawing, &options);
     drawing.shapes()
 }

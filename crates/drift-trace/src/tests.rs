@@ -490,6 +490,90 @@ fn lettering_is_left_out_and_three_buttons_stay() {
     assert!(sheet.traced(&with_text).len() >= 4);
 }
 
+/// A shape drawn nearly, not exactly, the same on both sides is made its own mirror image
+/// about a plumb line; a detail on one side only stays where it is. With symmetry off, it
+/// is as drawn.
+#[test]
+fn a_nearly_symmetric_shape_is_made_symmetric_and_keeps_its_one_sided_detail() {
+    // A screen on a stand, its right side drawn 3 pixels further out and 2 lower than its
+    // left; a button on the right only.
+    let mut sheet = Sheet::new(400, 300);
+    let w = 3.0;
+    let outline = [
+        v(60.0, 250.0),
+        v(60.0, 110.0),
+        v(170.0, 110.0),
+        v(170.0, 50.0),
+        v(110.0, 50.0),
+        v(110.0, 30.0),
+        v(296.0, 30.0),
+        v(296.0, 48.0),
+        v(236.0, 48.0),
+        v(236.0, 108.0),
+        v(346.0, 108.0),
+        v(346.0, 248.0),
+    ];
+    for k in 0..outline.len() {
+        sheet.line(outline[k], outline[(k + 1) % outline.len()], w);
+    }
+    sheet.arc(v(300.0, 150.0), 9.0, 0.0, TAU, w);
+    let shapes = sheet.traced(&Options::default());
+    let lines: Vec<[DVec2; 2]> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { a, b } => Some([*a, *b]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((lines.len(), shapes.len()), (12, 13), "{shapes:?}");
+    // The line they mirror about: halfway between the top's ends.
+    let top = lines
+        .iter()
+        .find(|[a, b]| a.y > 240.0 && b.y > 240.0)
+        .expect("the top");
+    let axis = (top[0].x + top[1].x) / 2.0;
+    assert!((axis - 203.0).abs() < 2.0, "{axis}");
+    assert_eq!(top[0].y, top[1].y, "level");
+    // Every end has its image, to a rounding.
+    let all: Vec<DVec2> = lines.iter().flatten().copied().collect();
+    for p in &all {
+        let image = v(2.0 * axis - p.x, p.y);
+        assert!(
+            all.iter().any(|q| q.distance(image) < 1e-9),
+            "{p} has no twin: {all:?}"
+        );
+    }
+    // The button is where it was drawn, and has no twin.
+    let circles: Vec<DVec2> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Circle { center, .. } => Some(*center),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(circles.len(), 1);
+    assert!(circles[0].distance(v(300.0, 150.0)) < 1.5, "{circles:?}");
+    // Asked not to, it is as drawn: the sides differ by the pixels they were drawn apart.
+    let plain = Options {
+        symmetry: false,
+        ..Options::default()
+    };
+    let lines: Vec<DVec2> = sheet
+        .traced(&plain)
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { a, b } => Some([*a, *b]),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let lone = lines.iter().any(|p| {
+        let image = v(2.0 * axis - p.x, p.y);
+        !lines.iter().any(|q| q.distance(image) < 0.5)
+    });
+    assert!(lone, "{lines:?}");
+}
+
 /// A chair drawn from the side, to look at: the picture and what was traced, side by side,
 /// as an SVG in the folder `DRIFT_TRACE_LOOK` names.
 #[test]

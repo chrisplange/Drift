@@ -44,6 +44,10 @@ pub(crate) enum Seg {
 pub(crate) struct Drawing {
     pub nodes: Vec<DVec2>,
     pub segs: Vec<Seg>,
+    /// The curves each stroke was fitted with, by the stroke's number.
+    pub seg_ranges: Vec<std::ops::Range<usize>>,
+    /// The parts that mirror themselves (see [`crate::symmetry`]).
+    pub mirrors: Vec<crate::symmetry::Mirror>,
 }
 
 /// The centre and radius of the arc from `a` to `b` with `sagitta` (see [`Seg::Arc`]), or
@@ -121,8 +125,9 @@ fn smoothed(points: &[DVec2], closed: bool) -> Vec<DVec2> {
     now
 }
 
-/// Where a run of points turns a corner: the turn there is sharp both over a few points
-/// and over half as many (round an arc, however tight, half the span turns half as much).
+/// Where a run of points turns a corner: the turn there is sharp over a few points, and
+/// as sharp over half as many or hardly sharper over twice as many (round an arc, however
+/// tight, the turn grows with the span).
 fn corners(points: &[DVec2], closed: bool) -> Vec<usize> {
     const SPAN: usize = 6;
     let n = points.len();
@@ -141,7 +146,11 @@ fn corners(points: &[DVec2], closed: bool) -> Vec<usize> {
     let sharp: Vec<Option<f64>> = (0..n)
         .map(|i| {
             let (wide, near) = (turn(i, SPAN)?, turn(i, SPAN / 2)?);
-            (wide > 40f64.to_radians() && near > 0.7 * wide).then_some(wide)
+            // (Or over twice as many it turns little more: round an arc it turns twice
+            // as much. Thinning rounds a corner, so the near turn alone can miss one.)
+            let gathered =
+                near > 0.7 * wide || turn(i, 2 * SPAN).is_some_and(|far| far < 1.5 * wide);
+            (wide > 40f64.to_radians() && gathered).then_some(wide)
         })
         .collect();
     // The sharpest of each cluster.
@@ -170,7 +179,7 @@ fn corners(points: &[DVec2], closed: bool) -> Vec<usize> {
 }
 
 /// The circle that best fits points (Kåsa's least squares), if they aren't in a line.
-fn circle_through(points: &[DVec2]) -> Option<(DVec2, f64)> {
+pub(crate) fn circle_through(points: &[DVec2]) -> Option<(DVec2, f64)> {
     let n = points.len() as f64;
     let mean = points.iter().sum::<DVec2>() / n;
     let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -752,6 +761,12 @@ fn pieces(points: &mut [DVec2], tol: f64, straighten: f64) -> Vec<(usize, usize,
             || into.length() < 1e-9
             || out.angle_to(into).abs() <= 12f64.to_radians()
     };
+    // (A join that turns sharply is a corner that wasn't seen as one: it stays a corner.)
+    let corner = |k: usize| -> bool {
+        let (out, into) = (way(points, la[k], false), way(points, la[k + 1], true));
+        out.length() > 1e-9 && into.length() > 1e-9 && out.angle_to(into).abs() > 35f64.to_radians()
+    };
+    let smooth = |k: usize| smooth(k) || corner(k);
     let kinked = (0..la.len().saturating_sub(1)).any(|k| !smooth(k));
     let long_line = |&(from, to, piece): &(usize, usize, Piece)| {
         matches!(piece, Piece::Line) && points[from].distance(points[to]) >= LONG
@@ -837,9 +852,11 @@ pub(crate) fn fit(strokes: &Strokes, options: &Options) -> Drawing {
     let straighten = options.straighten.to_radians();
     let mut drawing = Drawing {
         nodes: strokes.nodes.clone(),
-        segs: Vec::new(),
+        ..Drawing::default()
     };
+    let mut starts = Vec::with_capacity(strokes.strokes.len() + 1);
     for stroke in &strokes.strokes {
+        starts.push(drawing.segs.len());
         let mut points = smoothed(&stroke.points, stroke.closed);
         if points.len() < 2 {
             continue;
@@ -921,6 +938,8 @@ pub(crate) fn fit(strokes: &Strokes, options: &Options) -> Drawing {
             from = to;
         }
     }
+    starts.push(drawing.segs.len());
+    drawing.seg_ranges = starts.windows(2).map(|w| w[0]..w[1]).collect();
     drawing
 }
 

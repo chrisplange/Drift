@@ -1183,9 +1183,11 @@ impl DriftApp {
                     &[
                         Some(C::ExportPdf),
                         Some(C::ExportSvg),
+                        Some(C::ExportAi),
                         Some(C::ExportDxf),
                         None,
                         Some(C::ExportModelSvg),
+                        Some(C::ExportModelAi),
                         Some(C::ExportModelPdf),
                         Some(C::ExportPng),
                     ],

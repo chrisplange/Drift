@@ -314,6 +314,7 @@ impl DriftApp {
             Command::Import => self.pick_import_file(false),
             Command::ExportPdf => self.export_pdf(&painter),
             Command::ExportSvg => self.export_svg(&painter),
+            Command::ExportAi => self.export_ai(&painter),
             Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
             Command::BlenderLink => self.toggle_blender_link(),
@@ -322,6 +323,7 @@ impl DriftApp {
             #[cfg(target_arch = "wasm32")]
             Command::OpenInBlender => {}
             Command::ExportModelSvg => self.export_model(&painter, false),
+            Command::ExportModelAi => self.export_model_ai(&painter),
             Command::ExportModelPdf => self.export_model(&painter, true),
             Command::ExportPng => self.export_png(&painter),
             Command::CopyPng => self.copy_png(ctx, &painter, false),

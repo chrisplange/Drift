@@ -276,6 +276,8 @@ fn page_title(name: &str, page: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind {
     Pdf,
+    /// An Illustrator file in its PostScript form (the PDF kind is a PDF).
+    Ai,
     Svg,
     Dxf,
     Dwg,
@@ -338,7 +340,13 @@ impl Origin {
             return None;
         }
         // (A PDF's says its page.)
-        let kind = FileKind::of(&u.source.to_ascii_lowercase()).filter(|k| *k != FileKind::Pdf)?;
+        let lower = u.source.to_ascii_lowercase();
+        let kind = if lower.ends_with(".ai") {
+            // (An Illustrator file with no page is the PostScript kind.)
+            FileKind::Ai
+        } else {
+            FileKind::of(&lower).filter(|k| *k != FileKind::Pdf)?
+        };
         Some(Self {
             kind,
             page: None,
@@ -942,6 +950,8 @@ impl Editor {
         let lower = name.to_ascii_lowercase();
         let kind = if bytes.starts_with(b"%PDF") {
             FileKind::Pdf
+        } else if drift_io::ai::is_postscript(bytes) {
+            FileKind::Ai
         } else {
             FileKind::of(&lower)
                 .filter(|k| *k != FileKind::Pdf)
@@ -985,6 +995,7 @@ impl Editor {
                 let art = drift_io::svg_import::read(&String::from_utf8_lossy(bytes), stem)?;
                 svg_underlay(name, &art, 1.0)?
             }
+            FileKind::Ai => svg_underlay(name, &drift_io::ai::read(bytes, stem(name))?, 1.0)?,
             FileKind::Dxf => {
                 let import = drift_io::dxf::read(&drift_io::dxf::decode(bytes), unit)?;
                 cad(&import)?

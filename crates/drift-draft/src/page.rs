@@ -449,6 +449,9 @@ pub struct Item {
     pub prim: Prim,
     /// The window the item is seen through, if any (a view's frame on a sheet).
     pub clip: Option<Bounds>,
+    /// Part of a hatch (its pattern's lines, or the colour behind them), for formats that
+    /// keep hatching on layers of its own (Illustrator).
+    pub hatch: bool,
 }
 
 impl Item {
@@ -525,6 +528,7 @@ impl Item {
                 pen: self.pen.with_color(color),
                 prim,
                 clip: self.clip,
+                hatch: true,
             })
     }
 }
@@ -602,6 +606,7 @@ impl Drawing {
             pen,
             prim,
             clip: None,
+            hatch: false,
         });
     }
 
@@ -852,6 +857,7 @@ impl Drawing {
                             pen: inner.pen.in_copy(item.pen),
                             prim: placed_prim(&t, &inner.prim),
                             clip: item.clip,
+                            hatch: inner.hatch || item.hatch,
                         });
                     }
                 }
@@ -1120,6 +1126,7 @@ mod tests {
                 pen: Pen::new(0.25).with_color(ink),
                 prim: Prim::Hatch(Box::new(h)),
                 clip: None,
+                hatch: false,
             };
             let Prim::Hatch(h) = &item.prim else {
                 unreachable!()
@@ -1164,6 +1171,7 @@ mod tests {
                     pen: Pen::new(0.25),
                     prim: Prim::Line(DVec2::ZERO, DVec2::new(x, 0.0)),
                     clip: None,
+                    hatch: false,
                 }],
             });
         }
@@ -1227,6 +1235,7 @@ mod tests {
                     radius: 1.0,
                 },
                 clip: None,
+                hatch: false,
             }],
         });
         let colours = |d: &Drawing| -> Vec<Rgb> {

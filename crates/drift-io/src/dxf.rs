@@ -1028,6 +1028,7 @@ mod tests {
                     pen: Pen::new(0.25),
                     prim: Prim::Line(DVec2::new(-200.0, 0.0), DVec2::new(200.0, 0.0)),
                     clip: None,
+                    hatch: false,
                 },
                 Item {
                     layer: "0".into(),
@@ -1039,6 +1040,7 @@ mod tests {
                         sweep: std::f64::consts::FRAC_PI_2,
                     },
                     clip: None,
+                    hatch: false,
                 },
             ],
         });

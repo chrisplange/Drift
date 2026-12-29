@@ -31,7 +31,7 @@ fn escape(s: &str) -> String {
 }
 
 /// Whether a pen draws dashes (or dots).
-fn dashed(pen: &Pen) -> bool {
+pub(crate) fn dashed(pen: &Pen) -> bool {
     !dash_pattern(pen.line_type).is_empty()
 }
 
@@ -168,7 +168,7 @@ pub fn write(d: &Drawing) -> String {
 }
 
 /// A layer and its items, in the order they are drawn: one group.
-type LayerItems<'a> = (&'a str, Vec<&'a Item>);
+pub(crate) type LayerItems<'a> = (&'a str, Vec<&'a Item>);
 
 /// How many boxes are compared before a stretch is ended whatever they say: starting the
 /// layers again never puts anything out of order, so this only bounds the time.
@@ -179,7 +179,7 @@ const COMPARED: usize = 20_000_000;
 /// groups after it, though it is drawn later. On a sheet, a new stretch starts at an item that
 /// would so be hidden by, or fail to hide, something it shouldn't ([`Held::misplaces`]). The
 /// model is always one stretch: a group for each layer.
-fn stretches(d: &Drawing) -> Vec<Vec<LayerItems<'_>>> {
+pub(crate) fn stretches(d: &Drawing) -> Vec<Vec<LayerItems<'_>>> {
     let mut out: Vec<Vec<LayerItems>> = Vec::new();
     let mut layers: Vec<LayerItems> = Vec::new();
     let mut layer_at: HashMap<&str, usize> = HashMap::new();
@@ -386,7 +386,7 @@ fn layer_id(name: &str) -> String {
 
 /// A piece of a stroked path, from where the one before it ended (page mm, y up).
 #[derive(Clone, Copy, Debug)]
-enum Piece {
+pub(crate) enum Piece {
     Line(DVec2),
     /// A circular arc: radius, sweep (anticlockwise positive) and end.
     Arc(f64, f64, DVec2),
@@ -396,7 +396,7 @@ enum Piece {
 }
 
 impl Piece {
-    fn end(&self) -> DVec2 {
+    pub(crate) fn end(&self) -> DVec2 {
         match *self {
             Piece::Line(p) | Piece::Arc(_, _, p) | Piece::Ellipse(_, _, _, _, p) => p,
             Piece::Cubic(_, _, p) => p,
@@ -406,7 +406,7 @@ impl Piece {
 
 /// An open stroke as the pieces of a path: its start, and pieces. `None` for what is drawn
 /// on its own (closed shapes, fills, text).
-fn pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
+pub(crate) fn pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
     Some(match prim {
         Prim::Line(a, b) => (*a, vec![Piece::Line(*b)]),
         Prim::Polyline {
@@ -478,6 +478,14 @@ fn reversed(start: DVec2, run: &[Piece]) -> (DVec2, Vec<Piece>) {
 /// Strokes of one pen as few paths as they join into: each path follows curves that meet
 /// end to end, whichever way round they were drawn.
 fn write_chains(out: &mut String, run: &[(DVec2, Vec<Piece>)], pen: &Pen, h: f64, lts: f64) {
+    for (start, path) in chains(run) {
+        write_path(out, start, &path, pen, h, lts);
+    }
+}
+
+/// [`write_chains`]'s paths: each a start and the pieces on from it.
+pub(crate) fn chains(run: &[(DVec2, Vec<Piece>)]) -> Vec<(DVec2, Vec<Piece>)> {
+    let mut out = Vec::new();
     let key = |p: DVec2| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
     let end_of = |k: usize| run[k].1.last().map_or(run[k].0, Piece::end);
     // Where each stroke starts and ends.
@@ -533,8 +541,9 @@ fn write_chains(out: &mut String, run: &[(DVec2, Vec<Piece>)], pen: &Pen, h: f64
             path = before;
             start = from;
         }
-        write_path(out, start, &path, pen, h, lts);
+        out.push((start, path));
     }
+    out
 }
 
 fn write_path(out: &mut String, start: DVec2, path: &[Piece], pen: &Pen, h: f64, lts: f64) {
@@ -985,6 +994,7 @@ pub(crate) mod tests {
                 sweep: std::f64::consts::PI * 1.5,
             },
             clip: window,
+            hatch: false,
         });
         d.text(
             "notes",

@@ -45,6 +45,15 @@ impl ClipCount {
         self.hidden += usize::from(c.hidden);
         self.whole += usize::from(c.whole);
     }
+
+    /// The same for a path that may only be stroked. [`clip_paint`] works out a fill for every
+    /// path, so one with none (`filled` false) isn't counted as a fill that came in whole.
+    pub fn add_painted(&mut self, c: Clipped, filled: bool) {
+        self.add(Clipped {
+            whole: c.whole && filled,
+            ..c
+        });
+    }
 }
 
 /// What clipping did to a painted path.

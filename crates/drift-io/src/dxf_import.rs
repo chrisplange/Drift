@@ -2870,6 +2870,8 @@ pub struct ImportReport {
 
 /// Why a curve whose coordinates overflow (or aren't numbers) is left out.
 const TOO_LARGE: &str = "curves too large to draw";
+/// Why a fill or hatch with such a curve in its boundary is.
+const FILL_TOO_LARGE: &str = "fills too large to draw";
 /// Texts with no size: a height of zero, negative or not a number (or no place to stand).
 pub(crate) const TEXT_NO_SIZE: &str = "TEXT (no size)";
 
@@ -3606,6 +3608,12 @@ fn finite(shape: &Shape) -> bool {
     }
 }
 
+/// Every curve of a hatch's boundary can come in ([`finite`]). Without one of them it would
+/// have no area to fill, and its seed might not be a number.
+fn hatch_finite(hatch: &DxfHatch) -> bool {
+    hatch.loops.iter().flatten().all(finite)
+}
+
 /// Points along a curve, for testing what is inside a hatch.
 fn flatten(shape: &Shape, out: &mut Vec<DVec2>) {
     if !matches!(shape, Shape::Point(_)) {
@@ -4086,6 +4094,10 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
     // then a fill on the outer one.
     let mut patterns = Patterns::new(doc);
     for h in &import.hatches {
+        if !hatch_finite(h) {
+            *report.skipped.entry(FILL_TOO_LARGE.into()).or_insert(0) += 1;
+            continue;
+        }
         let layer = layer_of(doc, &h.layer, &mut report);
         let Some((seed, outer)) = interior(h) else {
             *report.skipped.entry("HATCH (no area)".into()).or_insert(0) += 1;
@@ -4228,10 +4240,14 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                 let mut keys: Vec<Option<Option<(OnPoints, f64)>>> = vec![None; items.len()];
                 let mut fills = Vec::new();
                 for h in &def.hatches {
+                    if !hatch_finite(h) {
+                        *report.skipped.entry(FILL_TOO_LARGE.into()).or_insert(0) += 1;
+                        continue;
+                    }
                     let Some((seed, _)) = interior(h) else {
                         continue;
                     };
-                    for shape in h.loops.iter().flatten().filter(|s| finite(s)) {
+                    for shape in h.loops.iter().flatten() {
                         let mut known = items.iter().any(|it| it.shape == *shape);
                         let key = if known { None } else { key_of(shape) };
                         if let Some((a, r)) = key {

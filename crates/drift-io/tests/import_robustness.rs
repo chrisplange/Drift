@@ -434,6 +434,12 @@ fn svg_corpus() -> Vec<(&'static str, String)> {
                 <text x="5" y="5" font-size="4">Hi</text>"##),
         ),
         (
+            "a huge fill",
+            // (No size: one with an artboard is cut to it.)
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1e308 5 L5 5 Z"/></svg>"#
+                .into(),
+        ),
+        (
             "numbers",
             svg(r##"<path d="M1e400 1e400 L-1e400 0 L NaN inf l 1e308 1e308 1e308 1e308"/>
                 <rect width="1e308" height="1e308" transform="scale(1e308)"/>
@@ -558,6 +564,7 @@ fn ai_corpus() -> Vec<(&'static str, Vec<u8>)> {
         ("nothing drawn", ai_file("")),
         ("operators with nothing given", ai_file("m L C c v y V Y S s f F b B n N *u *U Lb Ln LB To Tp Tf Tx TO d w k K g G x X Xx XX Xa XA Bb BB p P Xy W h")),
         ("huge and odd numbers", ai_file("1e308 -1e308 m 1e999 0 L nan inf L 1e-320 5 L S\n1e300 w [1e300 -5]1e300 d 0 0 m 5 5 L S")),
+        ("a huge fill", ai_file("0 0 m 1e308 5 L 5 5 L b")),
         ("layers never ended", ai_file(&"1 1 1 1 Lb (deep) Ln 0 0 m 1 1 L S\n".repeat(3000))),
         ("compound never ended", ai_file(&"*u 0 0 m 1 1 L 1 0 L f\n".repeat(3000))),
         ("text never ended", ai_file(&"0 To (a) Tx\n".repeat(3000))),
@@ -839,6 +846,10 @@ fn dxf_doc(entities: &str, blocks: &str) -> String {
     )
 }
 
+/// A solid HATCH of a triangle with a corner near f64's limit.
+const HUGE_HATCH: &str = "0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n2\n72\n0\n73\n1\n93\n3\n\
+     10\n0\n20\n0\n10\n1e308\n20\n5\n10\n5\n20\n5\n";
+
 fn dxf_corpus() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -871,6 +882,17 @@ fn dxf_corpus() -> Vec<(&'static str, String)> {
                  0\nINSERT\n2\nB\n41\n1e308\n42\n0\n50\nnan\n70\n100000\n71\n100000\n44\n1\n45\n1\n\
                  0\nTEXT\n40\nnan\n1\nx\n",
                 "0\nBLOCK\n2\nB\n0\nLINE\n11\n1\n0\nENDBLK\n",
+            ),
+        ),
+        (
+            "a huge fill",
+            dxf_doc(HUGE_HATCH, ""),
+        ),
+        (
+            "a huge fill in a block",
+            dxf_doc(
+                "0\nINSERT\n2\nB\n10\n0\n20\n0\n",
+                &format!("0\nBLOCK\n2\nB\n{HUGE_HATCH}0\nENDBLK\n"),
             ),
         ),
         (
@@ -965,6 +987,38 @@ fn dxfs_that_are_odd_or_broken_come_in_or_fail_cleanly() {
     for end in (0..whole.len()).step_by(11) {
         let cut: String = whole.chars().take(end).collect();
         survives(&format!("cut at {end}"), move || import_dxf(cut));
+    }
+}
+
+/// A fill whose outline can't all come in is left out and counted, whatever the file's kind;
+/// the one beside it comes in.
+#[test]
+fn a_fill_too_large_to_draw_is_left_out_and_counted() {
+    let options = vector::ImportOptions::default();
+    let ai = ai_file("0 0 m 1e308 5 L 5 5 L f 0 0 m 9 0 L 9 9 L f");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1e308 5 L5 5 Z"/>
+        <path d="M0 0 H9 V9 Z"/></svg>"#;
+    let small = HUGE_HATCH.replace("1e308", "9");
+    let dxf_file = dxf_doc(&format!("{HUGE_HATCH}{small}"), "");
+    let block = dxf_doc(
+        "0\nINSERT\n2\nB\n10\n0\n20\n0\n",
+        &format!("0\nBLOCK\n2\nB\n{HUGE_HATCH}{small}0\nENDBLK\n"),
+    );
+    for (what, import) in [
+        (
+            "ai",
+            vector::to_import(&ai::read(&ai, "art").unwrap(), &options),
+        ),
+        (
+            "svg",
+            vector::to_import(&svg_import::read(svg, "art").unwrap(), &options),
+        ),
+        ("dxf", dxf::read(&dxf_file, 1.0).unwrap()),
+        ("a block", dxf::read(&block, 1.0).unwrap()),
+    ] {
+        let report = dxf::add_to_document(&mut Document::new(), &import);
+        let left_out = report.skipped.get("fills too large to draw");
+        assert_eq!((report.fills, left_out), (1, Some(&1)), "{what}");
     }
 }
 

@@ -368,6 +368,8 @@ struct Drawing {
     simplified_from: Option<SimplifiedFrom>,
     /// The Simplify review panel, while it is open (see `app::simplify_ui`).
     simplify_review: Option<app::simplify_ui::Review>,
+    /// The Reduce to outline panel, while it is open (see `app::simplify_ui`).
+    outline_review: Option<app::simplify_ui::OutlineReview>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.

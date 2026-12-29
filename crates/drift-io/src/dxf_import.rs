@@ -2872,6 +2872,8 @@ pub struct ImportReport {
 const TOO_LARGE: &str = "curves too large to draw";
 /// Why a fill or hatch with such a curve in its boundary is.
 const FILL_TOO_LARGE: &str = "fills too large to draw";
+/// Why a copy of a block placed that far off, or scaled up that much, is.
+const COPY_TOO_LARGE: &str = "block copies too large to draw";
 /// Texts with no size: a height of zero, negative or not a number (or no place to stand).
 pub(crate) const TEXT_NO_SIZE: &str = "TEXT (no size)";
 
@@ -3578,7 +3580,8 @@ fn overlaps_trimmed(
 /// Every point `add_to_document` makes for `shape` is a number within [`MAX_COORD`] (a NaN
 /// or infinite one would make a drawing that doesn't save).
 fn finite(shape: &Shape) -> bool {
-    let ok = |p: DVec2| p.abs().max_element() <= MAX_COORD;
+    // (The largest of a NaN and a number can be the number.)
+    let ok = |p: DVec2| p.is_finite() && p.abs().max_element() <= MAX_COORD;
     match *shape {
         Shape::Point(p) => ok(p),
         Shape::Line { a, b } => ok(a) && ok(b),
@@ -4196,6 +4199,13 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
     let mut made: HashMap<&str, drift_core::BlockId> = HashMap::new();
     let defs = import.blocks_by_name();
     for insert in &import.inserts {
+        if !finite(&Shape::Circle {
+            center: insert.at,
+            radius: insert.scale,
+        }) {
+            *report.skipped.entry(COPY_TOO_LARGE.into()).or_insert(0) += 1;
+            continue;
+        }
         let def = defs.get(insert.block.as_str()).copied();
         let block = match made.get(insert.block.as_str()) {
             Some(b) => *b,
@@ -4203,10 +4213,16 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                 let Some(def) = def else {
                     continue;
                 };
-                let mut items: Vec<drift_core::BlockItem> = def
+                let (drawn, too_large): (Vec<&DxfEntity>, Vec<&DxfEntity>) = def
                     .entities
                     .iter()
                     .filter(|e| !matches!(e.shape, Shape::Point(_)))
+                    .partition(|e| finite(&e.shape));
+                if !too_large.is_empty() {
+                    *report.skipped.entry(TOO_LARGE.into()).or_insert(0) += too_large.len();
+                }
+                let mut items: Vec<drift_core::BlockItem> = drawn
+                    .into_iter()
                     .map(|e| drift_core::BlockItem {
                         hidden: false,
                         shape: e.shape,

@@ -850,6 +850,43 @@ fn dxf_doc(entities: &str, blocks: &str) -> String {
 const HUGE_HATCH: &str = "0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n2\n72\n0\n73\n1\n93\n3\n\
      10\n0\n20\n0\n10\n1e308\n20\n5\n10\n5\n20\n5\n";
 
+/// A copy of the block B at the origin.
+const BLOCK_COPY: &str = "0\nINSERT\n2\nB\n10\n0\n20\n0\n";
+
+/// A drawing of `copies` of a block B: a small line, then a curve of each kind, a text and
+/// copies of another block (one kept whole, one expanded), all with a number near f64's limit.
+fn huge_block(copies: &str) -> String {
+    dxf_doc(
+        copies,
+        "0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
+         0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n\
+         0\nLINE\n10\n0\n20\n0\n11\n1e308\n21\n5\n\
+         0\nCIRCLE\n10\n0\n20\n0\n40\n1e308\n\
+         0\nARC\n10\n1e308\n20\n0\n40\n5\n50\n0\n51\n90\n\
+         0\nELLIPSE\n10\n0\n20\n0\n11\n1e308\n21\n0\n40\n0.5\n41\n0\n42\n3\n\
+         0\nSPLINE\n71\n3\n72\n8\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n73\n4\n\
+         10\n0\n20\n0\n10\n1\n20\n1\n10\n1e308\n20\n0\n10\n3\n20\n1\n\
+         0\nTEXT\n10\n1\n20\n1\n40\n1e308\n1\nx\n\
+         0\nINSERT\n2\nC\n10\n1e308\n20\n0\n\
+         0\nINSERT\n2\nC\n10\n0\n20\n0\n41\n1e308\n42\n2\n0\nENDBLK\n\
+         0\nBLOCK\n2\nC\n10\n0\n20\n0\n0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDBLK\n",
+    )
+}
+
+/// A block B in metres whose line and circle, past the end of the numbers one way, are in a
+/// copy as far the other way: their x comes to NaN beside a y that is a number.
+fn nan_block() -> String {
+    dxf_doc(
+        BLOCK_COPY,
+        "0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
+         0\nINSERT\n2\nC\n10\n-1.7e308\n20\n0\n41\n2\n42\n2\n0\nENDBLK\n\
+         0\nBLOCK\n2\nC\n10\n0\n20\n0\n\
+         0\nLINE\n10\n1.7e308\n20\n0\n11\n1.7e308\n21\n5\n\
+         0\nCIRCLE\n10\n1.7e308\n20\n0\n40\n5\n0\nENDBLK\n",
+    )
+    .replace("$INSUNITS\n70\n4\n", "$INSUNITS\n70\n6\n")
+}
+
 fn dxf_corpus() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -895,6 +932,15 @@ fn dxf_corpus() -> Vec<(&'static str, String)> {
                 &format!("0\nBLOCK\n2\nB\n{HUGE_HATCH}0\nENDBLK\n"),
             ),
         ),
+        ("huge curves in a block", huge_block(BLOCK_COPY)),
+        (
+            "huge block copies",
+            huge_block(
+                "0\nINSERT\n2\nB\n10\n1e308\n20\n0\n\
+                 0\nINSERT\n2\nB\n10\n0\n20\n0\n41\n1e308\n42\n1e308\n",
+            ),
+        ),
+        ("a block's curves come to NaN", nan_block()),
         (
             "blocks inserting each other",
             dxf_doc(
@@ -1020,6 +1066,32 @@ fn a_fill_too_large_to_draw_is_left_out_and_counted() {
         let left_out = report.skipped.get("fills too large to draw");
         assert_eq!((report.fills, left_out), (1, Some(&1)), "{what}");
     }
+}
+
+/// A block's curves out of range are left out and counted as the drawing's own are, and so
+/// are copies placed or scaled out of range. What is left saves and opens again.
+#[test]
+fn a_blocks_curves_too_large_to_draw_are_left_out_and_counted() {
+    let far = "0\nINSERT\n2\nB\n10\n1e308\n20\n0\n";
+    let big = "0\nINSERT\n2\nB\n10\n0\n20\n0\n41\n1e308\n42\n1e308\n";
+    let import = dxf::read(&huge_block(&format!("{BLOCK_COPY}{far}{big}")), 1.0).unwrap();
+    let mut doc = Document::new();
+    let report = dxf::add_to_document(&mut doc, &import);
+    let left_out = |what: &str| report.skipped.get(what).copied();
+    // Five kinds of curve, and a line from each copy of the other block.
+    assert_eq!(left_out("curves too large to draw"), Some(7));
+    assert_eq!(left_out("block copies too large to draw"), Some(2));
+    assert_eq!(report.copies, 1);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let (doc, _) = drift_io::load(&text).expect("it opens again");
+    let block = doc.block(doc.block_named("B").unwrap()).unwrap();
+    assert_eq!(block.items.len(), 1);
+    let nan = dxf::read(&nan_block(), 1.0).unwrap();
+    let report = dxf::add_to_document(&mut Document::new(), &nan);
+    let left_out = report.skipped.get("curves too large to draw");
+    assert_eq!(left_out, Some(&2));
+    // Scaled up past the end of the numbers, nothing is left to draw, and it still opens.
+    add(&import.scaled(1e300));
 }
 
 // ---------------------------------------------------------------------------------------------

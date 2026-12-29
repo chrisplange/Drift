@@ -20,8 +20,17 @@ impl Document {
     }
 
     /// Add a fill on the current layer, on top of the others there.
-    pub fn add_fill(&mut self, mut fill: Fill) -> FillId {
-        fill.layer = self.current_layer;
+    pub fn add_fill(&mut self, fill: Fill) -> FillId {
+        self.add_fill_on(fill, self.current_layer)
+    }
+
+    /// Add a fill on `layer` (the current one if that is gone), on top of the others there.
+    pub fn add_fill_on(&mut self, mut fill: Fill, layer: LayerId) -> FillId {
+        fill.layer = if self.layers.contains_key(&layer) {
+            layer
+        } else {
+            self.current_layer
+        };
         // (Only a block's fill is under its curves, or hidden.)
         fill.under = false;
         fill.hidden = false;

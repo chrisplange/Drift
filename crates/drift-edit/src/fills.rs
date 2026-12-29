@@ -3256,6 +3256,25 @@ impl Editor {
         Some(r.outer.curves().into_iter().map(|i| ids[i]).collect())
     }
 
+    /// The layer the fill of a shape drawn as one (a rectangle, a circle, a closed polyline)
+    /// goes on: the shape's, so the two are shown, hidden and exported together. The current
+    /// layer where the shape is on more layers than one, or its layer is locked.
+    fn shape_fill_layer(&self, shape: &[EntityId]) -> LayerId {
+        let mut layers = shape
+            .iter()
+            .filter_map(|id| self.doc.get(*id))
+            .map(|e| e.layer);
+        match layers.next() {
+            Some(first)
+                if layers.all(|l| l == first)
+                    && self.doc.layer(first).is_some_and(|l| !l.locked) =>
+            {
+                first
+            }
+            _ => self.doc.current_layer(),
+        }
+    }
+
     /// Fill the closed area around `p` with the current fill style, and select the fill.
     pub fn add_fill_at(&mut self, p: DVec2) -> Result<FillId, String> {
         let boundary = self
@@ -3271,6 +3290,12 @@ impl Editor {
             .filter(|(id, _)| !walls.paths.contains_key(id) && !walls.centres.contains_key(id))
             .find(|(_, path)| path.closed && sorted(&path.curves) == fill.boundary)
             .map(|(id, _)| id);
+        // The shape's fill is on the shape's layer; an area that curves happen to close (a
+        // room between walls) is filled on the current layer.
+        let layer = match fill.path {
+            Some(_) => self.shape_fill_layer(&fill.boundary),
+            None => self.doc.current_layer(),
+        };
         // An area that is already filled isn't filled twice: its fill takes the current style
         // (so clicking again with another pattern swaps it) and is selected.
         let shapes = self.fill_shapes();
@@ -3293,7 +3318,7 @@ impl Editor {
             id
         } else {
             self.doc.begin();
-            let id = self.doc.add_fill(fill);
+            let id = self.doc.add_fill_on(fill, layer);
             let label = match self.prefs.fill_style.kind {
                 FillKind::Solid | FillKind::Paper => "Fill",
                 FillKind::Hatch(_) => "Hatch",
@@ -3325,7 +3350,8 @@ impl Editor {
             let mut fill = Fill::new(curves.to_vec(), seed, FillKind::Solid);
             fill.path = Some(path);
             self.prefs.fill_style.apply(&mut fill);
-            self.doc.add_fill(fill);
+            let layer = self.shape_fill_layer(curves);
+            self.doc.add_fill_on(fill, layer);
         }
         Some(path)
     }
@@ -4538,6 +4564,48 @@ mod tests {
         assert!(ed.fill_shapes()[&id].lost);
         ed.undo();
         assert!(!ed.fill_shapes()[&id].lost);
+    }
+
+    /// The fill of a shape drawn as one is on the shape's layer, whatever the current one is.
+    /// An area that isn't such a shape is filled on the current layer, and so is a shape on a
+    /// locked layer or on two layers.
+    #[test]
+    fn a_shapes_fill_goes_on_the_shapes_layer() {
+        let (mut ed, lines) = plate();
+        let walls = ed.add_layer("Walls");
+        let notes = ed.add_layer("Notes");
+        ed.doc.begin();
+        for id in &lines {
+            ed.doc.set_entity_layer(*id, walls).unwrap();
+        }
+        ed.doc
+            .add_path(drift_core::Path {
+                curves: lines.clone(),
+                closed: true,
+            })
+            .unwrap();
+        ed.commit("A shape on Walls");
+        ed.set_current_layer(notes);
+        let layer_of = |ed: &Editor, id| ed.doc.fill(id).unwrap().layer;
+        let fill = ed.add_fill_at(DVec2::new(5.0, 5.0)).unwrap();
+        assert_eq!(layer_of(&ed, fill), walls);
+        // The disc's circle isn't a shape drawn as one: the current layer.
+        let disc = ed.add_fill_at(DVec2::new(20.0, 11.0)).unwrap();
+        assert_eq!(layer_of(&ed, disc), notes);
+        ed.undo();
+        ed.undo();
+        // The shape's layer locked: the current layer.
+        ed.set_layers_flag(crate::editor::LayerFlag::Locked, &[(walls, true)], "Lock");
+        let locked = ed.add_fill_at(DVec2::new(5.0, 5.0)).unwrap();
+        assert_eq!(layer_of(&ed, locked), notes);
+        ed.undo();
+        ed.undo();
+        // The shape on two layers: the current layer.
+        ed.doc.begin();
+        ed.doc.set_entity_layer(lines[0], LayerId::DEFAULT).unwrap();
+        ed.commit("Move to layer");
+        let mixed = ed.add_fill_at(DVec2::new(5.0, 5.0)).unwrap();
+        assert_eq!(layer_of(&ed, mixed), notes);
     }
 
     #[test]

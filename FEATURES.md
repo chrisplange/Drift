@@ -146,6 +146,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Pattern browser: sections, swatch grid, search, Recent and Favorites. `crates/drift-app/src/app/pattern_browser.rs`
 - Tile, plank and brick made to size, with joint width and layout; tile count and smallest cut; center a unit or a joint. `crates/drift-app/src/app/hatch_ui.rs`
 - H with the Fill tool on switches between the last hatch and Solid. `crates/drift-app/src/app/fill_ui.rs`
+- A new fill's layer: the fill of a shape drawn as one (a rectangle, a circle, a closed polyline) goes on the shape's layer, whatever the current layer is, so the two are shown, hidden and exported together; any other closed area (a room between walls), a shape on a locked layer or a shape on two layers is filled on the current layer. `crates/drift-edit/src/fills.rs`
 - Edit fill. `crates/drift-app/src/app/fill_ui.rs`
 - Closed-area detection. `crates/drift-geom/src/regions.rs`
 - Paper fill: opaque, in the paper's colour (the canvas's background on screen, white in print, a WIPEOUT in DWG and DXF R2018 blocks), to hide what it covers. Chosen beside Solid and Hatch; over the AI link `add_fill` takes `"paper"`. `crates/drift-core/src/drafting.rs`, `crates/drift-app/src/output.rs`

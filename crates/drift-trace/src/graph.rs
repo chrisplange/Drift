@@ -25,6 +25,52 @@ pub(crate) struct Strokes {
     pub strokes: Vec<Stroke>,
 }
 
+impl Strokes {
+    /// Strokes found in a picture enlarged `times`, in the picture's own pixels: every
+    /// point brought back, and each stroke's points thinned to about one a pixel, each the
+    /// mean of those round it (which is where the stroke's soft edge put it, to a part of a
+    /// pixel). Ends stay where they are.
+    pub fn shrink(&mut self, times: usize) {
+        if times <= 1 {
+            return;
+        }
+        let k = times as f64;
+        self.nodes.iter_mut().for_each(|p| *p /= k);
+        for stroke in &mut self.strokes {
+            let n = stroke.points.len();
+            let from = &stroke.points;
+            let mean = |middle: usize| -> DVec2 {
+                let reach = times / 2;
+                let around = (0..=2 * reach).filter_map(|d| {
+                    let i = (middle + d).checked_sub(reach)?;
+                    if stroke.closed && stroke.ends.is_none() {
+                        Some(from[i % n])
+                    } else {
+                        from.get(i).copied()
+                    }
+                });
+                let (sum, count) = around.fold((DVec2::ZERO, 0.0), |(s, c), p| (s + p, c + 1.0));
+                sum / (count * k)
+            };
+            let open = !(stroke.closed && stroke.ends.is_none());
+            let mut points: Vec<DVec2> = Vec::with_capacity(n / times + 2);
+            for i in (0..n).step_by(times) {
+                // (An end, or a closed stroke's first point at its node, as it is.)
+                let fixed = open && (i == 0 || i == n - 1) || stroke.ends.is_some() && i == 0;
+                points.push(if fixed { from[i] / k } else { mean(i) });
+            }
+            if open && !stroke.closed && (n - 1) % times != 0 {
+                // (The last point, where the steps didn't land on it.)
+                if (n - 1) % times < times.div_ceil(2) && points.len() > 1 {
+                    points.pop();
+                }
+                points.push(from[n - 1] / k);
+            }
+            stroke.points = points;
+        }
+    }
+}
+
 /// A run of pixels between two groups of node pixels (`None`: a ring that meets none).
 struct Path {
     pixels: Vec<usize>,

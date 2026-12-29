@@ -266,6 +266,9 @@ update together. Keep a copy of anything you may need in an older version.
   and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
   a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
   repair tolerance now follows the size of what is drawn, not only the size of the sheet.
+- **Reduce to outline in the app.** The same as a command (**Reduce to outline**, OUTLINE)
+  and as a button in the Simplify panel, on what is picked or on the whole drawing. Its
+  panel has a **Detail** slider for how much stays.
 - **Reduce to outline.** `insert_file` with `outline` over the AI link turns a fitting drawn
   with every rib of its shade, or a chair with its mesh, into its silhouette and the few
   lines between its large parts: a block that reads at scale and fills in a click. It throws

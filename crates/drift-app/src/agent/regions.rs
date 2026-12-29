@@ -49,7 +49,7 @@ fn inside(region: &Region) -> DVec2 {
             })
             .collect();
         xs.sort_by(f64::total_cmp);
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let p = DVec2::new((pair[0] + pair[1]) / 2.0, y);
             let width = pair[1] - pair[0];
             if region.contains(p) && best.is_none_or(|(w, _)| width > w) {

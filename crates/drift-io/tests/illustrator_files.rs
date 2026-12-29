@@ -320,12 +320,13 @@ fn what_a_newer_drawing_has_is_read_or_counted() {
     ] {
         assert_eq!(count(layer), paths, "{layer}");
     }
-    // Cut to a circle 16 mm across: the rectangle's outline is open now, and the bar's end
-    // round.
+    // Cut to a circle 16 mm across: the rectangle round it is gone, and the bar's outline is
+    // open and its fill's end round.
     let [outline, bar] = on(&art, "Clip")[..] else {
         panic!("{:?}", on(&art, "Clip"));
     };
     assert!(outline.subpaths.iter().all(|s| !s.closed), "{outline:?}");
+    assert_eq!((art.clipping.trimmed, art.clipping.hidden), (1, 1));
     assert!(bounds(bar)[2] - bounds(bar)[0] < 16.0, "{bar:?}");
     assert_eq!(art.skipped["images"], 3);
     assert_eq!(art.skipped["symbols"], 2);
@@ -437,7 +438,7 @@ fn clipping_masks_hide_what_illustrator_hides() {
             "SameWay",
             &[[250.0, 20.0, 270.0, 20.0], [266.0, 12.0, 270.0, 18.0]],
         );
-        // Text shows if it starts inside.
+        // Text comes in whole if any of it shows; what doesn't is counted.
         let texts: Vec<_> = art
             .texts
             .iter()
@@ -445,6 +446,7 @@ fn clipping_masks_hide_what_illustrator_hides() {
             .map(|t| t.text.as_str())
             .collect();
         assert_eq!(texts, ["Inside", "Over the edge", "Two"]);
+        assert_eq!(art.clipping.texts, 2);
         assert!(
             art.notes
                 .iter()

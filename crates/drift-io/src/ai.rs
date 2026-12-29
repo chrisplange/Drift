@@ -29,10 +29,10 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use drift_core::{Bounds, DVec2, Rgb, TextAlign};
-use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern};
+use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern, text_width};
 
 use crate::ai_text::Stories;
-use crate::clip::{Clip, clip_paint};
+use crate::clip::{Clip, clip_painted, shows_text};
 use crate::svg::{Piece, chains, dashed, pieces, stretches};
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
 
@@ -1214,8 +1214,8 @@ impl Reader {
         }
     }
 
-    /// Cut what is in the clip groups to their masks, as [`crate::pdf_import`] does: text
-    /// shows if it is placed inside them.
+    /// Cut what is in the clip groups to their masks, as [`crate::pdf_import`] does. Text
+    /// comes in whole if any of it shows.
     fn clip(&mut self) {
         // (One never closed ends with the file.)
         while !self.clipping.is_empty() {
@@ -1256,9 +1256,7 @@ impl Reader {
             if of.0 != Some(group) {
                 of = (Some(group), masks(group));
             }
-            let (lines, areas, mut clipped) = clip_paint(&path.subpaths, &of.1);
-            // (Only what is filled can come in whole.)
-            clipped.whole &= path.fill.is_some();
+            let (lines, areas, clipped) = clip_painted(&path.subpaths, &of.1, path.fill.is_some());
             self.art.clipping.add(clipped);
             if lines == areas {
                 if !lines.is_empty() {
@@ -1292,7 +1290,17 @@ impl Reader {
                 if of.0 != Some(group) {
                     of = (Some(group), masks(group));
                 }
-                if !of.1.iter().all(|c| c.contains(text.at)) {
+                let height = text.size * CAP_HEIGHT;
+                let along = DVec2::from_angle(text.angle.to_radians());
+                // (As wide as it is in Helvetica: the file doesn't say.)
+                let run = along * text_width(&text.text, height);
+                let start = match text.align {
+                    TextAlign::Left => text.at,
+                    TextAlign::Center => text.at - run / 2.0,
+                    TextAlign::Right => text.at - run,
+                };
+                if !shows_text(&of.1, start, start + run, along.perp() * height) {
+                    self.art.clipping.texts += 1;
                     continue;
                 }
             }
@@ -2733,6 +2741,64 @@ LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trai
             ] {
                 assert_eq!(masked(&body).1, std::slice::from_ref(&wanted), "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn text_over_a_masks_edge_comes_in_and_what_is_left_out_is_counted() {
+        let text = |s: &str, x: f64, y: f64, align: u8| {
+            format!("0 To 1 0 0 1 {x} {y} 0 Tp /_ArialMT 12 Tf {align} Ta ({s}) Tx TO\n")
+        };
+        let body = [
+            text("in", 20.0, 30.0, 0),
+            text("starts left of it", 5.0, 20.0, 0),
+            text("ends right of it", 55.0, 30.0, 2),
+            text("centred beside it", 60.0, 40.0, 1),
+            text("under", 20.0, 4.0, 0),
+            // Beside it, though the last is anchored at its other end.
+            text("off", 52.0, 20.0, 0),
+            text("off", 8.0, 20.0, 2),
+            text("off", 90.0, 20.0, 2),
+            text("too low", 20.0, 0.0, 0),
+        ]
+        .concat();
+        for group in [format!("q\n{MASK}{body}Q\n"), format!("q\n{body}{MASK}Q\n")] {
+            let (art, _) = masked(&group);
+            let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                [
+                    "in",
+                    "starts left of it",
+                    "ends right of it",
+                    "centred beside it",
+                    "under"
+                ]
+            );
+            assert_eq!(art.clipping.texts, 4);
+            assert_eq!(art.notes, ["Clipping is applied: 4 texts left out"]);
+        }
+    }
+
+    #[test]
+    fn a_compound_masks_rings_that_cross_are_one_region() {
+        // The second starts in the first; then neither starts in the other.
+        for (rings, y, run) in [
+            (
+                "10 10 m 40 10 L 40 40 L 10 40 L h W n 25 25 m 60 25 L 60 60 L 25 60 L h W n",
+                30.0,
+                (10.0, 60.0),
+            ),
+            (
+                "10 25 m 70 25 L 70 35 L 10 35 L h W n 30 10 m 40 10 L 40 60 L 30 60 L h W n",
+                30.0,
+                (10.0, 70.0),
+            ),
+        ] {
+            let line = format!("0 {y} m 90 {y} L S\n");
+            let (art, paths) = masked(&format!("q\n{line}0 XR *u\n{rings}\n*U\nQ\n"));
+            assert_eq!(paths, [vec![vec![(run.0, y), (run.1, y)]]]);
+            assert!(art.skipped.is_empty());
         }
     }
 

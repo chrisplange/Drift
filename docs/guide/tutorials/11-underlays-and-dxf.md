@@ -252,7 +252,8 @@ constraints where you want them.
 Clipping is applied: what a clipping path, a mask or the edge of the artboard hides is left
 out, strokes are trimmed exactly where they leave it, and fills are cut to rectangular and
 other convex clips. A fill crossing a clip of another shape comes in whole, and the dialog
-says so.
+says so. In a PDF or Illustrator file, a piece of text comes in whole if any of it shows, and
+the dialog counts the ones left out.
 
 What doesn't come across: an SVG's images, gradients (they come in as their first colour, so
 presentation artwork will look different), transparency, blend modes and soft masks. Illustrator's brushes, width

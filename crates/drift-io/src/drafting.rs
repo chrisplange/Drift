@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::preds::{is_false, is_true, is_zero_i32, yes};
 use crate::{LENGTH_FORMATS, LoadError, parse_id, parse_layer_id, parse_prefixed};
 
-fn parse_color(id: &str, c: &Option<String>) -> Result<Option<Rgb>, LoadError> {
+pub(crate) fn parse_color(id: &str, c: &Option<String>) -> Result<Option<Rgb>, LoadError> {
     match c {
         Some(c) => Rgb::parse(c).map(Some).ok_or(LoadError::MissingField {
             id: id.to_owned(),

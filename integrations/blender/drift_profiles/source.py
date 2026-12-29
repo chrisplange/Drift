@@ -77,8 +77,14 @@ def changed(objects):
 
 
 def local(ids):
-    """Those that are this .blend's own: what is linked from another can't be changed here."""
-    return [x for x in ids if x.library is None]
+    """Those that are this .blend's own: what is linked from another can't be changed here. That goes
+    for a library override of it too, and for an object made local without its shape: Blender crashes
+    when a shape that is linked is made anew."""
+    return [x for x in ids if is_local(x) and is_local(getattr(x, "data", None))]
+
+
+def is_local(x):
+    return x is None or (x.library is None and x.override_library is None)
 
 
 def scene_of(obj, scene):

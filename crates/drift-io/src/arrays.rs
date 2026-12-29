@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{LoadError, Maker, parse_id, parse_prefixed, take_made};
 
-/// A number and the expression it comes from.
+/// A number and the expression it comes from (a wall's height and an opening's sill are
+/// written so too).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
-enum AmountRecord {
+pub(crate) enum AmountRecord {
     Plain(f64),
     Linked { value: f64, expr: String },
 }
@@ -137,7 +138,7 @@ const ARRAYS: Maker = Maker {
 
 // ----- Writing --------------------------------------------------------------------------------
 
-fn amount(a: &Amount) -> Option<AmountRecord> {
+pub(crate) fn amount(a: &Amount) -> Option<AmountRecord> {
     Some(match &a.expr {
         None => AmountRecord::Plain(a.value),
         Some(e) => AmountRecord::Linked {
@@ -282,7 +283,7 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
 
 // ----- Reading --------------------------------------------------------------------------------
 
-fn read_amount(r: AmountRecord) -> Amount {
+pub(crate) fn read_amount(r: AmountRecord) -> Amount {
     match r {
         AmountRecord::Plain(value) => Amount::new(value),
         AmountRecord::Linked { value, expr } => Amount {

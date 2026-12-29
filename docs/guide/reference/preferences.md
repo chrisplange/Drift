@@ -21,6 +21,7 @@ The window's pages are listed down its left side:
 | **Drawing aids** | [While drawing](#while-drawing) and [Picked geometry](#picked-geometry). |
 | **Layers** | [When I select an object](#when-i-select-an-object). |
 | **Blocks** | [Library folders](#library-folders) and the built-in library (desktop only). |
+| **Experimental** | [3D models](#3d-models): still taking shape. |
 | **Updates & Labs** | [Updates](#updates) and [Labs](#labs) (desktop only). |
 
 ## Appearance
@@ -94,10 +95,30 @@ and **Remove** takes it off the list (its files stay). See
 library…** writes that library into a folder as drawings you can edit. It never writes over a
 file that has changed.
 
+## Blender
+
+Desktop only, on the **General** page. The Blender that **File → Export → Open in Blender** starts: the
+newest one Drift finds (5.0 or later), or one you choose with **Browse…** (on a Mac, the Blender app).
+One whose files don't say which version it is, as a snap's don't, is started only if there is no other.
+**Clear** goes back to the one found. See
+[Plans in Blender](../tutorials/16-plans-in-blender.md#in-one-click).
+
 ## Updates
 
 **Check for updates when Drift starts**, **Check now**, and a skipped version to offer
 again. See [Getting started](../getting-started.md).
+
+## 3D models
+
+On the **Experimental** page. **Draw views from 3D models** lets **File → Import…** draw the views of an OBJ
+or STL file, and Drift draw the sections and elevations of
+[the model that comes back from Blender](../tutorials/16-plans-in-blender.md#back-in-drift-sections-and-elevations).
+With it on:
+
+| Setting | What it does |
+|---|---|
+| **Update the views from Blender by itself** | Off (the default): when that model or a section or elevation mark changes, a notice offers to draw the views again. On: they are drawn without asking, unless a dimension or a note on them would be lost, or you have just undone something (desktop only). |
+| **Layout** | Whether imported views are set out in third angle or in first. |
 
 ## Labs
 
@@ -153,7 +174,7 @@ Also in the menus:
 
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
 drawing rather than as a preference. Its pages are down the left: **Project** and **Sheets**
-(title block masters, revisions, keynotes); **Units**, **Drafting** and **Areas and fills**;
+(title block masters, revisions, keynotes); **Units**, **Drafting**, **Areas and fills** and **Walls**;
 and **Styles** (named styles and view templates). Point at a section's heading (the **ⓘ** at
 its right) for what it is.
 
@@ -167,6 +188,9 @@ its right) for what it is.
 - **Units:** **Metric** or **Imperial**, the **Format**, **Decimals** or the fraction to
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).
 - **Closed areas and fills:** see [below](#closed-areas-and-fills).
+- **Walls and openings:** the **Wall height** of walls without a height of their own (a length or an
+  expression of variables; empty when it isn't said), and the **Size set** doors and windows come
+  from. See [How high walls are](../tutorials/14-walls.md#how-high-walls-are).
 - **Drafting:** **ISO 129**, **ASME Y14.5** or **Architectural** (ticks and smaller text,
   2.5 mm or 3/32" by the drawing's units; a new drawing in feet and inches starts on it),
   then **Annotation scale** (the scale the

@@ -26,13 +26,14 @@ $checks = @(
     'Licences and advisories',
     'Third-party notices',
     'Blender add-on',
+    'Blender add-on (Blender 5.0)',
+    'Blender add-on (Blender 5.3)',
     'Merge-gate scripts',
     'Heavy drag matrix and pins (ubuntu)',
     'Tier',
     'Solver review'
 )
-# Not required: "Blender add-on (headless Blender 4.2)" downloads Blender and is allowed to
-# fail; "Web build" is skipped on most PRs by its own rules.
+# Not required: "Web build" is skipped on most PRs by its own rules.
 
 Write-Host "Branch protection for $repo main will require:"
 $checks | ForEach-Object { Write-Host "  - $_" }

@@ -113,6 +113,17 @@ impl Solid {
         }
     }
 
+    /// The same, looked at as the `whole` it is some parts of is: about its middle, and as
+    /// large, so what is left of a model stays where it is.
+    #[must_use]
+    pub fn within(self, whole: &Solid) -> Self {
+        Self {
+            middle: whole.middle,
+            radius: whole.radius,
+            ..self
+        }
+    }
+
     /// The radius of a ball that holds it however it is turned, in the file's units.
     pub fn radius(&self) -> f64 {
         self.radius

@@ -92,6 +92,7 @@ pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
 mod openings_props;
+pub mod outline;
 pub mod parametric;
 #[cfg(test)]
 mod perf_big;

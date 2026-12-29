@@ -44,7 +44,7 @@ pub enum Switch {
     /// (`run`).
     HeldRadiiAsRows,
     /// That solve comes as soon as the first can tell it is settling between a radius and a
-    /// length (`Pass::Leaving`).
+    /// length (`Pass::Trying`).
     HeldRadiiEarly,
     /// Where the rows hold radii, the second stage's steps are Newton's (`newton`).
     HeldRowsCurvature,

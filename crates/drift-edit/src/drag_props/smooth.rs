@@ -306,6 +306,41 @@ fn a_line_hanging_from_a_moved_arc_follows_a_slow_drag_smoothly() {
     assert!(s.smooth(), "{s:?}");
 }
 
+/// Census case 3613: a line from a fixed point, with an arc centred there and a line hanging
+/// from its end, turned slowly. One frame's solve leaves the held radius off and is made
+/// again with it held as a row, and every shape kept can still be met. With Newton's steps
+/// from that solve's start it met them 0.2 mm from where the frames beside it do, and the
+/// arc's end went there and came back (a kink of 1.7; #926).
+#[test]
+fn a_frame_that_holds_a_radius_as_a_row_lands_where_the_frames_beside_it_do() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(0.0, 0.0),
+            p(-8.660254037844387, 4.999999999999999),
+            p(0.0, -12.0),
+            p(-12.0, -11.999999999999998),
+            p(-4.330127018922194, 2.4999999999999996),
+            p(0.8462538831282123, -16.81851652578137),
+            p(-33.21320343559643, 9.213203435596428),
+        ],
+        curves: vec![
+            Curve::Line(1, 2),
+            Curve::Arc(3, 1, 4),
+            Curve::Line(5, 6),
+            Curve::Line(4, 7),
+        ],
+        rels: vec![Rel::Coincident(1, 0), Rel::Midpoint(5, 0), Rel::Fix(1)],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let ids = [built.curves[0]];
+    let offset = p(2.319405049577608, -2.480479447265849);
+    let s = slow_drag(&mut built, &ids, offset, FRAME);
+    assert_eq!(s.refused, 0, "{s:?}");
+    assert!(s.smooth() && s.kink < 0.1, "{s:?}");
+}
+
 property!(
     #[ignore = "known failure: #362"]
     slow_drag_is_smooth, slow_drag_is_smooth_heavy,

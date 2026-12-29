@@ -629,7 +629,7 @@ fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
 
 /// #377's random census cases 4808 and 5549, pinned (#689): each drag goes on every frame
 /// with its held radius kept, and without the work of settling between the radius and a
-/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 124 and 30).
+/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 172 and 46).
 #[test]
 fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
     let p = DVec2::new;

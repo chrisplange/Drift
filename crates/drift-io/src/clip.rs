@@ -15,7 +15,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use drift_core::polygon::area;
 use drift_core::tolerance;
@@ -23,6 +23,16 @@ use drift_core::{Bounds, DVec2};
 use drift_geom::BoxIndex;
 
 use crate::vector::{Seg, Subpath};
+
+/// Which of the rings of a filled path, or of a clip, are holes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FillRule {
+    /// One in another is a hole, whichever way round it runs.
+    #[default]
+    EvenOdd,
+    /// The winding rule: only one that runs the other way round from what it is in.
+    Winding,
+}
 
 /// A clip with fewer edges than this has them all tested, without an index.
 const INDEXED: usize = 64;
@@ -34,6 +44,8 @@ pub struct Clip {
     winding: bool,
     /// Made when first asked for, if there are [`INDEXED`] edges or more.
     index: OnceCell<Edges>,
+    /// How many of its edges have been looked at.
+    looked: Cell<usize>,
     convex: bool,
     /// An upright rectangle, from corner to corner (what most clips are).
     rect: Option<(DVec2, DVec2)>,
@@ -107,6 +119,7 @@ impl Clip {
             rings: vec![vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]],
             winding: false,
             index: OnceCell::new(),
+            looked: Cell::new(0),
             convex: true,
             rect: Some((lo, hi)),
         }
@@ -136,6 +149,13 @@ impl Clip {
         Some(clip)
     }
 
+    /// What a path fills, by its rule.
+    pub(crate) fn filled(subpaths: &[Subpath], rule: FillRule) -> Option<Clip> {
+        let mut clip = Clip::from_subpaths(subpaths)?;
+        clip.winding = rule == FillRule::Winding;
+        Some(clip)
+    }
+
     fn from_rings(rings: Vec<Vec<DVec2>>) -> Option<Clip> {
         if rings.is_empty() {
             return None;
@@ -160,6 +180,7 @@ impl Clip {
             rings,
             winding: false,
             index: OnceCell::new(),
+            looked: Cell::new(0),
             convex,
             rect,
         })
@@ -177,6 +198,10 @@ impl Clip {
 
     /// Every edge that may meet `area`, given to `test`: all of them, for a small clip.
     fn near(&self, area: impl FnOnce(f64) -> Bounds, mut test: impl FnMut(DVec2, DVec2)) {
+        let mut test = |a, b| {
+            self.looked.set(self.looked.get() + 1);
+            test(a, b);
+        };
         #[cfg(test)]
         let mut test = |a, b| {
             LOOKED.with(|n| n.set(n.get() + 1));
@@ -211,6 +236,11 @@ impl Clip {
 
     /// Whether a point is inside: over all the rings together, so one inside a hole is outside.
     pub fn contains(&self, p: DVec2) -> bool {
+        self.inside(self.turns(p))
+    }
+
+    /// How often the edges go round a point: anticlockwise, less clockwise, by the winding rule.
+    fn turns(&self, p: DVec2) -> i32 {
         let mut turns = 0;
         self.near(
             |right| Bounds {
@@ -223,7 +253,7 @@ impl Clip {
                 }
             },
         );
-        self.inside(turns)
+        turns
     }
 
     /// What an edge to the right of a point adds to its count, and what a count means.
@@ -616,8 +646,8 @@ fn split(
 
 /// Whether a fill has any area inside a clip. A sliver along an edge they share, narrower than
 /// [`BESIDE`], is none.
-fn shares_area(fill: &[Subpath], clip: &Clip) -> bool {
-    let Some(region) = Clip::from_subpaths(fill) else {
+fn shares_area(fill: &[Subpath], rule: FillRule, clip: &Clip) -> bool {
+    let Some(region) = Clip::filled(fill, rule) else {
         // (It has no area at all.)
         return fill.iter().any(|s| !stroke_inside(s, clip).0.is_empty());
     };
@@ -636,6 +666,70 @@ fn shares_area(fill: &[Subpath], clip: &Clip) -> bool {
                 .max_by(|(a, b), (c, d)| a.distance(*b).total_cmp(&c.distance(*d)));
             longest.is_some_and(|(a, b)| meets_beside(a, b, clip, &region))
         })
+}
+
+/// What each ring of a path filled by the winding rule is: the edge of what is filled
+/// (`Some(true)`), of a hole (`Some(false)`), or neither, with the fill on both its sides.
+/// `None` where one is the edge of both, as where rings that run against each other cross, and
+/// where there are too many rings on top of each other to tell.
+pub(crate) fn ring_kinds(rings: Vec<Vec<DVec2>>) -> Option<Vec<Option<bool>>> {
+    /// The most edges looked at: a second or so.
+    const MOST: usize = 20_000_000;
+    let mut region = Clip::from_rings(rings)?;
+    region.winding = true;
+    region
+        .rings
+        .iter()
+        .map(|ring| {
+            let turn = if area(ring) < 0.0 { -1 } else { 1 };
+            let mut edges = Vec::with_capacity(ring.len());
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if a.distance(b) >= tolerance::SAME {
+                    edges.push((a, b, region.crossings(a, &Seg::Line(b))));
+                }
+                if region.looked.get() > MOST {
+                    return None;
+                }
+            }
+            let crossed = edges.iter().any(|(_, _, at)| !at.is_empty());
+            let mut kind = None;
+            let mut covered = true;
+            for (a, b, mut at) in edges {
+                at.insert(0, 0.0);
+                at.push(1.0);
+                let far = a.abs().max(b.abs()).max_element();
+                // Its own inside is on the left of a ring that runs anticlockwise.
+                let aside = (b - a).perp().normalize_or_zero()
+                    * f64::from(turn)
+                    * BESIDE.min(a.distance(b) / 100.0).max(tolerance::same(far));
+                let mut own = true;
+                for w in at.windows(2) {
+                    if region.looked.get() > MOST {
+                        return None;
+                    }
+                    let p = a + (b - a) * ((w[0] + w[1]) / 2.0);
+                    let (within, without) = (region.turns(p + aside), region.turns(p - aside));
+                    // Others fill what is just inside it, too.
+                    covered &= within != 0 && without != 0 && within != turn;
+                    own &= within == without + turn;
+                    if (within != 0) == (without != 0) {
+                        continue;
+                    }
+                    if kind.is_some_and(|k| k != (within != 0)) {
+                        return None;
+                    }
+                    kind = Some(within != 0);
+                }
+                // Crossed nowhere, and with this edge to itself: the rest of it is the same.
+                if own && !crossed {
+                    break;
+                }
+            }
+            // (An edge it has in common with the next all round is still its own.)
+            Some(kind.or((!covered).then_some(true)))
+        })
+        .collect()
 }
 
 /// How far beside an edge is looked at, to tell what is on each side of it (points or
@@ -744,19 +838,19 @@ pub fn clip_paint(
     subpaths: &[Subpath],
     clips: &[std::rc::Rc<Clip>],
 ) -> (Vec<Subpath>, Vec<Subpath>, Clipped) {
-    clip_painted(subpaths, clips, true, true)
+    clip_painted(subpaths, clips, true, Some(FillRule::EvenOdd))
 }
 
-/// The same for a path that may be only stroked or only filled: what it isn't is empty, and
-/// isn't worked out.
+/// The same for a path that may be only stroked or only filled (by the rule given): what it
+/// isn't is empty, and isn't worked out.
 pub fn clip_painted(
     subpaths: &[Subpath],
     clips: &[std::rc::Rc<Clip>],
     stroked: bool,
-    filled: bool,
+    filled: Option<FillRule>,
 ) -> (Vec<Subpath>, Vec<Subpath>, Clipped) {
     let painted = |it: bool| if it { subpaths.to_vec() } else { Vec::new() };
-    let (mut stroke, mut fill) = (painted(stroked), painted(filled));
+    let (mut stroke, mut fill) = (painted(stroked), painted(filled.is_some()));
     let mut outcome = Clipped::default();
     for clip in clips {
         // Wholly inside a rectangle (the page, most clips): nothing to do.
@@ -776,17 +870,18 @@ pub fn clip_painted(
             next.extend(parts);
         }
         stroke = next;
-        if !filled {
+        let Some(rule) = filled else {
             continue;
-        }
+        };
         // A fill: as it is where no edge of it crosses the clip and it's inside, and gone where
         // it's outside. One that crosses is cut to the clip, or is whole if that isn't convex.
         let crosses = fill
             .iter()
             .any(|s| stroke_inside(s, clip).1 || s.segs.is_empty());
-        outcome.trimmed |= crosses;
+        // (One that comes in whole isn't trimmed.)
+        outcome.trimmed |= crosses && clip.convex;
         if !clip.convex {
-            if !shares_area(&fill, clip) {
+            if !shares_area(&fill, rule, clip) {
                 fill.clear();
             } else if crosses {
                 outcome.whole = true;
@@ -803,7 +898,7 @@ pub fn clip_painted(
                 }
             });
             let holds = clip.rings.first().and_then(|r| r.first()).is_some_and(|c| {
-                Clip::from_subpaths(&fill).is_some_and(|region| region.contains(*c))
+                Clip::filled(&fill, rule).is_some_and(|region| region.contains(*c))
             });
             if !inside && holds {
                 // The clip lies within the fill: what shows is the clip's shape.
@@ -926,7 +1021,7 @@ mod tests {
     /// What of a level line at `y` shows: the runs of x.
     fn runs(clip: &Rc<Clip>, y: f64) -> Vec<(f64, f64)> {
         let across = line(v(-100.0, y), v(100.0, y));
-        clip_painted(&[across], std::slice::from_ref(clip), true, false)
+        clip_painted(&[across], std::slice::from_ref(clip), true, None)
             .0
             .iter()
             .map(|s| {
@@ -1086,7 +1181,12 @@ mod tests {
         ] {
             let clip = Rc::new(clip);
             let comes_in = |fill: &[Subpath]| {
-                let (_, parts, out) = clip_painted(fill, std::slice::from_ref(&clip), false, true);
+                let (_, parts, out) = clip_painted(
+                    fill,
+                    std::slice::from_ref(&clip),
+                    false,
+                    Some(FillRule::EvenOdd),
+                );
                 assert_eq!(out.hidden, parts.is_empty(), "{fill:?}");
                 // All of it or none.
                 assert!(parts.is_empty() || parts == fill, "{fill:?}");
@@ -1181,7 +1281,7 @@ mod tests {
             let y = 40.5 + 0.2 * f64::from(k);
             let across = line(v(-50.0, y), v(50.0, y));
             LOOKED.with(|n| n.set(0));
-            let parts = clip_painted(&[across], std::slice::from_ref(&clip), true, false).0;
+            let parts = clip_painted(&[across], std::slice::from_ref(&clip), true, None).0;
             looked += LOOKED.with(std::cell::Cell::get);
             pieces += parts.len();
         }
@@ -1194,7 +1294,13 @@ mod tests {
             let t = f64::from(k) * 0.1;
             for (x, y, comes_in) in [(42.0, t, true), (t, t, true), (38.0, 38.0 + t, false)] {
                 let fill = [boxed(x, y, x + 1.0, y + 1.0)];
-                let parts = clip_painted(&fill, std::slice::from_ref(&clip), false, true).1;
+                let parts = clip_painted(
+                    &fill,
+                    std::slice::from_ref(&clip),
+                    false,
+                    Some(FillRule::EvenOdd),
+                )
+                .1;
                 assert_eq!(!parts.is_empty(), comes_in, "{x}, {y}");
             }
         }

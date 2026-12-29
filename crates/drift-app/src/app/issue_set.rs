@@ -181,19 +181,21 @@ impl DriftApp {
         let names = file_names(doc, &doc.project().file_names, sheets);
         let pages = self.pages_of(painter, sheets);
         let made = names.into_iter().zip(pages);
-        made.map(|(name, page)| match kind {
-            Output::Svg => (
-                format!("{name}.svg"),
-                drift_io::svg::write(&page).into_bytes(),
-            ),
-            Output::Ai => (format!("{name}.ai"), drift_io::ai::write(&page)),
-            Output::Pdf | Output::Print => {
-                let title = page
-                    .sheet
-                    .as_ref()
-                    .map_or(String::new(), |s| s.title.clone());
-                (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
-            }
+        made.filter_map(|(name, page)| {
+            Some(match kind {
+                Output::Svg => (
+                    format!("{name}.svg"),
+                    drift_io::svg::write(&page).into_bytes(),
+                ),
+                Output::Ai => (format!("{name}.ai"), self.ai_bytes(&page)?),
+                Output::Pdf | Output::Print => {
+                    let title = page
+                        .sheet
+                        .as_ref()
+                        .map_or(String::new(), |s| s.title.clone());
+                    (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
+                }
+            })
         })
         .collect()
     }
@@ -260,6 +262,7 @@ impl DriftApp {
         else {
             return;
         };
+        let note = self.export_note.take();
         let all = files.len();
         let mut failed: Vec<(&str, std::io::Error)> = Vec::new();
         let mut written = Vec::new();
@@ -281,7 +284,13 @@ impl DriftApp {
         }
         // (Every one is tried: the one a viewer holds open doesn't stop the rest.)
         let said = match failed.first() {
-            None => format!("Exported {all} files to {}", folder.display()),
+            None => {
+                let said = format!("Exported {all} files to {}", folder.display());
+                match note {
+                    Some(note) => format!("{said}. {note}"),
+                    None => said,
+                }
+            }
             Some((name, e)) => {
                 let more = match failed.len() {
                     1 => String::new(),

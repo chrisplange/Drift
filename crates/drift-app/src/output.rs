@@ -5601,7 +5601,7 @@ mod tests {
         ed.commit("Line");
         let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
         assert_eq!(pictures_of(&d).len(), 2);
-        let art = drift_io::ai::read(&drift_io::ai::write(&d), "page").unwrap();
+        let art = drift_io::ai::read(&drift_io::ai::write(&d).unwrap().0, "page").unwrap();
         let import = drift_io::vector::to_import(&art, &Default::default());
         assert_eq!(import.entities.len(), 1);
     }

@@ -1242,8 +1242,9 @@ impl DriftApp {
                     return;
                 };
                 let name = format!("{}.ai", self.file_stem());
-                self.files
-                    .export(&name, AI_FILE, drift_io::ai::write(&page));
+                if let Some(bytes) = self.ai_bytes(&page) {
+                    self.files.export(&name, AI_FILE, bytes);
+                }
             }
         }
     }
@@ -1256,7 +1257,24 @@ impl DriftApp {
             return;
         };
         let name = format!("{}.ai", self.file_stem());
-        self.files.export(&name, AI_FILE, drift_io::ai::write(&d));
+        if let Some(bytes) = self.ai_bytes(&d) {
+            self.files.export(&name, AI_FILE, bytes);
+        }
+    }
+
+    /// A page as an Illustrator file, with what is to be said of it once it is written; or it is
+    /// said why there is none.
+    pub(crate) fn ai_bytes(&mut self, page: &Drawing) -> Option<Vec<u8>> {
+        match drift_io::ai::write(page) {
+            Ok((bytes, note)) => {
+                self.export_note = note.or(self.export_note.take());
+                Some(bytes)
+            }
+            Err(e) => {
+                self.status_next = Some(format!("Couldn't export: {e}"));
+                None
+            }
+        }
     }
 
     /// The model at true size on a page fitted to it: the selection, or (with nothing picked)

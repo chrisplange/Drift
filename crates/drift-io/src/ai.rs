@@ -10,7 +10,7 @@
 //! own under it (`Walls - HATCH` under `Walls`), copies of blocks and the drawing's groups as
 //! groups under their names ([`crate::ai_groups`]), a sheet's views inside clipping masks, and
 //! text as point text. Lengths are true: a millimetre on the page is a millimetre
-//! in Illustrator.
+//! in Illustrator (what is larger than an artboard is on its large canvas).
 //!
 //! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
 //! format as other programs export it (Rhino, CorelDRAW, CAD and GIS tools). Illustrator 9 and
@@ -35,7 +35,8 @@ use drift_draft::page::{
 };
 
 use crate::ai_text::Stories;
-use crate::clip::{Clip, clip_painted, shows_text};
+use crate::clip::{Clip, FillRule, clip_painted, shows_text};
+use crate::dxf_import::{FILL_TOO_LARGE, TEXT_NO_SIZE, TOO_LARGE};
 use crate::svg::{Piece, chains, dashed, pieces, stretches};
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
 
@@ -47,6 +48,15 @@ const PT: f64 = 72.0 / 25.4;
 /// out by 270, more than [`crate::vector`] takes for an arc).
 const ARC_STEP: f64 = FRAC_PI_4;
 
+/// The most points across an artboard is, and Illustrator's whole canvas. On its large canvas
+/// (Illustrator 2020 on) each is drawn at a tenth.
+const ARTBOARD: f64 = 8640.0;
+const CANVAS: f64 = 16383.0;
+
+/// The furthest from its zero that anything is drawn, in points: some 350 km, a hundred
+/// thousand times as far as Illustrator can.
+const FAR: f64 = 1e9;
+
 /// A font's reach over and under the baseline, in ems, where the font itself isn't known
 /// (Helvetica's).
 const ASCENT: f64 = 0.718;
@@ -55,7 +65,8 @@ const DESCENT: f64 = -0.207;
 /// What a layer's hatching is on: the layer's name and this.
 pub const HATCH_LAYER: &str = " - HATCH";
 
-/// More rings than this in one fill and they are written the way round they are.
+/// More rings than this in one fill and they are written the way round they are (the fill
+/// says which rule it is by).
 const ORIENTED: usize = 400;
 
 /// Whether `bytes` are an Illustrator file in its PostScript form (not the PDF kind).
@@ -74,7 +85,13 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
     hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
+/// Whether something can be drawn at a point (points).
+fn near(p: DVec2) -> bool {
+    p.x.abs() <= FAR && p.y.abs() <= FAR
+}
+
 fn num(v: f64) -> String {
+    let v = if v.is_finite() { v } else { 0.0 };
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_owned() }
@@ -319,7 +336,8 @@ fn inside(ring: &[DVec2], p: DVec2) -> bool {
 }
 
 /// A fill's rings turned so that holes run against what they are cut from: the area filled
-/// is then the same by Illustrator's non-zero rule as by the even–odd one it was made with.
+/// is then the same by the winding rule as by the even–odd one it was made with, for programs
+/// that don't heed which the file says.
 fn oriented(rings: &[Vec<DVec2>]) -> Vec<Vec<DVec2>> {
     let mut out: Vec<Vec<DVec2>> = rings.iter().filter(|r| r.len() >= 3).cloned().collect();
     if out.len() < 2 || out.len() > ORIENTED {
@@ -346,6 +364,11 @@ fn oriented(rings: &[Vec<DVec2>]) -> Vec<Vec<DVec2>> {
 
 struct Writer<'a> {
     out: String,
+    /// Points in a millimetre, and how many places a point's numbers are written to.
+    pt: f64,
+    places: usize,
+    /// How many things were too far off to write.
+    left_out: usize,
     lts: f64,
     font: Option<&'a drift_draft::font::DrawingFont>,
     /// The stroke and fill last set, so each is written only when it changes.
@@ -365,17 +388,17 @@ impl Writer<'_> {
     fn set_stroke(&mut self, pen: &Pen) {
         let dashes: Vec<String> = dash_pattern(pen.line_type)
             .iter()
-            .map(|v| num(v * self.lts * PT))
+            .map(|v| num(v * self.lts * self.pt))
             .collect();
         let offset = if dashes.is_empty() {
             0.0
         } else {
-            pen.dash_offset * PT
+            pen.dash_offset * self.pt
         };
         let state = format!(
             "0 R\n{} XA\n1 J 1 j {} w 10 M [{}]{} d\n",
             rgb(pen.color),
-            num(pen.width.max(0.05) * PT),
+            num(pen.width.max(0.05) * self.pt),
             dashes.join(" "),
             num(offset)
         );
@@ -386,18 +409,27 @@ impl Writer<'_> {
     }
 
     fn set_fill(&mut self, color: Rgb) {
-        let state = format!("0 O\n{} Xa\n", rgb(color));
+        // (Drift's fills are by the even-odd rule. Not every program heeds this: see `oriented`.)
+        let state = format!("0 O\n1 XR\n{} Xa\n", rgb(color));
         if state != self.fill {
             self.out.push_str(&state);
             self.fill = state;
         }
     }
 
+    /// Whether something with these points can be written. If not it is left out and counted:
+    /// Illustrator reads nothing after a number it can't read, and doesn't say so.
+    fn can_draw(&mut self, mut points: impl Iterator<Item = DVec2>) -> bool {
+        let can = points.all(|p| near(p * self.pt));
+        self.left_out += usize::from(!can);
+        can
+    }
+
     /// A point, to a third of a millionth of a millimetre: at four places a large circle's
     /// pieces no longer close a whole turn when read back.
     fn point(&mut self, p: DVec2) {
         let coord = |v: f64| {
-            let s = format!("{:.6}", v * PT);
+            let s = format!("{:.*}", self.places, v * self.pt);
             let s = s.trim_end_matches('0').trim_end_matches('.');
             if s == "-0" {
                 "0".to_owned()
@@ -430,7 +462,11 @@ impl Writer<'_> {
 
     /// A stroked path, closed where it comes back to its start.
     fn stroked(&mut self, start: DVec2, steps: &[Step], pen: &Pen) {
-        if steps.is_empty() {
+        let points = steps.iter().flat_map(|step| match *step {
+            Step::Line(p) => [p; 3],
+            Step::Cubic(a, b, p) => [a, b, p],
+        });
+        if steps.is_empty() || !self.can_draw(std::iter::once(start).chain(points)) {
             return;
         }
         self.set_stroke(pen);
@@ -444,6 +480,9 @@ impl Writer<'_> {
     }
 
     fn filled(&mut self, rings: &[Vec<DVec2>], color: Rgb) {
+        if !self.can_draw(rings.iter().flatten().copied()) {
+            return;
+        }
         let rings = oriented(rings);
         if rings.is_empty() {
             return;
@@ -523,7 +562,8 @@ impl Writer<'_> {
                 style,
                 font: sketch,
             } => {
-                if text.is_empty() {
+                if text.is_empty() || !self.can_draw([*at, DVec2::new(*height, *angle)].into_iter())
+                {
                     return;
                 }
                 let cap = match sketch {
@@ -545,14 +585,14 @@ impl Writer<'_> {
                     num(sin),
                     num(-sin),
                     num(cos),
-                    num(at.x * PT),
-                    num(at.y * PT)
+                    num(at.x * self.pt),
+                    num(at.y * self.pt)
                 );
                 // (Inside a text object the fill is its own.)
                 self.fill.clear();
                 self.set_fill(pen.color);
                 // The font, its size, and how far it reaches over and under the baseline.
-                let size = em * PT;
+                let size = em * self.pt;
                 let _ = writeln!(
                     self.out,
                     "/_{name} {} {} {} Tf",
@@ -758,11 +798,34 @@ fn font_name(
     styled(&name, bold, italic)
 }
 
-/// A drawing as an Illustrator file.
-pub fn write(d: &Drawing) -> Vec<u8> {
+/// A drawing as an Illustrator file, and what to say of it. An error if Illustrator has no room
+/// for one so large.
+pub fn write(d: &Drawing) -> Result<(Vec<u8>, Option<String>), String> {
     let d = &d.exploded();
+    // What an artboard doesn't hold is drawn at a tenth, on the large canvas.
+    let across = d.size.max_element() * PT;
+    let large = if across > ARTBOARD + 1e-6 { 10.0 } else { 1.0 };
+    if !(near(d.size * PT) && across <= CANVAS * large) {
+        return Err(
+            "it is too large for Illustrator, which has room for 189 ft (57.7 m): export part of \
+             it, or a sheet"
+                .into(),
+        );
+    }
+    let pt = PT / large;
+    let mut notes = Vec::new();
+    if across > ARTBOARD * large + 1e-6 {
+        notes.push(
+            "It is larger than an artboard can be (100 ft, 30.48 m): all of it is there, but it \
+             reaches past the artboard"
+                .to_owned(),
+        );
+    }
     let mut w = Writer {
         out: String::new(),
+        pt,
+        places: if large > 1.0 { 7 } else { 6 },
+        left_out: 0,
         lts: d.line_type_scale,
         font: d.font.as_deref(),
         stroke: String::new(),
@@ -797,6 +860,11 @@ pub fn write(d: &Drawing) -> Vec<u8> {
             string(&name)
         );
         w.forget();
+        // (What is seen through a frame that is nowhere isn't seen.)
+        let (items, nowhere): (Vec<&Item>, Vec<&Item>) = items
+            .into_iter()
+            .partition(|i| i.clip.is_none_or(|c| near(c.min * pt) && near(c.max * pt)));
+        w.left_out += nowhere.len();
         for (group, items) in crate::ai_groups::runs(&items) {
             match group {
                 Some(group) => w.group(group, &items),
@@ -806,7 +874,7 @@ pub fn write(d: &Drawing) -> Vec<u8> {
         w.window(None);
         w.out.push_str("LB\n%AI5_EndLayer--\n");
     }
-    let (width, height) = (d.size.x * PT, d.size.y * PT);
+    let (width, height) = (d.size.x * pt, d.size.y * pt);
     let title = d.sheet.as_ref().map_or("Drift drawing".to_owned(), |s| {
         format!("{} {}", s.label, s.title)
     });
@@ -845,6 +913,9 @@ pub fn write(d: &Drawing) -> Vec<u8> {
     let _ = writeln!(head, "%AI3_TileBox: 0 0 {} {}", num(width), num(height));
     let _ = writeln!(head, "%AI3_DocumentPreview: None");
     let _ = writeln!(head, "%AI5_ArtSize: {} {}", num(width), num(height));
+    if large > 1.0 {
+        let _ = writeln!(head, "%AI24_LargeCanvasScale: {large}");
+    }
     let _ = writeln!(head, "%AI5_RulerUnits: 1");
     let _ = writeln!(head, "%AI5_NumLayers: {layers}");
     let _ = writeln!(head, "%%EndComments");
@@ -867,7 +938,15 @@ pub fn write(d: &Drawing) -> Vec<u8> {
     let _ = writeln!(head, "%%EndSetup");
     head.push_str(&w.out);
     head.push_str("%%PageTrailer\ngsave annotatepage grestore showpage\n%%Trailer\n%%EOF\n");
-    head.replace('\n', "\r\n").into_bytes()
+    match w.left_out {
+        0 => {}
+        1 => notes.push("1 thing was left out: it is too far off to draw".into()),
+        n => notes.push(format!(
+            "{n} things were left out: they are too far off to draw"
+        )),
+    }
+    let note = (!notes.is_empty()).then(|| notes.join(". "));
+    Ok((head.replace('\n', "\r\n").into_bytes(), note))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1020,8 +1099,8 @@ struct Reader {
     /// The path being drawn is a clipping mask, or the text that comes next is.
     clip_next: bool,
     text_mask: bool,
-    /// A ring in another is a hole whichever way round it runs.
-    even_odd: bool,
+    /// Which of a path's rings are holes.
+    fill_rule: FillRule,
     /// The file's clip groups, and those being read, innermost last.
     clip_groups: Vec<ClipGroup>,
     clipping: Vec<usize>,
@@ -1053,6 +1132,8 @@ struct Reader {
     stories: [Option<Stories>; 2],
     frame: Option<FrameRef>,
     corner: DVec2,
+    /// A placed document has been counted as an image.
+    placed: bool,
     done: bool,
 }
 
@@ -1175,6 +1256,7 @@ impl Reader {
                 dashes: self.dashes.clone(),
             }),
             fill: fill.then_some(fill_color),
+            fill_rule: self.fill_rule,
             fill_opacity: self.opacity,
         });
     }
@@ -1241,10 +1323,9 @@ impl Reader {
         if self.is_hidden() {
             return;
         }
-        let clip = if self.even_odd {
-            Clip::from_subpaths(&subpaths)
-        } else {
-            Clip::from_subpaths_winding(&subpaths)
+        let clip = match self.fill_rule {
+            FillRule::EvenOdd => Clip::from_subpaths(&subpaths),
+            FillRule::Winding => Clip::from_subpaths_winding(&subpaths),
         };
         let (Some(clip), Some(group)) = (clip, self.clipping.last().copied()) else {
             self.art.skip(MASKS);
@@ -1259,14 +1340,56 @@ impl Reader {
         }
     }
 
-    /// Cut what is in the clip groups to their masks, as [`crate::pdf_import`] does. Text
-    /// comes in whole if any of it shows.
-    fn clip(&mut self) {
-        // (One never closed ends with the file.)
+    /// Leave out, and count, what is drawn further off than anything can be.
+    fn leave_out_far(&mut self) {
+        // (A clip group never closed ends with the file.)
         while !self.clipping.is_empty() {
             self.end_clip_group();
         }
         self.settle();
+        let (mut lines, mut fills, mut texts) = (0, 0, 0);
+        let mut groups = std::mem::take(&mut self.path_groups).into_iter();
+        self.art.paths.retain(|p| {
+            let group = groups.next().flatten();
+            let keep = p.subpaths.iter().all(|s| {
+                near(s.start)
+                    && s.segs.iter().all(|g| match *g {
+                        Seg::Line(p) => near(p),
+                        Seg::Cubic(a, b, p) => near(a) && near(b) && near(p),
+                    })
+            });
+            match (keep, p.fill) {
+                (true, _) => self.path_groups.push(group),
+                (false, Some(_)) => fills += 1,
+                (false, None) => lines += 1,
+            }
+            keep
+        });
+        let mut groups = std::mem::take(&mut self.text_groups).into_iter();
+        self.art.texts.retain(|t| {
+            let group = groups.next().flatten();
+            let keep = near(t.at) && t.size <= FAR;
+            if keep {
+                self.text_groups.push(group);
+            } else {
+                texts += 1;
+            }
+            keep
+        });
+        for (what, n) in [
+            (TOO_LARGE, lines),
+            (FILL_TOO_LARGE, fills),
+            (TEXT_NO_SIZE, texts),
+        ] {
+            if n > 0 {
+                self.art.skipped.insert(what.to_owned(), n);
+            }
+        }
+    }
+
+    /// Cut what is in the clip groups to their masks, as [`crate::pdf_import`] does. Text
+    /// comes in whole if any of it shows.
+    fn clip(&mut self) {
         // For each group, itself or the nearest it is in that has a mask.
         let mut masked: Vec<Option<usize>> = Vec::with_capacity(self.clip_groups.len());
         for (k, group) in self.clip_groups.iter().enumerate() {
@@ -1305,7 +1428,7 @@ impl Reader {
                 &path.subpaths,
                 &of.1,
                 path.stroke.is_some(),
-                path.fill.is_some(),
+                path.fill.map(|_| path.fill_rule),
             );
             self.art.clipping.add(clipped);
             if lines == areas {
@@ -1429,11 +1552,13 @@ impl Reader {
             && !line.contains('\t')
         {
             let count = line.chars().count() as f64;
+            // (The file doesn't say how wide its letters are: it may be in a font a third wider
+            // than Helvetica.)
+            let width = text_width(line, size * CAP_HEIGHT) * 1.3;
             let next = Tail {
                 group,
                 at,
-                // (No letter is much wider than its font's size.)
-                reach: count * (size * 1.2 + self.char_space.max(0.0) * scale) + size * 0.2,
+                reach: width + count * self.char_space.max(0.0) * scale + size * 0.2,
             };
             let along = DVec2::new(a, b) / scale;
             let layer = self.layer();
@@ -1659,12 +1784,17 @@ impl Reader {
             }
             "q" => self.begin_clip_group(),
             "Q" => self.end_clip_group(),
-            "XR" => self.even_odd = self.one() == Some(1.0),
+            "XR" => {
+                self.fill_rule = match self.one() {
+                    Some(1.0) => FillRule::EvenOdd,
+                    _ => FillRule::Winding,
+                }
+            }
             // Whether the object that comes next (a group, too) is hidden.
             "Xw" => self.hidden = self.one().is_some_and(|v| v != 0.0),
             "w" => {
                 if let Some(w) = self.one() {
-                    self.width = w.max(0.0);
+                    self.width = w.clamp(0.0, FAR);
                 }
             }
             "d" => {
@@ -1739,8 +1869,14 @@ impl Reader {
                 }
                 self.gradient = Gradient::default();
             }
-            // An image in the file, or (after its name) one it is linked to.
-            "XI" | "`" => self.image(),
+            // An image in the file, or (after its name) a document placed in it: that may come
+            // next, up to a `~`.
+            "XI" => self.image(),
+            "`" => {
+                self.image();
+                self.placed = true;
+            }
+            "~" => self.placed = false,
             ":" => {
                 let what = match self.stack.last() {
                     Some(Val::Name(what)) => what.as_str(),
@@ -1914,6 +2050,25 @@ fn corner(canvas: f64, middle: Option<DVec2>) -> DVec2 {
     middle.unwrap_or_default() + DVec2::new(-canvas, canvas) / 2.0
 }
 
+/// How far it is to the end of a document that has begun, past those in it: nothing in it is
+/// this file's, its page and its trailer among it. `None` if it is never ended.
+fn document_end(bytes: &[u8]) -> Option<usize> {
+    let mut depth = 1;
+    let mut at = 0;
+    for line in bytes.split_inclusive(|c| matches!(c, b'\n' | b'\r')) {
+        at += line.len();
+        if line.starts_with(b"%%BeginDocument") {
+            depth += 1;
+        } else if line.starts_with(b"%%EndDocument") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
 /// The two numbers after a comment's colon.
 fn two(line: &str) -> Option<DVec2> {
     let mut v = line
@@ -1991,7 +2146,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         compound: None,
         clip_next: false,
         text_mask: false,
-        even_odd: false,
+        fill_rule: FillRule::Winding,
         clip_groups: Vec::new(),
         clipping: Vec::new(),
         path_groups: Vec::new(),
@@ -2015,6 +2170,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         stories,
         frame: None,
         corner: DVec2::ZERO,
+        placed: false,
         done: false,
     };
     // The canvas the text is placed on, and how many of its points one in the file is: ten, on
@@ -2072,7 +2228,17 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
                 r.corner = corner(canvas, middle);
                 Skip::No
             } else if line.starts_with("%AI24_LargeCanvasScale:") {
-                large = one(&line).filter(|s| *s > 0.0).unwrap_or(large);
+                large = one(&line)
+                    .filter(|s| (1e-3..=1e3).contains(s))
+                    .unwrap_or(large);
+                Skip::No
+            } else if line.starts_with("%%BeginDocument") {
+                if let Some(n) = document_end(bytes.get(i..).unwrap_or_default()) {
+                    i += n;
+                    if !std::mem::take(&mut r.placed) {
+                        r.image();
+                    }
+                }
                 Skip::No
             } else if line.starts_with("%%BeginProlog") {
                 Skip::Until(&["%%EndProlog"])
@@ -2224,8 +2390,10 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
                 let word = String::from_utf8_lossy(bytes.get(start..i).unwrap_or_default());
                 if let Some(name) = word.strip_prefix('/') {
                     r.stack.push(Val::Name(name.to_owned()));
-                } else if let Some(n) = word.parse::<f64>().ok().filter(|n| n.is_finite()) {
-                    r.stack.push(Val::Num(n));
+                } else if let Ok(n) = word.parse::<f64>() {
+                    // (What isn't a number is too large for one: what is drawn there is counted.)
+                    let n = if n.is_nan() { f64::MAX } else { n };
+                    r.stack.push(Val::Num(n.clamp(f64::MIN, f64::MAX)));
                 } else {
                     r.op(&word);
                 }
@@ -2236,6 +2404,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
             }
         }
     }
+    r.leave_out_far();
     r.clip();
     let mut art = r.art;
     art.note_clipping();
@@ -2253,7 +2422,7 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         }
         b.map(|(lo, hi)| [lo.x, lo.y, hi.x, hi.y])
     };
-    let sized = |b: &[f64; 4]| b[2] > b[0] && b[3] > b[1];
+    let sized = |b: &[f64; 4]| b[2] > b[0] && b[3] > b[1] && b.iter().all(|v| v.abs() <= FAR);
     // The artboard, where it starts at zero (its middle is given to a point or so): the
     // artwork's box is its strokes' outer edges, so nothing would come in where it was drawn.
     let artboard = art_size
@@ -2332,6 +2501,10 @@ mod tests {
     use crate::vector::shapes_of;
     use drift_core::{LineType, Shape};
     use drift_draft::page::LayerInfo;
+
+    fn write(d: &Drawing) -> Vec<u8> {
+        super::write(d).unwrap().0
+    }
 
     fn text(bytes: &[u8]) -> String {
         String::from_utf8(bytes.to_vec()).unwrap()
@@ -2653,6 +2826,173 @@ mod tests {
         // An island in the hole runs with the outline again.
         let rings = oriented(&[square(2.0, 8.0), square(4.0, 6.0), square(0.0, 10.0)]);
         assert!(area2(&rings[0]) < 0.0 && area2(&rings[1]) > 0.0 && area2(&rings[2]) > 0.0);
+    }
+
+    #[test]
+    fn a_fill_says_it_is_by_the_even_odd_rule() {
+        // Too many rings to turn each the right way round, all given the same way.
+        let v = DVec2::new;
+        let square = |at: DVec2, w: f64| vec![at, at + v(w, 0.0), at + v(w, w), at + v(0.0, w)];
+        let mut rings = vec![square(DVec2::ZERO, 200.0)];
+        for k in 0..ORIENTED {
+            let (x, y) = ((k % 25) as f64, (k / 25) as f64);
+            rings.push(square(v(x, y) * 8.0 + 1.0, 4.0));
+        }
+        // And one ring that crosses itself, with a hole in its middle.
+        let star = |k: usize| v(300.0, 100.0) + DVec2::from_angle(k as f64 * TAU * 0.4) * 50.0;
+        let mut d = Drawing::new(v(400.0, 200.0));
+        for rings in [rings, vec![(0..5).map(star).collect()]] {
+            d.push(
+                "Fills",
+                Pen::new(0.25),
+                Prim::Fill {
+                    rings,
+                    triangles: Vec::new(),
+                    mask: false,
+                },
+            );
+        }
+        d.text(
+            "Fills",
+            Pen::new(0.25),
+            v(5.0, 190.0),
+            3.5,
+            Align::Left,
+            "A",
+        );
+        let ai = text(&write(&d));
+        // (Said before the first of them, and still so for the next.)
+        let said = ai.find("1 XR\r\n").unwrap();
+        assert!(said < ai.find("*u\r\n").unwrap(), "{ai}");
+        assert!(!ai.contains("0 XR"));
+        let art = read(ai.as_bytes(), "loose").unwrap();
+        assert!(art.paths.iter().all(|p| p.fill_rule == FillRule::EvenOdd));
+        let import = crate::vector::to_import(&art, &Default::default());
+        assert_eq!(import.hatches[0].loops.len(), ORIENTED + 1);
+    }
+
+    /// A drawing this long, with something of each kind near its far end.
+    fn long(length: f64) -> Drawing {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(length, 1000.0));
+        let pen = Pen::new(0.5);
+        d.line("Walls", pen, DVec2::ZERO, v(length, 1000.0));
+        d.line(
+            "Walls",
+            pen.with_type(LineType::Dashed),
+            DVec2::ZERO,
+            v(length, 0.0),
+        );
+        let center = v(length - 500.0, 500.0);
+        let circle = Prim::Circle {
+            center,
+            radius: 400.0,
+        };
+        d.push("Walls", pen, circle);
+        d.text("Walls", pen, center, 100.0, Align::Left, "Hall");
+        d
+    }
+
+    #[test]
+    fn what_is_larger_than_an_artboard_is_drawn_at_a_tenth_and_is_still_true() {
+        // An artboard is 8640 points across at most: 3048 mm.
+        for (length, tenth) in [(3048.0, false), (3049.0, true), (30_480.0, true)] {
+            let d = long(length);
+            let (ai, note) = super::write(&d).unwrap();
+            assert_eq!(note, None, "{length}");
+            let ai = text(&ai);
+            assert_eq!(
+                ai.contains("%AI24_LargeCanvasScale: 10\r\n"),
+                tenth,
+                "{length}"
+            );
+            let size = ai.split("%AI5_ArtSize: ").nth(1).unwrap();
+            let across: f64 = size.split(' ').next().unwrap().parse().unwrap();
+            assert!(across <= 8640.0, "{length}: {across}");
+            // As it was drawn: sizes, widths, dashes and text.
+            let art = read(ai.as_bytes(), "loose").unwrap();
+            assert!(
+                (art.size - d.size).length() < 0.01,
+                "{length}: {}",
+                art.size
+            );
+            assert!(art.paths[0].subpaths[0].segs[0].end().distance(d.size) < 1e-3);
+            for p in &art.paths {
+                assert!((p.stroke.as_ref().unwrap().width - 0.5).abs() < 1e-3);
+            }
+            let dashes = &art.paths[1].stroke.as_ref().unwrap().dashes;
+            let wanted = dash_pattern(LineType::Dashed);
+            assert!(
+                dashes.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-3),
+                "{dashes:?}"
+            );
+            match shapes_of(&art.paths[2].subpaths[0])[..] {
+                [Shape::Circle { center, radius }] => {
+                    assert!(center.distance(DVec2::new(length - 500.0, 500.0)) < 1e-3);
+                    assert!((radius - 400.0).abs() < 1e-3);
+                }
+                ref other => panic!("{other:?}"),
+            }
+            let t = &art.texts[0];
+            assert!((t.size * CAP_HEIGHT - 100.0).abs() < 0.1, "{t:?}");
+            assert!(
+                t.at.distance(DVec2::new(length - 500.0, 500.0)) < 0.01,
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_no_artboard_holds_is_said_and_what_no_canvas_does_is_refused() {
+        let (_, note) = super::write(&long(40_000.0)).unwrap();
+        assert!(note.is_some_and(|n| n.contains("artboard")));
+        assert!(super::write(&long(60_000.0)).is_err());
+        for odd in [f64::NAN, f64::INFINITY, 1e30] {
+            assert!(super::write(&Drawing::new(DVec2::new(odd, 10.0))).is_err());
+        }
+    }
+
+    #[test]
+    fn what_is_at_no_place_is_left_out_and_said() {
+        let v = DVec2::new;
+        let pen = Pen::new(0.25);
+        for odd in [f64::NAN, f64::INFINITY, 1e30] {
+            let mut d = Drawing::new(v(100.0, 100.0));
+            d.line("Walls", pen, v(10.0, 10.0), v(odd, 5.0));
+            d.line("Walls", pen, v(10.0, 50.0), v(60.0, 50.0));
+            let fill = |x: f64| Prim::Fill {
+                rings: vec![vec![v(1.0, 1.0), v(x, 1.0), v(1.0, 9.0)]],
+                triangles: Vec::new(),
+                mask: false,
+            };
+            d.push("Walls", pen, fill(odd));
+            d.push("Walls", pen, fill(9.0));
+            let circle = |radius| Prim::Circle {
+                center: v(50.0, 50.0),
+                radius,
+            };
+            d.push("Walls", pen, circle(odd));
+            d.text("Walls", pen, v(odd, 1.0), 3.5, Align::Left, "far");
+            // (Seen through a frame that is nowhere.)
+            d.line("Walls", pen, v(10.0, 60.0), v(60.0, 60.0));
+            if let Some(item) = d.items.last_mut() {
+                item.clip = Some(Bounds {
+                    min: v(0.0, 0.0),
+                    max: v(odd, 50.0),
+                });
+            }
+            d.push("Walls", pen, circle(5.0));
+            let (ai, note) = super::write(&d).unwrap();
+            assert_eq!(
+                note.as_deref(),
+                Some("5 things were left out: they are too far off to draw"),
+            );
+            let ai = text(&ai);
+            assert!(!ai.contains("NaN") && !ai.contains("inf"), "{ai}");
+            let art = read(ai.as_bytes(), "loose").unwrap();
+            assert_eq!((art.paths.len(), art.texts.len()), (3, 0), "{odd}");
+            assert!(art.skipped.is_empty(), "{:?}", art.skipped);
+        }
     }
 
     #[test]

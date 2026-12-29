@@ -116,6 +116,32 @@ class BadFileTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             convert.splines(self.good()["profiles"][0], "YZ")
 
+    def test_a_drawing_stands_for_the_files_beside_it(self):
+        import tempfile
+
+        self.assertTrue(convert.is_drawing("Plan.drift") and convert.is_drawing("PLAN.DRIFT"))
+        for other in ("Plan.drift-link.json", "Plan.drift-profiles.json", "Plan.blend"):
+            self.assertFalse(convert.is_drawing(other), other)
+        with tempfile.TemporaryDirectory() as tmp:
+            drawing = os.path.join(tmp, "My plan.drift")
+            self.assertEqual(convert.beside(drawing), (None, None))
+            link, profiles = drawing + "-link.json", drawing + "-profiles.json"
+            self.assertTrue(link.endswith(convert.LINK_EXTENSION))
+            self.assertTrue(profiles.endswith(convert.EXTENSION))
+            open(profiles, "w").close()
+            self.assertEqual(convert.beside(drawing), (None, profiles))
+            open(link, "w").close()
+            self.assertEqual(convert.beside(drawing), (link, profiles))
+            # (A folder of that name is no file of Drift's.)
+            os.remove(link)
+            os.mkdir(link)
+            self.assertEqual(convert.beside(drawing), (None, profiles))
+
+    def test_the_file_browser_can_show_each_pattern(self):
+        # Blender cuts a filter pattern to 15 characters: a longer one would match nothing.
+        for glob in (convert.DRAWING_FILTER_GLOB, convert.FILTER_GLOB, convert.LINK_FILTER_GLOB):
+            self.assertLessEqual(len(glob), 15, glob)
+
 
 if __name__ == "__main__":
     unittest.main()

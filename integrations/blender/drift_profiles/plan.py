@@ -78,6 +78,10 @@ LAYER = "drift_layer"
 SCALE = "drift_unit_scale"
 # The root: how high the drawing says its walls are, in metres (0 where it doesn't).
 SAID = "drift_wall_height"
+# The root: how many section and elevation marks the drawing has, and whether Drift draws views at
+# them from a model (it says so when it opens the plan here).
+MARKS = "drift_marks"
+MODEL_WANTED = "drift_model_wanted"
 # The root: the level it was put at, as a storey of a building.
 LEVEL = "drift_level"
 # The root: the building it is in, as last looked at, and the one it was in before, with its number
@@ -95,7 +99,7 @@ HIDDEN = "drift_hidden"
 
 OURS = (
     PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
-    SAID, LEVEL, BUILDING, CAME_FROM, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
+    SAID, MARKS, MODEL_WANTED, LEVEL, BUILDING, CAME_FROM, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
     materials.LOOK,
 )
 
@@ -375,6 +379,7 @@ class Update:
         if self.home is None:
             return
         self.root[SAID] = float(self.data.get("wall_height", 0.0))
+        self.root[MARKS] = len(self.data.get("marks", []))
         show_heights(self.root)
         # (Those deleted here aren't made again.)
         self.parts |= {p for p in self.known if p.startswith("material ")}

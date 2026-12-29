@@ -219,8 +219,20 @@ one part without a name. A STEP file's parts list is to fill the same types.
   pieces, each whole, with the line between them once. The cut's lines are broken where another
   object's corner is on them, or the floor under a wall would be one line, which isn't a side of the
   wall. Objects that are only pieces of one surface (some programs name each face of a solid a
-  group) are found by the open border they share, and cut as one. Inside one object, or in a file
-  that names none, solids that overlap still come out as before (#884).
+  group) are found by the open border they share, and cut as one.
+- **So is each solid of one object** (#884, `solids.rs`), as in an STL file, which names none. A solid
+  is triangles that go on into each other all round, however they are wound: a mirrored part, or a
+  face the wrong way, changes nothing. One wound the other way round and wholly inside another is a
+  void in it. (A mirrored part buried whole in another can't be told from that, and is left blank.)
+  A hatch leaves out whatever is wholly inside its outline, so what one solid fills of another's
+  hole there, as a peg a hair too thick for it does, is a piece of its own (`holes.rs`).
+  - Surfaces of one object that have gaps are cut together as one solid, as nothing says which
+    belong to which: those that overlap are still blank where they do.
+  - Two equal faces in one place, of solids side by side, are told apart by the file's order (it has
+    all of one solid before the next). Where it hasn't, those two may be hatched as one, or not at
+    all.
+  - What a solid fills between others wholly inside it that touch or cross, or of a hole there that
+    one of its own holes touches or crosses, isn't hatched.
 - **Hatch by material**, under the sections: a pattern for each material of what is shown. A piece is
   of the material most of its outline is of, since a file gives materials to faces, not solids: a
   painted wall is hatched as brick. A material goes on from object to object, as the format has it,

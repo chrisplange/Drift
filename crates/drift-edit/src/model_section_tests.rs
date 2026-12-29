@@ -1,14 +1,13 @@
 //! What sections of 3D models hatch, measured on the drawing they make: a hatch is of the area
 //! its curves close, so only an editor can say how large it is.
 //!
-//! Those marked #884 are of solids that overlap or touch, which come out wrong today: a loop
-//! within another is taken for a hole, two that share a corner are walked as one, and a line
-//! with another loop's corner on it isn't broken there.
+//! Most are of solids that overlap or touch in a file that says nothing of its parts (#884): each
+//! is cut by itself, and hatched whole.
 
 use std::f64::consts::PI;
 
-use drift_core::{DVec2, DVec3, Document, Shape};
-use drift_io::model::test_models::{boxed, obj, placed_ok, plate, shaft, together};
+use drift_core::{DVec2, DVec3, Document, Shape, polygon};
+use drift_io::model::test_models::{boxed, holed, obj, placed_ok, plate, shaft, together};
 use drift_io::model::{Ink, Mesh, Options, Side, ViewSet, add_to_document, views};
 
 use crate::editor::Editor;
@@ -54,7 +53,11 @@ fn rod() -> Mesh {
 
 /// [`plate`] with all its faces wound the wrong way, as a mirrored part's are.
 fn inside_out() -> Mesh {
-    let mut m = plate();
+    turned(plate())
+}
+
+/// `m` with every triangle the other way round.
+fn turned(mut m: Mesh) -> Mesh {
     for t in &mut m.triangles {
         t.swap(1, 2);
     }
@@ -62,7 +65,6 @@ fn inside_out() -> Mesh {
 }
 
 #[test]
-#[ignore = "#884: a rod through a plate with no hole comes out as a blank hole"]
 fn a_rod_through_an_unbored_plate_is_hatched_and_so_is_the_plate() {
     let whole = boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
     let m = together(&[whole, rod()]);
@@ -74,7 +76,6 @@ fn a_rod_through_an_unbored_plate_is_hatched_and_so_is_the_plate() {
 }
 
 #[test]
-#[ignore = "#884: the loops of two boxes that share a corner are walked as one"]
 fn boxes_flush_at_a_corner_are_each_hatched_whole() {
     // (As tall as each other, so the edge they share is one edge, and the cut has one point there.)
     let from_corner = |x: f64, y: f64| boxed(DVec3::ZERO, V(x, y, 10.0));
@@ -85,7 +86,6 @@ fn boxes_flush_at_a_corner_are_each_hatched_whole() {
 }
 
 #[test]
-#[ignore = "#884: the loops of two boxes that share a side are walked as one"]
 fn equal_boxes_on_and_beside_each_other_are_two_pieces() {
     let first = boxed(DVec3::ZERO, DVec3::splat(20.0));
     for (by, side) in [
@@ -100,7 +100,6 @@ fn equal_boxes_on_and_beside_each_other_are_two_pieces() {
 }
 
 #[test]
-#[ignore = "#884: the top of a box isn't broken where a smaller one stands on it"]
 fn a_small_box_on_a_big_one_breaks_the_line_it_stands_on() {
     let big = boxed(DVec3::ZERO, DVec3::splat(20.0));
     let small = boxed(V(5.0, 5.0, 20.0), V(15.0, 15.0, 30.0));
@@ -112,7 +111,6 @@ fn a_small_box_on_a_big_one_breaks_the_line_it_stands_on() {
 }
 
 #[test]
-#[ignore = "#884: a rod in the hole of a plate wound inside out comes out as another hole"]
 fn a_plate_wound_inside_out_with_a_rod_through_it_is_hatched_solid() {
     let set = cut(&together(&[inside_out(), rod()]), Side::SectionPlan);
     let round = 225.0 * PI;
@@ -120,7 +118,6 @@ fn a_plate_wound_inside_out_with_a_rod_through_it_is_hatched_solid() {
 }
 
 #[test]
-#[ignore = "#884: the sides of a hole aren't broken where the peg in it comes out"]
 fn a_peg_in_its_hole_breaks_the_lines_it_shares_with_the_plate() {
     for plate in [plate(), inside_out()] {
         let set = cut(&together(&[plate, rod()]), Side::SectionFront);
@@ -170,8 +167,138 @@ fn a_face_wound_the_wrong_way_hides_nothing_beside_it() {
     }
 }
 
-/// Two parts of a file that pass through or touch each other are each hatched whole, as they
-/// are not where a file says nothing of its parts (#884).
+#[test]
+fn a_void_stays_blank_and_what_is_in_it_does_not() {
+    let cube = |from: f64, to: f64| boxed(DVec3::splat(from), DVec3::splat(to));
+    let hollow = together(&[cube(0.0, 30.0), turned(cube(10.0, 20.0))]);
+    let filled = together(&[hollow.clone(), cube(12.0, 16.0), cube(14.0, 18.0)]);
+    for side in [Side::SectionFront, Side::SectionPlan] {
+        for m in [hollow.clone(), turned(hollow.clone())] {
+            hatches(&cut(&m, side), &[800.0]);
+        }
+        // Two that overlap, in the void.
+        hatches(&cut(&filled, side), &[16.0, 16.0, 800.0]);
+        // Wound the same way, the inner one is another solid.
+        let core = together(&[cube(0.0, 30.0), cube(10.0, 20.0)]);
+        hatches(&cut(&core, side), &[100.0, 800.0]);
+    }
+}
+
+#[test]
+fn a_hole_with_another_solid_all_round_it_is_hatched_as_that() {
+    let area = |r: f64| r * r * PI;
+    // A peg thicker than its hole: whole, in two (the hole's circle is between them).
+    let thick = shaft(&[(-10.0, 16.0)], 30.0, 64);
+    let set = cut(&together(&[plate(), thick]), Side::SectionPlan);
+    let ring = area(16.0) - area(15.0);
+    hatches(&set, &[ring, area(15.0), 6000.0 - area(16.0)]);
+    // A short pipe with a square bore, cast into a slab that goes on through it.
+    let ring = |r: f64| [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| DVec2::new(x, y));
+    let pipe = holed(&ring(10.0), &ring(5.0), 10.0).mapped(|v| v + DVec3::Z * 5.0);
+    let slab = boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
+    let set = cut(&together(&[slab, pipe]), Side::SectionPlan);
+    hatches(&set, &[100.0, 300.0, 5600.0]);
+}
+
+#[test]
+fn a_peg_flush_with_its_plate_is_a_piece_of_it() {
+    let flush = shaft(&[(0.0, 15.0)], 20.0, 64);
+    let set = cut(&together(&[plate(), flush]), Side::SectionFront);
+    // The peg's two sides, and the top and bottom of all three.
+    assert_eq!(count(&set, Ink::Cut), 10);
+    hatches(&set, &[600.0, 700.0, 700.0]);
+}
+
+#[test]
+fn a_file_with_both_sides_of_each_triangle_is_hatched() {
+    let mut m = boxed(DVec3::ZERO, DVec3::splat(20.0));
+    let both = m.triangles.iter().flat_map(|t| [*t, [t[0], t[2], t[1]]]);
+    m.triangles = both.collect();
+    let set = cut(&m, Side::SectionFront);
+    assert_eq!(count(&set, Ink::Cut), 4);
+    // (Two solids, in one place.)
+    hatches(&set, &[400.0, 400.0]);
+}
+
+#[test]
+fn what_two_solids_overlap_before_does_not_show_through() {
+    let front = boxed(DVec3::ZERO, V(20.0, 10.0, 20.0));
+    let over = boxed(V(10.0, 0.0, 5.0), V(30.0, 10.0, 15.0));
+    let behind = boxed(V(12.0, 15.0, 7.0), V(18.0, 20.0, 13.0));
+    let set = cut(&together(&[front, over, behind]), Side::SectionFront);
+    assert_eq!(count(&set, Ink::Visible), 0);
+}
+
+/// Random heaps of boxes on a grid, so their faces, edges and corners coincide, some wound inside
+/// out: each box cut is hatched once, and out to its own outline.
+#[test]
+fn every_box_of_a_heap_is_hatched_whole() {
+    let mut seed = 5u64;
+    let mut random = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let mut cuts = 0;
+    for _ in 0..40 {
+        let mut boxes: Vec<(DVec3, DVec3, bool)> = Vec::new();
+        for _ in 0..5 {
+            let mut side = || {
+                let from = random(4);
+                (from as f64, (from + 1 + random(4 - from)) as f64)
+            };
+            let (x, y, z) = (side(), side(), side());
+            let (lo, hi) = (V(x.0, y.0, z.0) * 10.0, V(x.1, y.1, z.1) * 10.0);
+            let wrong = random(3) == 0;
+            // (Not one twice, nor one that is a void in another.)
+            let void =
+                |a: DVec3, b: DVec3, c: DVec3, d: DVec3| a.cmpgt(c).all() && b.cmplt(d).all();
+            let clash = |(l, h, w): &(DVec3, DVec3, bool)| {
+                (*l, *h) == (lo, hi)
+                    || (*w != wrong && (void(lo, hi, *l, *h) || void(*l, *h, lo, hi)))
+            };
+            if !boxes.iter().any(clash) {
+                boxes.push((lo, hi, wrong));
+            }
+        }
+        let made = |(lo, hi, wrong): &(DVec3, DVec3, bool)| {
+            let b = boxed(*lo, *hi);
+            if *wrong { turned(b) } else { b }
+        };
+        let heap = together(&boxes.iter().map(made).collect::<Vec<_>>());
+        let (low, high) = heap.bounds();
+        // Halfway in (between two of the grid's planes, or on one: then what goes on to the looker
+        // from there is cut).
+        for (side, k, toward) in [
+            (Side::SectionPlan, 2, 1.0),
+            (Side::SectionFront, 1, -1.0),
+            (Side::SectionSide, 0, 1.0),
+        ] {
+            let at = (low[k] + high[k]) * 0.5 + toward * 1e-3;
+            let through = boxes.iter().filter(|(lo, hi, _)| lo[k] < at && at < hi[k]);
+            let mut areas: Vec<f64> = through
+                .map(|(lo, hi, _)| (*hi - *lo).element_product() / (hi[k] - lo[k]))
+                .collect();
+            areas.sort_by(f64::total_cmp);
+            let set = cut(&heap, side);
+            let shapes = Editor::new(placed_ok(&set)).fill_shapes();
+            let whole = |s: &crate::fills::FillShape| polygon::area(&s.region.outer.polygon(0.01));
+            let mut found: Vec<f64> = shapes.values().map(|s| whole(s).abs()).collect();
+            found.sort_by(f64::total_cmp);
+            let same = found.iter().zip(&areas).all(|(a, b)| (a - b).abs() < 1e-3);
+            assert!(
+                found.len() == areas.len() && same,
+                "{found:?}, not {areas:?}: {side:?} of {boxes:?}"
+            );
+            cuts += areas.len();
+        }
+    }
+    assert!(cuts > 200, "{cuts}");
+}
+
+/// Two parts of a file that pass through or touch each other are each hatched whole, as they are
+/// where a file says nothing of its parts.
 #[test]
 fn parts_that_overlap_or_touch_are_each_hatched_whole() {
     let front = |parts: &[(&str, &str, Mesh)], areas: &[f64]| {

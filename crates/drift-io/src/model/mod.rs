@@ -11,6 +11,7 @@ pub mod cad;
 mod cut;
 mod edges;
 mod faces;
+mod holes;
 mod lines;
 mod marks;
 mod matching;
@@ -21,6 +22,7 @@ mod parts;
 mod project;
 mod snap;
 mod solid;
+mod solids;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -54,8 +56,8 @@ pub use turn::Turn;
 pub use update::{ModelFile, Redrawn, RedrawnView, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
-use parts::Solids;
 use project::Stretch;
+use solids::Solids;
 
 /// The model file types that can be read.
 pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
@@ -331,7 +333,10 @@ impl Frame {
 
 /// Draw the views `options` asks for, of a mesh that is all one part.
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
-    let posed = Posed::new(mesh, mesh, options)?;
+    let mut posed = Posed::new(mesh, mesh, options)?;
+    if options.sides.iter().any(|s| s.is_section()) {
+        posed.solids = Solids::new(mesh, &[]);
+    }
     Ok(posed.views(&[], options))
 }
 

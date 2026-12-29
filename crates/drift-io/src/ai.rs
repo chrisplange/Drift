@@ -101,10 +101,52 @@ fn encoding() -> String {
     out
 }
 
+/// What stands in for a character Windows-1252 lacks: feet and inches, diameters, fractions.
+fn stand_in(c: char) -> &'static str {
+    match c {
+        '′' => "'",
+        '″' => "\"",
+        '−' | '‐' | '‑' => "-",
+        '⌀' | '∅' => "Ø",
+        'Σ' => "S",
+        '⁄' => "/",
+        '≈' => "~",
+        '≤' => "<=",
+        '≥' => ">=",
+        '→' => "->",
+        '⅛' => "1/8",
+        '⅜' => "3/8",
+        '⅝' => "5/8",
+        '⅞' => "7/8",
+        '⅓' => "1/3",
+        '⅔' => "2/3",
+        '\u{2007}' | '\u{2009}' | '\u{202F}' => " ",
+        _ => "?",
+    }
+}
+
+/// `s` in the characters Windows-1252 has.
+fn in_1252(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii() || (0xA0..=0xFF).contains(&u32::from(c)) || C1.contains(&c) {
+            out.push(c);
+            continue;
+        }
+        let instead = stand_in(c);
+        // (5⅜ is 5 3/8, not 53/8.)
+        if instead.len() == 3 && out.ends_with(|p: char| p.is_ascii_digit()) {
+            out.push(' ');
+        }
+        out.push_str(instead);
+    }
+    out
+}
+
 /// A PostScript string in Windows-1252, with what needs it escaped.
 fn string(s: &str) -> String {
     let mut out = String::from("(");
-    for c in s.chars() {
+    for c in in_1252(s).chars() {
         match c {
             '(' | ')' | '\\' => {
                 out.push('\\');
@@ -543,35 +585,75 @@ fn open_pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
     }
 }
 
-/// The PostScript name Illustrator looks a font up by.
+/// A font's PostScript name in another style: `ArialMT` in bold is `Arial-BoldMT`.
+fn styled(name: &str, bold: bool, italic: bool) -> String {
+    if !bold && !italic {
+        return name.to_owned();
+    }
+    let (stem, foundry) = match name.strip_suffix("MT") {
+        Some(stem) => (stem, "MT"),
+        None => (name, ""),
+    };
+    let (family, style) = stem.split_once('-').unwrap_or((stem, ""));
+    let slant = if style.contains("Oblique") {
+        "Oblique"
+    } else {
+        "Italic"
+    };
+    let slanted = style.contains(slant);
+    let weight = style.replace(slant, "");
+    let weight = match (bold, weight.as_str()) {
+        (true, w) if !w.contains("Bold") => "Bold",
+        (_, "Regular" | "Roman") => "",
+        (_, w) => w,
+    };
+    let slant = if italic || slanted { slant } else { "" };
+    format!("{family}-{weight}{slant}{foundry}")
+}
+
+/// The PostScript name Illustrator looks a font up by. A name it doesn't find is shown in
+/// another font, at other widths, so the standard look's Liberation Sans, which few computers
+/// have, goes out as Arial, and Drift's own fixed-width font as Courier New: both are on every
+/// computer Illustrator runs on, and their letters are as wide.
 fn font_name(
     sketch: Option<&drift_core::TextFont>,
     drawing: Option<&drift_draft::font::DrawingFont>,
     bold: bool,
     italic: bool,
 ) -> String {
-    let style = |plain: &str, slanted: &str| match (bold, italic) {
-        (false, false) => plain.to_owned(),
-        (true, false) => "-Bold".to_owned(),
-        (false, true) => format!("-{slanted}"),
-        (true, true) => format!("-Bold{slanted}"),
+    use drift_core::TextFont;
+    use drift_draft::{font::postscript_name, outline};
+    const STANDARD: &str = "ArialMT";
+    let (name, bold) = match sketch {
+        Some(TextFont::Mono) => (Some("CourierNewPSMT".to_owned()), bold),
+        // (Not on this computer: what it is set in here isn't it.)
+        Some(TextFont::System(f)) if outline::font_known(f) != Some(true) => {
+            (Some(f.clone()), bold)
+        }
+        Some(f) => match outline::face_of(f, bold) {
+            Some((data, index)) => (postscript_name(&data, index), false),
+            None => (
+                outline::face_of(f, false).and_then(|(data, index)| postscript_name(&data, index)),
+                bold,
+            ),
+        },
+        None => match drawing {
+            // (Without a bold face, bold is set in the regular one.)
+            Some(d) => (d.face(bold).postscript_name(), false),
+            None => (None, bold),
+        },
     };
-    let family = match sketch {
-        Some(drift_core::TextFont::Mono) => return format!("Courier{}", style("", "Oblique")),
-        Some(drift_core::TextFont::System(f)) => Some(f.as_str()),
-        Some(drift_core::TextFont::Sans) => Some("Ubuntu"),
-        None => drawing.map(|f| f.regular.family.as_str()),
-    };
-    let family: String = family
-        .unwrap_or("Helvetica")
+    let name: String = name
+        .unwrap_or_default()
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .filter(|c| c.is_ascii_graphic() && !"()<>[]{}/%".contains(*c))
         .collect();
-    if family.is_empty() || family == "Helvetica" {
-        format!("Helvetica{}", style("", "Oblique"))
-    } else {
-        format!("{family}{}", style("-Regular", "Italic"))
-    }
+    let name = match name.as_str() {
+        "" | "LiberationSans" => STANDARD.to_owned(),
+        "LiberationSans-Bold" => styled(STANDARD, true, false),
+        _ => name,
+    };
+    styled(&name, bold, italic)
 }
 
 /// A drawing as an Illustrator file.
@@ -694,11 +776,14 @@ pub fn write(d: &Drawing) -> Vec<u8> {
     }
     let _ = writeln!(head, "%AI5_FileFormat 3");
     let _ = writeln!(head, "%AI3_ColorUsage: Color");
+    // Illustrator puts the artboard's left edge half its width, rounded up to a point, left of
+    // this, and its top half its height, rounded up, over it: this puts its corner at zero.
+    let half = |v: f64| ((v * 1e4).round() / 2e4).ceil();
     let _ = writeln!(
         head,
         "%AI3_TemplateBox: {0} {1} {0} {1}",
-        num(width / 2.0),
-        num(height / 2.0)
+        num(half(width)),
+        num(height - half(height))
     );
     let _ = writeln!(head, "%AI3_TileBox: 0 0 {} {}", num(width), num(height));
     let _ = writeln!(head, "%AI3_DocumentPreview: None");
@@ -803,6 +888,17 @@ struct TextRun {
     lines: Vec<String>,
 }
 
+/// The text object last read, while another may carry its line on: Illustrator writes a text
+/// frame as a group (`u` … `U`) of objects, a new one wherever the spacing changes.
+#[derive(Clone, Copy)]
+struct Tail {
+    /// The group it is in.
+    group: usize,
+    /// Where it starts, and the furthest from there the next can (points).
+    at: DVec2,
+    reach: f64,
+}
+
 /// A compound path being gathered.
 struct Compound {
     subpaths: Vec<Subpath>,
@@ -830,6 +926,12 @@ struct Reader {
     width: f64,
     dashes: Vec<f64>,
     text: Option<TextRun>,
+    tail: Option<Tail>,
+    /// The groups being read, innermost last, by number, and how many there have been.
+    groups: Vec<usize>,
+    grouped: usize,
+    /// Extra space after each character.
+    char_space: f64,
     font_size: f64,
     leading: Option<f64>,
     align: TextAlign,
@@ -986,12 +1088,52 @@ impl Reader {
         let Some(run) = self.text.take() else {
             return;
         };
+        let tail = self.tail.take();
         let [a, b, c, d, tx, ty] = run.matrix;
         let scale = a.hypot(b);
         if run.size <= 0.0 || scale <= 0.0 {
             return;
         }
-        let size = run.size * scale;
+        // (The matrix is written to five places: a turn of 30° isn't 29.9999°.)
+        let size = run.size
+            * if (scale - 1.0).abs() < 1e-4 {
+                1.0
+            } else {
+                scale
+            };
+        let angle = (b.atan2(a).to_degrees() * 1e3).round() / 1e3;
+        let at = DVec2::new(tx, ty);
+        let group = self.groups.last().copied();
+        if let ([line], Some(group)) = (&run.lines[..], group)
+            && run.align == TextAlign::Left
+            && !line.contains('\t')
+        {
+            let count = line.chars().count() as f64;
+            let next = Tail {
+                group,
+                at,
+                // (No letter is much wider than its font's size.)
+                reach: count * (size * 1.2 + self.char_space.max(0.0) * scale) + size * 0.2,
+            };
+            let along = DVec2::new(a, b) / scale;
+            let layer = self.layer();
+            if let (Some(tail), Some(last)) = (tail, self.art.texts.last_mut())
+                && tail.group == group
+                && last.layer == layer
+                && last.size == size
+                && last.angle == angle
+                && last.color == Some(self.fill)
+                && (0.0..=tail.reach).contains(&(at - tail.at).dot(along))
+                && (at - tail.at).perp_dot(along).abs() < size * 0.02
+            {
+                last.text.push_str(line);
+                self.tail = Some(next);
+                return;
+            }
+            if !line.trim().is_empty() {
+                self.tail = Some(next);
+            }
+        }
         let leading = run.leading.filter(|l| *l > 0.0).unwrap_or(run.size * 1.2);
         // Each line a leading under the one before, along the matrix's own down.
         let down = DVec2::new(c, d) * -leading;
@@ -1004,9 +1146,9 @@ impl Reader {
             self.art.texts.push(Text {
                 layer: layer.clone(),
                 text: line.to_owned(),
-                at: DVec2::new(tx, ty) + down * k as f64,
+                at: at + down * k as f64,
                 size,
-                angle: b.atan2(a).to_degrees(),
+                angle,
                 color: Some(self.fill),
                 align: run.align,
             });
@@ -1110,7 +1252,15 @@ impl Reader {
                     self.painted(c.subpaths, c.fill, c.stroke);
                 }
             }
-            "Q" | "U" => self.clip_next = false,
+            "u" => {
+                self.grouped += 1;
+                self.groups.push(self.grouped);
+            }
+            "U" => {
+                self.groups.pop();
+                self.clip_next = false;
+            }
+            "Q" => self.clip_next = false,
             "w" => {
                 if let Some(w) = self.one() {
                     self.width = w.max(0.0);
@@ -1252,6 +1402,7 @@ impl Reader {
                     self.font_size = *size;
                 }
             }
+            "Tc" => self.char_space = self.one().unwrap_or(0.0),
             "Tl" => {
                 if let Some(Val::Num(l)) = self.stack.first() {
                     self.leading = Some(*l);
@@ -1308,6 +1459,16 @@ fn four(line: &str) -> Option<[f64; 4]> {
     <[f64; 4]>::try_from(v.get(..4)?).ok()
 }
 
+/// The two numbers after a comment's colon.
+fn two(line: &str) -> Option<DVec2> {
+    let mut v = line
+        .split_once(':')?
+        .1
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok().filter(|n| n.is_finite()));
+    Some(DVec2::new(v.next()?, v.next()?))
+}
+
 /// Read an Illustrator file in its PostScript form. What is in no layer goes on one named
 /// `name`.
 pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
@@ -1348,11 +1509,17 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         width: 1.0,
         dashes: Vec::new(),
         text: None,
+        tail: None,
+        groups: Vec::new(),
+        grouped: 0,
+        char_space: 0.0,
         font_size: 12.0,
         leading: None,
         align: TextAlign::Left,
         done: false,
     };
+    let mut art_size: Option<DVec2> = None;
+    let mut middle: Option<DVec2> = None;
     let mut bbox: Option<[f64; 4]> = None;
     let mut hires: Option<[f64; 4]> = None;
     let mut i = 0;
@@ -1382,6 +1549,12 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
                 Skip::No
             } else if line.starts_with("%%BoundingBox:") {
                 bbox = four(&line).or(bbox);
+                Skip::No
+            } else if line.starts_with("%AI5_ArtSize:") {
+                art_size = two(&line).or(art_size);
+                Skip::No
+            } else if line.starts_with("%AI3_TemplateBox:") {
+                middle = two(&line).or(middle);
                 Skip::No
             } else if line.starts_with("%%BeginProlog") {
                 Skip::Until("%%EndProlog")
@@ -1524,7 +1697,7 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         }
     }
     let mut art = r.art;
-    // The page: the artwork's box as the file gives it, else what was drawn.
+    // The page: the artboard, else the artwork's box as the file gives it, else what was drawn.
     let drawn = || {
         let points = art
             .paths
@@ -1539,8 +1712,15 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         b.map(|(lo, hi)| [lo.x, lo.y, hi.x, hi.y])
     };
     let sized = |b: &[f64; 4]| b[2] > b[0] && b[3] > b[1];
-    let [x0, y0, x1, y1] = hires
+    // The artboard, where it starts at zero (its middle is given to a point or so): the
+    // artwork's box is its strokes' outer edges, so nothing would come in where it was drawn.
+    let artboard = art_size
+        .zip(middle)
+        .filter(|(size, mid)| (*size / 2.0 - *mid).abs().max_element() < 1.5)
+        .map(|(size, _)| [0.0, 0.0, size.x, size.y]);
+    let [x0, y0, x1, y1] = artboard
         .filter(sized)
+        .or(hires.filter(sized))
         .or(bbox.filter(sized))
         .or_else(drawn)
         .unwrap_or([0.0, 0.0, 0.0, 0.0]);
@@ -1565,6 +1745,7 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         }
     }
     for t in &mut art.texts {
+        t.text.truncate(t.text.trim_end().len());
         t.at = mm(t.at);
         t.size /= PT;
     }
@@ -1681,12 +1862,60 @@ mod tests {
             ai.contains("(\\3306 \\(THRU\\) \\226 2\\224) Tx\r\nTO\r\n"),
             "{ai}"
         );
-        assert!(ai.contains("1 Ta\r\n") && ai.contains("/_Helvetica "));
-        assert!(ai.contains("%%IncludeFont: Helvetica\r\n"));
-        assert!(ai.contains("/_Helvetica/Helvetica 0 0 0 TZ\r\n%AI3_EndEncoding TrueType\r\n"));
+        assert!(ai.contains("1 Ta\r\n") && ai.contains("/_ArialMT "));
+        assert!(ai.contains("%%IncludeFont: ArialMT\r\n"));
+        assert!(ai.contains("/_ArialMT/ArialMT 0 0 0 TZ\r\n%AI3_EndEncoding TrueType\r\n"));
         assert!(ai.contains("216/") || ai.contains("/Oslash/"));
         assert!(ai.ends_with("%%EOF\r\n"));
         assert!(ai.is_ascii());
+    }
+
+    #[test]
+    fn fonts_go_out_under_names_illustrator_finds() {
+        use drift_core::TextFont;
+        for (from, bold, italic, to) in [
+            ("ArialMT", false, false, "ArialMT"),
+            ("ArialMT", true, false, "Arial-BoldMT"),
+            ("ArialMT", true, true, "Arial-BoldItalicMT"),
+            ("Arial-BoldMT", false, true, "Arial-BoldItalicMT"),
+            ("CourierNewPSMT", false, true, "CourierNewPS-ItalicMT"),
+            ("Ubuntu-Regular", false, true, "Ubuntu-Italic"),
+            ("Ubuntu-Light", true, false, "Ubuntu-Bold"),
+            ("Ubuntu-Light", false, true, "Ubuntu-LightItalic"),
+            ("Helvetica-Oblique", true, false, "Helvetica-BoldOblique"),
+        ] {
+            assert_eq!(styled(from, bold, italic), to, "{from}");
+        }
+        // The standard look's font, by its own name on few computers, is Arial.
+        let standard = drift_draft::font::standard_font();
+        let standard = Some(&*standard);
+        assert_eq!(font_name(None, standard, false, false), "ArialMT");
+        assert_eq!(font_name(None, standard, true, false), "Arial-BoldMT");
+        assert_eq!(font_name(None, None, true, false), "Arial-BoldMT");
+        // A sketch's own fonts.
+        let sketch = |f: TextFont, bold| font_name(Some(&f), standard, bold, false);
+        assert_eq!(sketch(TextFont::Mono, false), "CourierNewPSMT");
+        assert_eq!(sketch(TextFont::Sans, false), "Ubuntu-Light");
+        let missing = TextFont::System("No Such (Font)".into());
+        assert_eq!(sketch(missing, false), "NoSuchFont");
+    }
+
+    #[test]
+    fn characters_the_encoding_lacks_have_stand_ins() {
+        assert_eq!(in_1252("3′0″ × 6′8″"), "3'0\" × 6'8\"");
+        assert_eq!(in_1252("⌀5⅜ ⅞ − 2 –"), "Ø5 3/8 7/8 - 2 –");
+        assert_eq!(string("Σ中"), "(S?)");
+    }
+
+    #[test]
+    fn the_artboard_starts_at_zero() {
+        // A3 is 1190.5512 × 841.8898 pt. Illustrator 2026 puts the artboard of a file with
+        // this line at 0, 0 to its size.
+        let ai = text(&write(&Drawing::new(DVec2::new(420.0, 297.0))));
+        assert!(
+            ai.contains("%AI3_TemplateBox: 596 420.8898 596 420.8898\r\n"),
+            "{ai}"
+        );
     }
 
     #[test]

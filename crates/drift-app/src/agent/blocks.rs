@@ -224,6 +224,9 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     if !simplify && args::opt_bool(a, "flatten")?.unwrap_or(false) {
         return Err("`flatten` goes with `simplify`".into());
     }
+    if !simplify && args::opt_bool(a, "outline")?.unwrap_or(false) {
+        return Err("`outline` goes with `simplify`".into());
+    }
     if !simplify && a.get("view").is_some_and(|v| !v.is_null()) {
         return Err("`view` goes with `simplify`".into());
     }

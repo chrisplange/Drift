@@ -122,7 +122,7 @@ fn at(shape: &Shape, t: f64) -> DVec2 {
 
 /// The part of `shape` from `t0` to `t1` (0 to 1 along it): a line's, an arc's, a circle's
 /// (an arc) or a Bézier's. None for the others.
-fn part(shape: &Shape, t0: f64, t1: f64) -> Option<Shape> {
+pub(crate) fn part(shape: &Shape, t0: f64, t1: f64) -> Option<Shape> {
     match *shape {
         Shape::Line { a, b } => Some(Shape::Line {
             a: a.lerp(b, t0),
@@ -223,7 +223,10 @@ fn on_line(shape: Shape, mirror: Mirror, near: f64) -> Shape {
 impl Editor {
     /// The curves [`make_symmetric`](Self::make_symmetric) would work on: those of `only`
     /// (all, if none is given) that nothing depends on.
-    fn symmetry_subject(&self, only: Option<&BTreeSet<EntityId>>) -> Vec<(EntityId, Shape)> {
+    pub(crate) fn symmetry_subject(
+        &self,
+        only: Option<&BTreeSet<EntityId>>,
+    ) -> Vec<(EntityId, Shape)> {
         let (curves, _) = self.simplify_curves(only);
         let free = curves.into_iter().filter(|c| !c.held);
         free.map(|c| (c.id, c.shape)).collect()
@@ -261,7 +264,7 @@ impl Editor {
 
     /// A curve like `like` (its layer, look, line kind and stacking) in the shape `shape`,
     /// on points of its own. None where the shape can't be drawn.
-    fn add_like(&mut self, shape: &Shape, like: EntityId) -> Option<EntityId> {
+    pub(crate) fn add_like(&mut self, shape: &Shape, like: EntityId) -> Option<EntityId> {
         let doc = &mut self.doc;
         let made = match *shape {
             Shape::Line { a, b } => {

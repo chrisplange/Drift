@@ -866,6 +866,26 @@ pub(super) fn read_blocks_mended(s: &mut Session, raw: &str, a: &Value) -> Resul
         if let Some(made) = super::simplify::symmetric(&mut ed, None, a, mirror, tolerance)? {
             v["made_symmetric"] = made;
         }
+        // Reduced to its outline, if asked: after the mending, which is what makes the
+        // closed areas it goes by.
+        if args::opt_bool(a, "outline")?.unwrap_or(false) {
+            let detail = match args::opt_f64(a, "detail")? {
+                None => drift_edit::outline::DETAIL,
+                Some(d) if d > 0.0 && d <= 0.5 => d,
+                Some(_) => {
+                    return Err("`detail` is a part of the whole area: above 0, 0.5 at most".into());
+                }
+            };
+            let done = ed.reduce_to_outline(None, detail).map_err(failed)?;
+            v["outlined"] = json!({
+                "areas": done.areas,
+                "areas_kept": done.kept_areas,
+                "curves_removed": done.removed,
+                "of_them_bounding_nothing": done.open_removed,
+                "curves_cut": done.cut,
+                "detail": args::num(detail),
+            });
+        }
         v["after"] = super::simplify::state(&mut ed);
         if let Some(flattened) = flattened {
             v["flattened"] = flattened;

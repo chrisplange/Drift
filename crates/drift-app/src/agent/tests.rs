@@ -4439,3 +4439,66 @@ fn a_sheet_of_views_gives_a_block_of_the_one_asked_for() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `outline` reduces a finely drawn file to its large parts as it comes in as a block.
+#[test]
+fn a_finely_drawn_file_comes_in_as_its_outline() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-outline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        (0..4)
+            .map(|k| line(c[k], c[(k + 1) % 4]))
+            .collect::<String>()
+    };
+    // A shade of forty ribs on a body.
+    let mut entities = rect(0.0, 0.0, 200.0, 100.0) + &rect(0.0, -60.0, 200.0, 60.0);
+    for k in 1..40 {
+        let x = f64::from(k) * 5.0;
+        entities += &line((x, 0.0), (x, 100.0));
+    }
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("shade.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "symmetric": false, "picture": false }),
+    );
+    let done = &v["simplified"];
+    assert_eq!(done["outlined"]["areas"], 41, "{v}");
+    assert_eq!(done["outlined"]["areas_kept"], 2, "{v}");
+    assert_eq!(done["after"]["regions"], 2, "{v}");
+    // (Its four sides and the line between the shade and the body.)
+    assert_eq!(s.editor.doc.blocks().next().unwrap().1.items.len(), 5);
+    // It goes with mending, and `detail` is a part of the whole.
+    let mut s = Session::new().with_root(dir.clone());
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "outline": true }),
+    );
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "detail": 0.9 }),
+    );
+    assert!(
+        out.json["error"].as_str().unwrap().contains("`detail`"),
+        "{}",
+        out.json
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

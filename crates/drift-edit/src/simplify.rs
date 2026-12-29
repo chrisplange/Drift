@@ -27,7 +27,7 @@ pub const REPAIR_MOST_MM: f64 = 1.0;
 const REPAIR_DETAIL: f64 = 0.25;
 
 /// About how long a curve is (a Bézier's and an ellipse's, by eight chords).
-fn shape_length(shape: &Shape) -> f64 {
+pub(crate) fn shape_length(shape: &Shape) -> f64 {
     use std::f64::consts::TAU;
     let chords = |at: &dyn Fn(f64) -> DVec2| -> f64 {
         (0..8)

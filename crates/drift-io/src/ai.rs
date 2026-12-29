@@ -564,7 +564,8 @@ impl Writer<'_> {
                     self.part(&part);
                 }
             }
-            // (Lines and curves are pieces of paths. Pictures are left out, as in DXF and DWG.)
+            // (A picture isn't written into an Illustrator file yet: left out, as DXF and
+            // DWG leave it.)
             Prim::Line(..) | Prim::Bezier { .. } | Prim::Insert { .. } | Prim::Picture(_) => {}
         }
     }

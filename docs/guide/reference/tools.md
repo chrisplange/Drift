@@ -148,7 +148,9 @@ hides it and brings it back. **Reduce to outline** (in the panel, or in the comm
 OUTLINE) is for a thing drawn in more detail than a block wants, such as a light fitting with
 every rib of its shade: it leaves the picked curves, or the whole drawing, as their silhouette
 and the lines between their large parts. Closed areas smaller than a fiftieth of the whole, or
-long and thin, become one with their neighbours, and loose strokes go unless they are long. It
+long and thin, become one with their neighbours, and loose strokes go unless they are long. Gaps
+in what is left are closed (an end that meets nothing is joined to the nearest curve within a
+twentieth of the drawing's size), so that the outline is an area to fill. It
 removes drawn detail, as an undo step of its own; Simplify first, so that outlines are closed.
 Its panel has a **Detail** slider, from only the largest parts (areas over a fifth of the whole)
 to nearly everything (areas over a two-hundredth): let it go and the drawing follows, still as

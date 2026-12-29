@@ -884,6 +884,7 @@ pub(super) fn read_blocks_mended(s: &mut Session, raw: &str, a: &Value) -> Resul
                 "areas_kept": done.kept_areas,
                 "curves_removed": done.removed,
                 "of_them_bounding_nothing": done.open_removed,
+                "gaps_closed": done.closed,
                 "curves_cut": done.cut,
                 "detail": args::num(detail),
             });

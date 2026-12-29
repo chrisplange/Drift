@@ -296,7 +296,7 @@ impl DriftApp {
             n => format!("{n} {many}"),
         };
         match done {
-            Ok(done) if done.removed + done.cut == 0 => {
+            Ok(done) if done.removed + done.cut + done.closed == 0 => {
                 review.done = Some(done);
                 let text = "Nothing to reduce: every line here is between two large areas, \
                             or on the outline";
@@ -311,6 +311,9 @@ impl DriftApp {
                 );
                 if done.cut > 0 {
                     text += &format!(", {} cut back", plural(done.cut, "curve", "curves"));
+                }
+                if done.closed > 0 {
+                    text += &format!(", {} closed", plural(done.closed, "gap", "gaps"));
                 }
                 text += &format!(
                     "; {} made {}. Undo brings the detail back.",
@@ -404,6 +407,18 @@ impl DriftApp {
                                     n => format!("{n} curves removed or cut back"),
                                 };
                                 theme::hint(ui, &format!("{curves}."));
+                                match done.closed {
+                                    0 => {}
+                                    1 => {
+                                        theme::hint(ui, "1 gap in the outline closed.");
+                                    }
+                                    n => {
+                                        theme::hint(
+                                            ui,
+                                            &format!("{n} gaps in the outline closed."),
+                                        );
+                                    }
+                                }
                                 theme::hint(
                                     ui,
                                     &format!(

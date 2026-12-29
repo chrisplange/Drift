@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use drift_core::DVec2;
-use drift_io::clip::{Clip, ClipCount, clip_paint, clip_painted, shows_text, uncovered};
+use drift_io::clip::{Clip, ClipCount, FillRule, clip_paint, clip_painted, shows_text, uncovered};
 use drift_io::vector::{Seg, Subpath};
 use proptest::prelude::*;
 
@@ -129,8 +129,10 @@ fn clip_all(painted: &[Subpath], clips: &[Vec<Subpath>], rect: (DVec2, DVec2), m
     let mut count = ClipCount::default();
     let (stroke, fill, clipped) = clip_paint(painted, &chain);
     count.add(clipped);
-    let _ = clip_painted(painted, &chain, true, false);
-    let _ = clip_painted(painted, &chain, false, true);
+    let _ = clip_painted(painted, &chain, true, None);
+    for rule in [FillRule::EvenOdd, FillRule::Winding] {
+        let _ = clip_painted(painted, &chain, false, Some(rule));
+    }
     for s in painted {
         let end = s.segs.last().map_or(s.start, Seg::end);
         let _ = shows_text(&chain, s.start, end, DVec2::new(0.0, 5.0));

@@ -2869,9 +2869,9 @@ pub struct ImportReport {
 }
 
 /// Why a curve whose coordinates overflow (or aren't numbers) is left out.
-const TOO_LARGE: &str = "curves too large to draw";
+pub(crate) const TOO_LARGE: &str = "curves too large to draw";
 /// Why a fill or hatch with such a curve in its boundary is.
-const FILL_TOO_LARGE: &str = "fills too large to draw";
+pub(crate) const FILL_TOO_LARGE: &str = "fills too large to draw";
 /// Why a copy of a block placed that far off, or scaled up that much, is.
 const COPY_TOO_LARGE: &str = "block copies too large to draw";
 /// Texts with no size: a height of zero, negative or not a number (or no place to stand).

@@ -561,7 +561,9 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
                 .get(index)
                 .ok_or(format!("there are {} sheet(s)", pages.len()))?;
             if format == "ai" {
-                drift_io::ai::write(page)
+                let (bytes, said) = drift_io::ai::write(page)?;
+                note = said;
+                bytes
             } else {
                 drift_io::svg::write(page).into_bytes()
             }

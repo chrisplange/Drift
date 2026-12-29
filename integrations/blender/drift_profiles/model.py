@@ -16,6 +16,11 @@ of their own for the moment, which is gone again before anything else happens: n
 is a copy of the plan's scene, as drivers go by what a scene has: one that doesn't find it there is
 broken in the user's scene too, until the .blend is opened again.
 
+**Without a plan.** A scene that has nothing of Drift's can be sent too (``send_scene``): all of it, or
+one collection, as it stands in the world, to ``<name of the .blend>.drift-model.obj`` beside the .blend.
+Drift draws views of that as of any model, keeps where the file is, and offers to draw them again when
+it has changed.
+
 **Names.** An object has its own. What a block copy, a door or a window shows has that of the copy, and
 where that is a model of the user's, the object's in it too (``D01 Handle``), as each of them is cut by
 itself in Drift. Things strewn by an object are one with that object's name and theirs.
@@ -26,6 +31,7 @@ import os
 import traceback
 
 import bpy
+from mathutils import Matrix
 
 from . import curves, obj, plan, source, storeys
 
@@ -66,35 +72,86 @@ def send(root):
     return obj.save(path_of(root), text)
 
 
+def scene_path(scene):
+    """Where a scene's model goes: beside the .blend, by its name. Raises ``ModelError`` while there is
+    no such place, or it is a plan's own."""
+    blend = bpy.data.filepath
+    if not blend:
+        raise ModelError("save the .blend first: the model goes beside it")
+    path = os.path.splitext(blend)[0] + obj.EXTENSION
+    for root in source.local(plan.roots()):
+        if os.path.normcase(path_of(root)) == os.path.normcase(path):
+            raise ModelError(
+                "{} is where the plan {} sends its model: send that, with the rest in With".format(
+                    os.path.basename(path), root.name
+                )
+            )
+    return path
+
+
+def send_scene(scene):
+    """Write a scene's model for Drift: what is in the collection chosen for it, or all of it. Returns
+    whether it changed. Raises OSError or ``ModelError``."""
+    path = scene_path(scene)
+    if bpy.app.is_job_running("RENDER"):
+        raise ModelError("not while a render runs")
+    top = scene.drift_send.collection or scene.collection
+    chosen = things_in(scene, [(top, None)])
+    shapes = shapes_of(scene, chosen, None, source.unit_scale(scene))
+    text = obj.write(os.path.basename(bpy.data.filepath), shapes)
+    if not text:
+        raise ModelError("nothing with faces to send")
+    return obj.save(path, text)
+
+
 def send_all():
-    """The .blend was saved: write the models of the plans that ask for it. Returns what to say, if
-    anything. Never raises: the .blend is saved, whatever becomes of these."""
+    """The .blend was saved: write the models of the plans and scenes that ask for it. Returns what to
+    say, if anything. Never raises: the .blend is saved, whatever becomes of these."""
     said = []
     for root in plan.roots():
         if root.drift_plan_settings.send_model:
             text = try_to_send(root)[1]
             if text:
                 said.append(text)
+    for scene in source.local(bpy.data.scenes):
+        if scene.drift_send.on:
+            text = try_to_send_scene(scene)[1]
+            if text:
+                said.append(text)
     return ", ".join(said)
 
 
-def try_to_send(root):
-    """:func:`send`, and what to say of it: ``(whether it is there now, text)``. A failure that has been
+def tried(key, name, send):
+    """``send()``, and what to say of it: ``(whether it is there now, text)``. A failure that has been
     said has no text."""
     try:
-        changed, wrong = send(root), None
+        changed, wrong = send(), None
     except (OSError, ModelError) as e:
         changed, wrong = False, getattr(e, "strerror", None) or str(e)
     except Exception as e:  # A fault in the add-on.
         traceback.print_exc()
         changed, wrong = False, str(e)
-    before = _said.pop(root[plan.PLAN], None)
+    before = _said.pop(key, None)
     if wrong:
-        _said[root[plan.PLAN]] = wrong
-        return False, "" if wrong == before else unsent(root, wrong)
+        _said[key] = wrong
+        return False, "" if wrong == before else "{}'s model wasn't sent: {}".format(name, wrong)
     if changed:
-        return True, "Sent {}'s model to Drift".format(root.name)
-    return True, up_to_date(root) if before else ""
+        return True, "Sent {}'s model to Drift".format(name)
+    return True, "Drift has {}'s model as it is".format(name) if before else ""
+
+
+def try_to_send(root):
+    """:func:`send`, and what to say of it: see :func:`tried`."""
+    return tried(root[plan.PLAN], root.name, lambda: send(root))
+
+
+def try_to_send_scene(scene):
+    """:func:`send_scene`, and what to say of it: see :func:`tried`."""
+    return tried(scene_key(scene), scene.name, lambda: send_scene(scene))
+
+
+def scene_key(scene):
+    return "scene " + scene.name
 
 
 def unsent(root, wrong=None):
@@ -103,6 +160,10 @@ def unsent(root, wrong=None):
 
 def up_to_date(root):
     return "Drift has {}'s model as it is".format(root.name)
+
+
+def scene_unsent(scene):
+    return "{}'s model wasn't sent: {}".format(scene.name, _said.get(scene_key(scene), ""))
 
 
 def forget():
@@ -116,8 +177,16 @@ def is_library(collection):
 
 
 def things(root):
-    """The objects that go, by what the module says."""
+    """The objects of a plan that go, by what the module says."""
     scene = source.scene_of(root, bpy.context.scene)
+    homes = plan.of_plan(bpy.data.collections, root[plan.PLAN]).get("home", [])
+    tops = [(c, root[plan.PLAN]) for c in homes[:1]] + [(root.drift_plan_settings.around, None)]
+    return things_in(scene, tops)
+
+
+def things_in(scene, tops):
+    """The objects that go of each of ``tops``: a collection, and the plan that it is the own one of,
+    or None."""
     out = {}
 
     def add(at, own):
@@ -131,12 +200,11 @@ def things(root):
             below = getattr(child, "collection", child)
             if getattr(child, "exclude", False) or below.hide_render or is_library(below):
                 continue
-            if own and below.get(plan.PART) == "home" and below.get(plan.PLAN) != root[plan.PLAN]:
+            if own and below.get(plan.PART) == "home" and below.get(plan.PLAN) != own:
                 continue
             add(child, own)
 
-    homes = plan.of_plan(bpy.data.collections, root[plan.PLAN]).get("home", [])
-    for top, own in [(c, True) for c in homes[:1]] + [(root.drift_plan_settings.around, False)]:
+    for top, own in tops:
         if top is None:
             continue
         # Chosen, it goes even if it is unticked itself: which of those in it were isn't told then.
@@ -272,13 +340,16 @@ def with_their_models(objects):
 
 def shapes(root):
     """What goes, for :func:`obj.write`: the pieces of each object by its name, and the libraries it is from."""
-    chosen = things(root)
-    scale = storeys.scale_of(root)
-    meshes, out = {}, {}
     scene = source.scene_of(root, bpy.context.scene)
-    with scene_of_their_own(scene, list(dict.fromkeys([root] + chosen))) as dg:
+    return shapes_of(scene, things(root), root, storeys.scale_of(root))
+
+
+def shapes_of(scene, chosen, root, scale):
+    """The same of the objects ``chosen``: from where ``root`` stands, or as they stand in the world."""
+    meshes, out = {}, {}
+    with scene_of_their_own(scene, list(dict.fromkeys(([root] if root else []) + chosen))) as dg:
         try:
-            home = root.evaluated_get(dg).matrix_world.inverted()
+            home = root.evaluated_get(dg).matrix_world.inverted() if root else Matrix.Identity(4)
         except ValueError:
             raise ModelError("the plan is scaled to nothing") from None
         chosen = set(chosen)

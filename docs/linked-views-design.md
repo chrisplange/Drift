@@ -120,6 +120,7 @@ means built and tested in the prototype.
 | Offset vertex | `OffsetVertex { offset, at, leaving }`: the offset, the source chain's point it stands opposite, and start of the piece leaving or end of the piece arriving | yes | first version |
 | A face's crossing with the crop edge or a section cut | new kind | no | later (§7) |
 | Silhouette of a curved wall's face | `Edge` on a wall-made arc | no | later |
+| A copy an array makes | array, place, source point | no | later: refused for now (§5.8) |
 | A spot on a block copy | `BlockRef` (copy, lasting curve id, spot) | no | later |
 | Points along a fitted offset curve; handles; Bézier silhouettes | — | no | never in v1 (Béziers give their ends) |
 | A showing wall centreline's two end points | entity id (plain sketch points) | yes | first version, by hand only |
@@ -346,6 +347,9 @@ What follows from them:
   opening or the offset, until it has been made again; what is drawn on its guides waits for that.
 - **A held target stands in the way of nothing else.** A solve of the whole drawing puts it back
   where it was, and what it doesn't meet is no conflict of an edit that relates nothing to it.
+- **Nor can it be dragged off its guides** (the owner's decision, 2026-12-29): dragged or moved, it
+  goes back where it was unless it can meet its relations there, and a notice says why. What was
+  moved with it moves. Where the same edit moves its guides too, it stays where it was moved to.
 - **Ties are judged by view, not by link** (§5.3 has them by link): nothing drawn on a view's
   guides may be joined or related to anything the view follows. That also refuses projecting a
   part of an elevation into itself. Geometry on a locked layer ties nothing.
@@ -357,6 +361,11 @@ What follows from them:
 
 Known limits:
 
+- **A view can't follow a copy an array makes** (the owner's decision, 2026-12-29), as it can't
+  follow a block copy: a count that goes down and up again gives another copy. It may follow the
+  array's original. A link that names a copy all the same (a file's, or a source merged into one)
+  is broken, and says why. Lifting this needs a lasting name for a copy, by array, place and source
+  point.
 - **A slider and a drag show the plan moving, not its guides;** the guides, and what is drawn on
   them, follow on release (§7).
 - **A relation to plan geometry that *no* link follows is allowed:** nothing marks it as plan.

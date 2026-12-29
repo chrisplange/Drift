@@ -1608,6 +1608,48 @@ fn a_relation_on_a_source_of_a_held_target_is_taken() {
     }
 }
 
+/// What can't follow its guides can't be dragged off them either: it goes back where it was, and
+/// it is said why. What is dragged with it goes, and it goes where it fits.
+#[test]
+fn a_held_target_dragged_stays_where_it_was() {
+    for wait in [false, true] {
+        let mut s = span();
+        hold_sill(&mut s);
+        let free = line(&mut s.ed, v(9000.0, 0.0), v(9100.0, 0.0));
+        s.ed.areas.defer = Some(wait);
+        set_point(&mut s.ed, s.plan[2], v(1900.0, 300.0));
+        s.ed.settle_areas();
+        let was = bits(&s.ed);
+        let depth = s.ed.history.undo_depth();
+        let drag = |ed: &mut Editor, ids: &[EntityId]| {
+            ed.out.notice = None;
+            ed.doc.begin();
+            ed.drag(ids, v(0.0, 77.0), &[]);
+            let done = ed.commit("Drag");
+            ed.settle_areas();
+            done
+        };
+        for ids in [vec![s.sill[0]], vec![s.sill[2]]] {
+            assert!(!drag(&mut s.ed, &ids), "nothing was done");
+            assert_eq!(bits(&s.ed), was);
+            assert_eq!(s.ed.history.undo_depth(), depth);
+            let said = s.ed.out.notice.take().unwrap_or_default();
+            assert!(said.contains("stays where it was"), "{said}");
+        }
+        assert!(drag(&mut s.ed, &[s.sill[0], free[0]]));
+        let now = bits(&s.ed);
+        for p in &s.sill[1..] {
+            assert_eq!(now[p], was[p]);
+        }
+        assert!(near(s.ed.doc.point(free[1]).unwrap().y, 77.0));
+        assert_eq!(s.ed.history.undo_depth(), depth + 1);
+        // Its guides back, it moves.
+        set_point(&mut s.ed, s.plan[2], v(1500.0, 300.0));
+        assert!(drag(&mut s.ed, &[s.sill[0]]));
+        assert!(near(s.ed.doc.point(s.sill[1]).unwrap().y, -1923.0));
+    }
+}
+
 // ----- Arrays ------------------------------------------------------------------------------------
 
 fn row(count: f64, spacing: f64, direction: f64) -> ArrayLayout {
@@ -1726,6 +1768,43 @@ fn the_plan_joined_to_an_arrays_copy_is_a_tie() {
         step(&mut s.ed, |ed| set_point(ed, end, v(1800.0, 300.0)));
         assert!(near(x(&s.ed, s.sill[2]), 1800.0));
     }
+}
+
+/// An array's copy is no source: its count down and up again, it is another. Its original is.
+/// A link that comes to follow one all the same (a file's) is broken, and says so.
+#[test]
+fn a_view_follows_no_arrays_copy() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    let post = line(&mut ed, v(0.0, 0.0), v(0.0, 500.0));
+    let id = array(&mut ed, post[0], row(3.0, 1000.0, 0.0), Default::default());
+    let copied = copy(&ed, id, 2, post[1]);
+    let curve = ed.doc.array(id).unwrap().made.curves[&(2, post[0])];
+    assert_eq!(point_source(&ed.doc, &Names::of(&ed.doc), copied), None);
+    let own = link(&mut ed, view(), &[LinkSource::Point(post[1])]);
+    let (y, l) = ed.doc.links().map(|(y, l)| (y, *l)).next().unwrap();
+    for source in [
+        LinkSource::Point(copied),
+        LinkSource::Edge { curve, right: true },
+    ] {
+        ed.doc.begin();
+        assert!(ed.doc.add_link(Link::new(l.view, source)).is_err());
+        assert!(ed.doc.set_link(y, Link { source, ..l }).is_err());
+        ed.doc.rollback();
+    }
+    set_point(&mut ed, post[1], v(200.0, 0.0));
+    guides_follow(&ed);
+
+    let mut doc = ed.doc.clone();
+    let source = LinkSource::Point(copied);
+    doc.insert_link(y, Link { source, ..l }).unwrap();
+    let text = drift_io::save(&doc, &Default::default());
+    let mut ed = Editor::new(drift_io::load(&text).expect("opens").0);
+    let stays = ed.doc.shape(own[0]);
+    assert_eq!(ed.broken_links().get(&y), Some(&Broken::Copied));
+    set_point(&mut ed, post[1], v(300.0, 0.0));
+    assert_eq!(ed.doc.shape(own[0]), stays);
+    assert_eq!(ed.broken_links().get(&y), Some(&Broken::Copied));
 }
 
 // ----- Whatever is edited ------------------------------------------------------------------------

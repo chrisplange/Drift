@@ -894,6 +894,7 @@ impl Editor {
         if self.areas.pending.is_some() && self.doc.in_transaction() {
             self.settle_before_open_edit();
         }
+        self.links_stayed = false;
         // (Free lines alone have nothing to solve: no relations, nothing pinned or round. Nor
         // has an edit of openings alone: it moves no geometry, so it mustn't solve whatever
         // an earlier edit left unmet and move walls and the openings in them.)
@@ -999,6 +1000,7 @@ impl Editor {
         // they are found on a thread, and the fills then follow in this edit's step.
         if self.defer_follow() {
             let tx = self.doc.commit(label);
+            let nothing = self.links_stayed && tx.is_empty();
             self.out.far_off = self.far_off_of(tx.entities());
             self.history.push(tx);
             self.areas.pending = Some(regions::PendingFollow {
@@ -1007,7 +1009,7 @@ impl Editor {
             });
             self.sync();
             self.tell_links(&was_broken, followed.held);
-            return true;
+            return !nothing;
         }
         self.follow_fills();
         self.settle_array_fills();
@@ -1020,12 +1022,14 @@ impl Editor {
             "{label}: a relation refers to geometry of the wrong kind: {:?}",
             drift_solver::invalid_constraints(&self.doc)
         );
+        // (All that was moved is back where it was: nothing was done.)
+        let nothing = self.links_stayed && tx.is_empty();
         self.out.far_off = self.far_off_of(tx.entities());
         self.history.push(tx);
         self.sync();
         self.tell_links(&was_broken, followed.held);
         self.check_caches();
-        true
+        !nothing
     }
 
     /// Update driven dimensions to the geometry's current measurements (inside a transaction).

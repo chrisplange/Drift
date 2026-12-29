@@ -24,6 +24,8 @@ pub enum Broken {
     NoPlace,
     /// Geometry on a locked layer shares an end of the guide, and would be taken along.
     Locked,
+    /// The source is a copy an array makes, which has no lasting name.
+    Copied,
     /// Its view follows geometry that is drawn on the view's own guides, or on those of a view
     /// that follows them.
     Tied,
@@ -54,6 +56,9 @@ pub fn regenerate(doc: &mut Document) -> Report {
 /// Where the guide of `link` should start and end now, or why it can't follow.
 pub fn wanted(doc: &Document, names: &Names, link: &Link) -> Result<[DVec2; 2], Broken> {
     let view = doc.linked_view(link.view).ok_or(Broken::Gone)?;
+    if (link.source.entities().iter()).any(|e| names.copies.contains(e)) {
+        return Err(Broken::Copied);
+    }
     let since = link.made.map(|g| g.line);
     let p = source_place(doc, names, view, &link.source, since)?;
     let [a, b] = view.guide_ends(p);
@@ -322,7 +327,7 @@ pub fn source_point(
 }
 
 /// The source to follow point `id` by. None for a point no lasting name gives back: a point
-/// along a fitted offset curve, a handle, an opening's symbol, a guide's end, a block copy's.
+/// along a fitted offset curve, a handle, an opening's symbol, a guide's end, a block copy's, an array's copy's.
 pub fn point_source(doc: &Document, names: &Names, id: EntityId) -> Option<LinkSource> {
     if !doc.get(id)?.kind.is_point() || doc.is_constant(id) || doc.is_block_ref(id) {
         return None;
@@ -397,6 +402,8 @@ pub struct Names {
     curves: HashMap<WallId, Vec<EntityId>>,
     made: HashMap<CornerKey, EntityId>,
     key_of: HashMap<EntityId, CornerKey>,
+    /// What arrays made: no source.
+    copies: HashSet<EntityId>,
 }
 
 /// What a centreline curve is: its wall, its number there, and the points it runs between
@@ -418,7 +425,7 @@ struct Cut {
 
 impl Names {
     pub fn of(doc: &Document) -> Self {
-        let mut out = Self::default();
+        let mut out = Self::without_corners(doc);
         for (w, wall) in doc.walls() {
             for (k, id) in &wall.made.points {
                 out.made.insert(*k, *id);
@@ -452,12 +459,19 @@ impl Names {
         out
     }
 
-    /// The names `sources` need: none unless one is a wall's corner.
+    fn without_corners(doc: &Document) -> Self {
+        Self {
+            copies: doc.arrays().flat_map(|(_, a)| a.made.entities()).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The names `sources` need: corners' only if one is a wall's corner.
     fn for_sources<'a>(doc: &Document, mut sources: impl Iterator<Item = &'a LinkSource>) -> Self {
         if sources.any(|s| matches!(s, LinkSource::Corner(_))) {
             Self::of(doc)
         } else {
-            Self::default()
+            Self::without_corners(doc)
         }
     }
 

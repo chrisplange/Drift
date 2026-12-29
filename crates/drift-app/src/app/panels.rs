@@ -2697,6 +2697,8 @@ impl DriftApp {
                     self.annotation_scale_readout(ui);
                     #[cfg(not(target_arch = "wasm32"))]
                     self.link_pill(ui);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.blender_pill(ui);
                     if !self.drawing.editor.doc.is_empty() {
                         let analysis = self.drawing.editor.analysis();
                         let dark = ui.visuals().dark_mode;

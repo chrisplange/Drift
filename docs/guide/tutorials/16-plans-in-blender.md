@@ -4,8 +4,8 @@
 windows cut, furniture in place, and linework by layer. When you change the plan in Drift, Blender
 follows.
 
-Time: about 10 minutes. You need Blender 5.0 or later, the desktop version of Drift, and the add-on
-from [Profiles in Blender](13-profiles-in-blender.md#3-install-the-add-on). Start from any plan with
+Time: about 10 minutes. You need Blender 5.0 or later and the desktop version of Drift. Drift installs
+its [add-on](13-profiles-in-blender.md#3-install-the-add-on) in Blender the first time, after asking. Start from any plan with
 [walls](14-walls.md) and [openings](15-openings.md).
 
 ## In one click
@@ -14,13 +14,25 @@ from [Profiles in Blender](13-profiles-in-blender.md#3-install-the-add-on). Star
 2. Choose **File → Export → Open in Blender**.
 
 Drift links the drawing and starts Blender with the plan in it, as steps 1 and 2 below do by hand. A
-click closes Blender's splash screen. Each time you choose it, Blender opens anew: to go on with a plan
-you have worked on in Blender, open its .blend instead.
+click closes Blender's splash screen.
+
+Once you have saved the .blend, **Open in Blender** opens that .blend again, as you left it, and not a new
+one. The add-on notes which .blend follows the drawing in `Plan.drift-blend.json` beside it, each time the
+.blend is saved. Where two .blends follow one drawing, it is the one saved last. Move the .blend with the
+drawing and it is still found; delete that file to start from a new Blender again.
+
+While a drawing is linked, the status bar says **Linked to Blender**. Click it for **Open in Blender**,
+**Update views** (once Blender has [sent a model](#7-sections-and-elevations-from-the-model)) and
+**Stop following**. It reads **Blender model changed** when that model has views to draw again.
 
 - **Which Blender:** Drift starts the newest one it finds. To choose another, or if none is found, go
   to **Edit → Preferences → General → Blender** and click **Browse…**.
-- **The add-on** has to be installed in it. If it isn't, or is too old, a message in Blender says so.
-  If it is turned off, Drift turns it on for that session only.
+- **The add-on:** if that Blender has none, it asks whether to install Drift's. An older one that was
+  installed so is brought up to date by itself. If it is turned off, Drift turns it on for that session only.
+- **While Blender has that .blend open**, **Open in Blender** starts no second one: Drift says that it is
+  open already, and you go on in the Blender that is there. (The add-on says every two seconds that it
+  still has the .blend open. A Blender too busy to say so for a while, in the middle of a long bake for
+  instance, isn't seen, and another one opens.)
 
 ## 1. Link the drawing
 
@@ -32,13 +44,15 @@ file is the link: choosing **Link to Blender** again deletes it, and so can you.
 kept in the drawing, so it is off for anyone you send the drawing to.
 
 - **Save As** leaves the link with the old file, and says so. Link the new file to follow that one: in
-  Blender, import it, or click the folder in the **Drift** tab to have the same plan follow it.
+  Blender, import it, or click the folder in the **Drift** tab to have the same plan follow it. (**Open in
+  Blender** from the new drawing starts a new Blender: no .blend follows it yet.)
 - If you close the drawing without saving, Blender goes back to the saved one.
 
 ## 2. Import it
 
-In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profiles.json)** and pick
-`Plan.drift-link.json`. You get:
+In Blender, drop `Plan.drift` on the 3D view, or choose **File → Import → Drift (.drift)** and pick it.
+The drawing stands for the link file beside it (picking `Plan.drift-link.json` itself does the same); a
+drawing that isn't linked says so. You get:
 
 - **Plan**, an empty at the drawing's origin. Everything else moves with it.
 - **A collection for each layer**, with the layer's lines as one object. Construction and center
@@ -66,15 +80,16 @@ an opening is 2.1 m tall and a window 1.2 m.
 
 ### Set them in Blender instead
 
-A height you set in Blender goes before Drift's, in that .blend only. Select anything of the plan and look
-in the **Drift** tab:
+A height you set in Blender goes before Drift's, in that .blend only. What is for the whole plan is in the
+**Drift** tab, under **Plan**, with anything of the plan selected. What is for one run of walls is with
+that object's own properties: **Properties → Object → Drift**.
 
-| Setting | For |
-|---|---|
-| **Wall Height** | Every wall, those with a height of their own in Drift too |
-| **Window Sill** | Every window |
-| **Height**, with walls selected | That run of walls alone |
-| **W01 Sill**, with walls selected | That window alone |
+| Setting | Where | For |
+|---|---|---|
+| **Wall Height** | Drift tab | Every wall, those with a height of their own in Drift too |
+| **Window Sill** | Drift tab | Every window |
+| **Height**, with walls selected | Object properties | That run of walls alone |
+| **W01 Sill**, with walls selected | Object properties | That window alone |
 
 Type a height and it is ticked. Untick it to go by Drift again. Beside each field is where its height comes
 from: **set here**, **the plan's** (set for the whole plan), **from Drift**, or **usual**, where nobody has
@@ -92,7 +107,7 @@ wall.
 
 ### Ceilings
 
-Tick **Ceilings** in the same place to give each room a ceiling at the plan's **Wall Height**. Walls with a
+Tick **Ceilings** in the **Drift** tab to give each room a ceiling at the plan's **Wall Height**. Walls with a
 height of their own don't change it. Untick it and they are hidden, with the materials you gave them, until
 you tick it again.
 
@@ -102,7 +117,7 @@ Drift has no levels: draw each floor of a building in a drawing of its own, all 
 that their walls line up. Blender puts them on top of each other.
 
 1. Link and import each drawing.
-2. Select the lowest plan. In the **Drift** tab, type a name in **Building**: `House`, say.
+2. Select the lowest plan. In the **Drift** tab, under **Storeys**, type a name in **Building**: `House`, say.
 3. Do the same with the next one up, and so on. The names already there are offered as you type.
 
 Each goes on top of those already in the building, and stands on the walls of the one below: its **Floor
@@ -128,7 +143,8 @@ There is no thickness between storeys but what you type.
 ## 5. Put models in place of symbols
 
 1. Model the piece in a collection of its own, with the block's base point at the world origin.
-2. Select a copy of the block in the plan. In the **Drift** tab, set **Model** to that collection.
+2. Select a copy of the block in the plan. In **Properties → Object → Drift**, set **Model** to that
+   collection.
 
 Every copy of the block shows the model, and copies you add in Drift later do too. Each type of a
 parametric block has a model of its own, so a Queen's doesn't stand in for a King. A copy whose
@@ -141,7 +157,7 @@ A simple door or window can give way to a model of your own in the same way.
 1. Model the door closed, in a collection of its own. The world origin is the foot of the hinge jamb, on
    the face the door swings to. X runs along the wall to the other jamb, Y into the wall, and Z up. For a
    window, the origin is on its sill, on the room side.
-2. Select a door in the plan. In the **Drift** tab, set **Model** to that collection. Every door of that
+2. Select a door in the plan. In **Properties → Object → Drift**, set **Model** to that collection. Every door of that
    family (**Door – Single Swing**, say) shows it, mirrored where the hinge is on the other side.
 3. If the door was placed as a type, **Model for This Type** is for those doors alone, and goes before the
    family's.
@@ -154,7 +170,7 @@ there. They keep them.
 
 ### Paint the walls
 
-A wall object has four material slots, in this order. Set them in the **Drift** tab with the walls
+A wall object has four material slots, in this order. Set them in **Properties → Object → Drift** with the walls
 selected, or in **Properties → Material**:
 
 | Slot | Its faces |
@@ -180,11 +196,12 @@ Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
   sill). One you move sideways stays there until it moves in Drift.
 - **What you duplicate in Blender is yours.** It stays where you put it and doesn't follow Drift. A
   duplicated block copy still shows its block, model and all. To add one that follows, add it in Drift.
-- **What you delete in Blender stays deleted.** **Reload All** brings it back.
+- **What you delete in Blender stays deleted.** **Reload All**, in the menu at the right of the **Drift**
+  tab's header, brings it back.
 - **What you convert** (lines to a curve, say) is yours from then on. **Reload All** makes the lines
   again beside it.
 - **Deleted in Drift:** hidden in Blender, so an undo in Drift brings it back as it was. **Delete … Gone
-  from Drift** in the Drift tab clears these out.
+  from Drift** in the Drift tab, under **Plan**, clears these out.
 - **A room that isn't closed** for the moment, because you deleted a wall to draw it again, keeps the floor
   it had. The floor goes when the room itself is deleted.
 - **Joining or parting walls** changes which walls are one object. Each object goes on with the run
@@ -206,9 +223,13 @@ sections and elevations from it.
 ### Send the model from Blender
 
 1. Put what you built round the plan in the **Plan** collection, or in a collection of its own.
-2. Select anything of the plan. In the **Drift** tab, if you made a collection of its own, choose it in
-   **With**.
-3. Tick **Send Model to Drift**, and save the .blend.
+2. Select anything of the plan. In the **Drift** tab, under **Send Model to Drift**, if you made a
+   collection of its own, choose it in **With**.
+3. Tick **Send Model to Drift** (the box in that panel's header), and save the .blend.
+
+A plan you opened with **Open in Blender** needs no tick where Drift draws views from the model (the
+preference [below](#back-in-drift-sections-and-elevations)) and the drawing has a section or an elevation
+mark: it is sent by itself, until you tick or untick the box, which then stays as you set it.
 
 From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
 without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
@@ -271,8 +292,9 @@ goes on to ask for that model's file.)
 
 ## Good to know
 
-- Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its
-  unit scale.
+- Following is paused for each scene (**Pause Following**, in the menu at the right of the **Drift** tab's
+  header), and a plan goes by the scene it is in: whether that follows, and its unit scale. **Open in
+  Blender** sets the plan's scene following again.
 - A plan linked into another .blend, as it is or as a library override, shows what is in its own .blend and
   follows Drift only there. Save that one and reload the link to have its changes.
 - If you delete the **Plan** empty, import the file again: it takes up the parts that are left. Set its
@@ -300,10 +322,12 @@ goes on to ask for that model's file.)
 
 | What you see | What to do |
 |---|---|
-| **Drift Profiles add-on is too old to open plans**, or, importing by hand, **not a Drift profiles file** | The add-on is from before plans. [Install](13-profiles-in-blender.md#3-install-the-add-on) the one that matches your copy of Drift over it |
+| **Drift's add-on isn't in this Blender yet. Install it?** | Click **Install**. Each version of Blender has its own add-ons |
+| **Drift add-on is too old to open plans**, or, importing by hand, **not a Drift profiles file** | The add-on is from before plans, and isn't one Drift updates (it was put somewhere of your own). [Install](13-profiles-in-blender.md#3-install-the-add-on) the one that matches your copy of Drift over it |
 | Blender's **File → Import** says only **Drift Profiles (.drift-profiles.json)** | The same |
-| **update the Drift profiles add-on** | Your Drift is newer than the add-on. Install the matching one |
-| **Drift Profiles add-on isn't installed** | Install it in the Blender that opened: each version of Blender has its own add-ons |
+| **update the Drift add-on** | Your Drift is newer than the add-on. Choose **Open in Blender**, or install the matching one |
+| **Drift add-on isn't installed** | You answered no, or it could not be installed: install it by hand in the Blender that opened |
+| **Plan.drift isn't linked to Blender yet** | In Drift, choose **File → Export → Link to Blender** for that drawing, or **Open in Blender** |
 | **This is Blender 4…** | Choose Blender 5.0 or later in Drift's Preferences |
 
 ## Next

@@ -177,11 +177,36 @@ fn an_arc_trimmed_round_past_its_other_end_is_refused() {
     assert!(p.iter().any(|p| p.bridge), "{p:?}");
 }
 
+/// No piece comes nearer the chain than the distance.
+fn keeps_off(doc: &Document, chain: &[(EntityId, bool)], p: &[OffsetPiece], d: f64) -> bool {
+    p.iter().all(|p| {
+        p.shape.flatten(1e-3).into_iter().all(|q| {
+            let near = |(c, _): &(EntityId, bool)| crate::distance(&doc.shape(*c).unwrap(), q);
+            chain.iter().map(near).fold(f64::INFINITY, f64::min) > d.abs() - 2e-3
+        })
+    })
+}
+
 #[test]
 fn an_arc_grown_up_against_the_chain_is_refused() {
-    // Three arcs and a line, closed: offset in, the line is trimmed short and the next arc
-    // grows 63° past it, to 0.013 from the source line, which no offset comes nearer than
-    // its distance.
+    // A line and two arcs that double back over it: an arc grown to meet its neighbour comes
+    // nearer to the chain than the distance, which no offset does.
+    let mut doc = Document::default();
+    let ps = [v(-5.0, -4.0), v(10.0, 6.0), v(-1.0, -1.0), v(8.0, 0.0)].map(|p| doc.add_point(p));
+    let first = doc.add_line(ps[0], ps[1]).unwrap();
+    arc_by(&mut doc, ps[1], ps[2], 1.1);
+    arc_by(&mut doc, ps[2], ps[3], 1.7);
+    let (chain, closed) = chain_through(&doc, first);
+    assert_eq!(
+        pieces(&doc, &chain, closed, -1.0),
+        Err(OffsetError::TooLarge)
+    );
+}
+
+#[test]
+fn a_line_drawn_against_travel_meets_its_arc_at_the_corner() {
+    // Three arcs and a line, closed. The line is stored against travel: its corner was once
+    // taken to be its other end, and the crossing nearest that sent the next arc round 63°.
     let mut doc = Document::default();
     let ps = [
         v(5.915, 6.002),
@@ -196,11 +221,56 @@ fn an_arc_grown_up_against_the_chain_is_refused() {
     doc.add_line(ps[3], ps[0]).unwrap();
     let (chain, closed) = chain_through(&doc, first);
     assert!(closed);
-    assert_eq!(
-        pieces(&doc, &chain, closed, -0.359),
-        Err(OffsetError::TooLarge)
-    );
-    assert!(pieces(&doc, &chain, closed, 0.359).is_ok());
+    for d in [-0.359, 0.359] {
+        let p = pieces(&doc, &chain, closed, d).unwrap();
+        assert!(joined(&doc, first, &p) && keeps_off(&doc, &chain, &p, d));
+    }
+}
+
+#[test]
+fn a_segmental_head_is_offset_alike_whichever_way_its_jambs_were_drawn() {
+    let head = |down: bool| {
+        let mut doc = Document::default();
+        let [a, b, c, e] = [v(0.0, 0.0), v(0.0, 2000.0), v(800.0, 2000.0), v(800.0, 0.0)]
+            .map(|p| doc.add_point(p));
+        let centre = doc.add_point(v(400.0, 1700.0));
+        let arc = doc.add_arc(centre, c, b).unwrap();
+        for (foot, top) in [(a, b), (e, c)] {
+            let (p, q) = if down { (top, foot) } else { (foot, top) };
+            doc.add_line(p, q).unwrap();
+        }
+        let (chain, closed) = chain_through(&doc, arc);
+        [60.0, -60.0].map(|d| {
+            let p = pieces(&doc, &chain, closed, d).unwrap();
+            assert!(joined(&doc, arc, &p) && keeps_off(&doc, &chain, &p, d));
+            p.iter().map(|p| p.shape.length()).sum::<f64>()
+        })
+    };
+    let (up, down) = (head(false), head(true));
+    assert!((up[0] - down[0]).abs() < 1e-6 && (up[1] - down[1]).abs() < 1e-6);
+}
+
+#[test]
+fn a_line_running_gently_off_a_pen_curve_leaves_it_at_its_end() {
+    // The corner opens by 2°: the line, run on, crosses the curve's offset a metre back.
+    let mut doc = Document::default();
+    let p = [
+        v(0.0, 0.0),
+        v(-110.0, 350.0),
+        v(36.0, 830.0),
+        v(80.0, 1160.0),
+        v(120.0, 1580.0),
+    ]
+    .map(|p| doc.add_point(p));
+    let first = doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap();
+    doc.add_line(p[3], p[4]).unwrap();
+    let (chain, closed) = chain_through(&doc, first);
+    for d in [-9.0, -21.0, -23.0, 9.0, 23.0] {
+        let p = pieces(&doc, &chain, closed, d).unwrap();
+        assert!(joined(&doc, first, &p));
+        let line = p.last().unwrap().shape.length();
+        assert!((line - 421.9).abs() < 2.0, "{d}: the line is {line} long");
+    }
 }
 
 #[test]

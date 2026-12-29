@@ -9,8 +9,8 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use drift_core::shape::{bezier_end_handle, bezier_point, bezier_tangent};
-use drift_core::{BlockItem, DVec2, LineKind, Shape, tolerance};
+use drift_core::shape::{bezier_end_handle, bezier_piece, bezier_point, bezier_tangent};
+use drift_core::{BlockItem, Bounds, DVec2, LineKind, Shape, tolerance};
 
 use super::SMOOTH;
 use crate::intersect::intersect;
@@ -96,10 +96,12 @@ fn turns(shape: &Shape) -> Vec<f64> {
 impl Stretch<'_> {
     /// The parameter where the stretch is `x` across, which it reaches.
     fn at(&self, x: f64) -> f64 {
-        if x <= self.left {
+        // (Within what makes two ends one place: where a curve stands upright, a hair across is
+        // a long way down.)
+        if x <= self.left + tolerance::NEAR {
             return self.from;
         }
-        if x >= self.right {
+        if x >= self.right - tolerance::NEAR {
             return self.to;
         }
         if let Shape::Line { .. } = self.shape {
@@ -137,7 +139,25 @@ pub fn profile_lines(shapes: &[Shape]) -> Vec<f64> {
         let b = s.bounds();
         b.min.is_finite() && b.max.is_finite()
     };
-    let shapes: Vec<Shape> = shapes.iter().copied().filter(finite).collect();
+    // (A pen curve in stretches of its own, so that where it crosses itself is a crossing.)
+    let shapes: Vec<Shape> = shapes
+        .iter()
+        .copied()
+        .filter(finite)
+        .flat_map(|s| match s {
+            Shape::Bezier { p } => {
+                let mut cuts = turns(&s);
+                cuts.extend([0.0, 1.0]);
+                cuts.sort_unstable_by(f64::total_cmp);
+                cuts.windows(2)
+                    .map(|w| Shape::Bezier {
+                        p: bezier_piece(&p, w[0], w[1]),
+                    })
+                    .collect()
+            }
+            s => vec![s],
+        })
+        .collect();
     // Every curve in stretches that go one way across, and the places something can change:
     // their ends, and where curves cross.
     let mut stretches: Vec<Stretch> = Vec::new();
@@ -170,8 +190,14 @@ pub fn profile_lines(shapes: &[Shape]) -> Vec<f64> {
             }
         }
     }
+    let boxes: Vec<Bounds> = shapes.iter().map(Shape::bounds).collect();
+    let apart =
+        |a: &Bounds, b: &Bounds| (a.min - b.max).max(b.min - a.max).max_element() > tolerance::NEAR;
     for (i, a) in shapes.iter().enumerate() {
-        for b in &shapes[i + 1..] {
+        for (j, b) in shapes.iter().enumerate().skip(i + 1) {
+            if apart(&boxes[i], &boxes[j]) {
+                continue;
+            }
             places.extend(intersect(a, b).into_iter().map(|h| h.at.x));
         }
     }
@@ -219,6 +245,18 @@ pub fn block_lines(items: &[BlockItem]) -> Vec<f64> {
 
 /// The point and direction of `shape` at the point of it nearest `p`.
 pub(super) fn nearest(shape: &Shape, p: DVec2) -> (DVec2, DVec2) {
+    // (`param_of` an ellipse is the angle of `p` about it, not the nearest point's.)
+    if let Shape::Ellipse {
+        center,
+        major,
+        minor,
+        start,
+        sweep,
+    } = *shape
+    {
+        let (at, a) = crate::nearest_on_ellipse(center, major, minor, start, sweep, p);
+        return (at, direction(shape, a - start));
+    }
     let t = crate::param_of(shape, p);
     let at = match shape {
         Shape::Bezier { p } => bezier_point(p, t),

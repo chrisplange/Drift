@@ -366,13 +366,23 @@ impl DriftApp {
     /// about either, so nobody has to know that the link is under File → Export.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn blender_pill(&mut self, ui: &mut egui::Ui) {
-        if !self.drawing.is_blender_linked() {
+        let linked = self.drawing.is_blender_linked();
+        // (An imported model's file, wherever it is from: see `model_watch`.)
+        let imported = self.changed_model().is_some();
+        if !linked && !imported {
             return;
         }
-        let waits = self.model_waits();
-        let has_model = self.model_views && self.drawing.model_follow.is_there();
+        let waits = self.model_waits() || imported;
+        let has_model = imported || (self.model_views && self.drawing.model_follow.is_there());
         let dark = ui.visuals().dark_mode;
-        let (text, color, hover) = if waits {
+        let (text, color, hover) = if !linked {
+            (
+                "Model changed",
+                theme::amber(dark),
+                "The file of a 3D model has changed since its views were drawn. Click for \
+                 Update views, which says what will change first",
+            )
+        } else if waits {
             (
                 "Blender model changed",
                 theme::amber(dark),
@@ -398,20 +408,22 @@ impl DriftApp {
         click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
         let mut asked = None;
         egui::Popup::menu(&click).show(|ui| {
-            if ui.button("Open in Blender").clicked() {
+            if linked && ui.button("Open in Blender").clicked() {
                 asked = Some(PillAsks::Open);
             }
             if has_model && ui.button("Update views").clicked() {
                 asked = Some(PillAsks::UpdateViews);
             }
-            ui.separator();
-            if ui.button("Stop following").clicked() {
-                asked = Some(PillAsks::Stop);
+            if linked {
+                ui.separator();
+                if ui.button("Stop following").clicked() {
+                    asked = Some(PillAsks::Stop);
+                }
             }
         });
         match asked {
             Some(PillAsks::Open) => self.open_in_blender(),
-            Some(PillAsks::UpdateViews) => self.update_at_marks_now(),
+            Some(PillAsks::UpdateViews) => self.start_model_update(),
             Some(PillAsks::Stop) => self.toggle_blender_link(),
             None => {}
         }

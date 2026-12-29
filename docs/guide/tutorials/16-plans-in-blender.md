@@ -290,6 +290,33 @@ goes on to ask for that model's file.)
 - The sections and elevations aren't sent to Blender with the plan. Nor is anything you draw inside such a
   view on the model's layers.
 
+## 8. Any Blender scene, without a plan
+
+A .blend that has nothing of Drift's in it can be sent too: a piece of furniture, a building modelled in
+Blender, a site. This part is experimental as well: turn on **Draw views from 3D models** in Drift first.
+
+1. Save the .blend. In the **Drift** tab, open **Send Scene to Drift**.
+2. To send one collection and not the whole scene, choose it in **Only**.
+3. Click **Open in Drift**. The add-on writes `House.drift-model.obj` beside `House.blend`, and Drift opens
+   it with the views to choose from: front, top, sides, sections. The file says its unit and which way is
+   up, so Drift asks neither.
+4. Tick **Send Scene to Drift** (the box in the panel's header) to have the file written again with each
+   save of the .blend. **Send Now** writes it without saving.
+
+From then on the drawing knows where that file is. When it has changed, Drift says so and the status bar
+reads **Model changed**: click it for **Update views**, which says what will change before anything does,
+and keeps your dimensions and notes on what is still there. **File → Update 3D views…** does the same.
+
+- **Open in Drift** starts the Drift that last opened a drawing in this Blender (**Open in Blender** tells
+  Blender where Drift is). Until one has, it says to drop the file on Drift's window, which does the same.
+- **Where the file is** is kept in the drawing as the way to it from the drawing's own folder, never the
+  whole path: move the drawing and the model together and they are still found. So save the drawing, and
+  keep the two on one disk. A file Drift can't find that way after a restart is asked for once, as before.
+- **What goes** is what is rendered, as for a plan's model: see [above](#send-the-model-from-blender).
+- A .blend named as a linked drawing beside it (`Plan.blend` and `Plan.drift`) would write over that plan's
+  own model: it is refused, and says to send the plan's instead.
+- Drift never draws these views again by itself: you ask for the update.
+
 ## Good to know
 
 - Following is paused for each scene (**Pause Following**, in the menu at the right of the **Drift** tab's

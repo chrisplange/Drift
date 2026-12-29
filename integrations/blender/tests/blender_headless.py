@@ -2666,6 +2666,97 @@ def sent_on_saving():
     shutil.rmtree(f.dir)
 
 
+def scene_sent():
+    """A scene with nothing of Drift's in it is sent as it stands, beside its .blend."""
+    import bmesh
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    tmp = tempfile.mkdtemp()
+    scene = bpy.context.scene
+
+    def box(name, at, into):
+        mesh = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=2.0)
+        bm.to_mesh(mesh)
+        bm.free()
+        thing = bpy.data.objects.new(name, mesh)
+        thing.location = at
+        into.objects.link(thing)
+        return thing
+
+    site = bpy.data.collections.new("Site")
+    scene.collection.children.link(site)
+    box("Box", (5.0, 0.0, 1.0), scene.collection)
+    box("Ground", (0.0, 0.0, -1.0), site)
+
+    def refused(ask):
+        try:
+            ask()
+        except RuntimeError as e:
+            return str(e)
+        raise AssertionError("it was done")
+
+    assert "save the .blend first" in refused(bpy.ops.drift.send_scene)
+    blend = os.path.join(tmp, "House.blend")
+    path = os.path.join(tmp, "House.drift-model.obj")
+    save = lambda: bpy.ops.wm.save_as_mainfile(filepath=blend)  # noqa: E731
+
+    def written():
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    save()
+    assert not os.path.exists(path), "not unless it is asked for"
+    scene.drift_send.on = True
+    save()
+    text = written()
+    assert text.startswith(objs.HEAD.format("House.blend")), text[:80]
+    assert "o Box\n" in text and "o Ground\n" in text
+    # Where it stands in the world, in meters.
+    xs = sorted({line.split()[1] for line in text.split("o Ground")[0].splitlines() if line[:2] == "v "})
+    assert xs == ["4", "6"], xs
+    stamp = os.stat(path).st_mtime_ns
+    save()
+    assert os.stat(path).st_mtime_ns == stamp, "the same model leaves the file alone"
+    # One collection of it alone.
+    scene.drift_send.collection = site
+    assert bpy.ops.drift.send_scene() == {"FINISHED"}
+    text = written()
+    assert "o Ground\n" in text and "o Box\n" not in text
+    shown = drawn(ui.DRIFT_PT_send_scene, [])
+    assert {"Send Scene to Drift", "Only", "House.drift-model.obj", "Send Now", "Open in Drift"} <= set(
+        shown
+    ), shown
+    # A plan's own file isn't written over.
+    shutil.copy(PLAN, os.path.join(tmp, "House.drift-link.json"))
+    plan.import_plan(bpy.context, os.path.join(tmp, "House.drift-link.json"))
+    assert "sends its model" in refused(bpy.ops.drift.send_scene)
+    # Open in Drift starts the Drift that said where it is, if it is still there.
+    note, kept = source.drift_note(), None
+    if os.path.exists(note):
+        with open(note, encoding="utf-8") as f:
+            kept = f.read()
+    try:
+        for said, is_there in (
+            ("not json", False),
+            (json.dumps({"program": os.path.join(tmp, "gone", "drift")}), False),
+            (json.dumps({"program": "drift"}), False),
+            (json.dumps({"program": blend}), True),
+        ):
+            os.makedirs(os.path.dirname(note), exist_ok=True)
+            with open(note, "w", encoding="utf-8") as f:
+                f.write(said)
+            assert (source.drift_program() is not None) == is_there, said
+    finally:
+        if kept is None:
+            os.remove(note)
+        else:
+            with open(note, "w", encoding="utf-8") as f:
+                f.write(kept)
+    shutil.rmtree(tmp)
+
+
 def by_its_drawing():
     """A drawing stands for the files Drift keeps beside it: picked, dropped, or relinked to."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -2811,7 +2902,17 @@ def opened_from_drift():
     count = len(bpy.data.objects)
     bpy.context.scene.drift_auto_reload = False
     assert plan.MODEL_WANTED not in root
-    assert run_script("wants-model") == ""
+    note, kept = source.drift_note(), None
+    if os.path.exists(note):
+        with open(note, encoding="utf-8") as f:
+            kept = f.read()
+    assert run_script("wants-model", "drift=" + path) == ""
+    assert source.drift_program() == path, "the Drift that asked is the one to open"
+    if kept is None:
+        os.remove(note)
+    else:
+        with open(note, "w", encoding="utf-8") as f:
+            f.write(kept)
     assert len(plan.roots()) == 1 and len(bpy.data.objects) == count
     assert bpy.context.scene.drift_auto_reload, "it follows Drift again"
     # Drift draws views from the model: one is sent by itself, until Drift says otherwise.
@@ -2873,6 +2974,7 @@ def everything():
         sent_as_rendered()
         sent_on_saving()
         by_its_drawing()
+        scene_sent()
     finally:
         drift_profiles.unregister()
     opened_from_drift()

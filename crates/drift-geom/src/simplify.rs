@@ -276,6 +276,19 @@ impl Mirror {
         }
     }
 
+    /// The line `shapes` are the same on both sides of, where nine in ten of their ends
+    /// have a twin within `tolerance` of where they are seen in it; none where they have
+    /// no such line (or too few ends to say).
+    pub fn of_shapes(shapes: &[Shape], tolerance: f64) -> Option<Mirror> {
+        let places: Vec<DVec2> = shapes
+            .iter()
+            .filter(|s| finite(s))
+            .filter_map(end_points)
+            .flatten()
+            .collect();
+        Mirror::find(&places, tolerance)
+    }
+
     /// `p` put on the line.
     fn onto(&self, p: DVec2) -> DVec2 {
         (p + self.of(p)) / 2.0

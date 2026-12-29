@@ -25,6 +25,7 @@ pub(super) fn label(a: &Value) -> &'static str {
         Some("from_group") => "block from group",
         Some("save_file") => "save block to file",
         Some("insert_file") => "insert block from file",
+        Some("fill") => "fill block",
         Some("update_link") => "update linked file",
         Some("unlink") => "unlink file",
         _ => "blocks",
@@ -49,10 +50,12 @@ pub(super) fn blocks(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         "from_group" => from_group(s, a),
         "save_file" => super::files::save_block(s, a),
         "insert_file" => insert_file(s, a, image),
+        "regions" => regions_of(s, a, image),
+        "fill" => fill(s, a, image),
         "update_link" => update_link(s, a),
         "unlink" => unlink(s, a),
         other => Err(format!(
-            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode, from_group, save_file, insert_file, update_link or unlink)"
+            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode, from_group, save_file, insert_file, regions, fill, update_link or unlink)"
         )),
     }
 }
@@ -224,12 +227,24 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     if simplify && a.get("name").is_some_and(|n| !n.is_null()) {
         return Err("`simplify` mends the whole drawing as one block: leave out `name`".into());
     }
-    let (at, sum, file, mended) = if simplify || a.get("unit").is_some_and(|u| !u.is_null()) {
-        super::files::read_blocks_mended(s, raw, a, image)?
-    } else {
-        let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
-        (at, sum, file, None)
-    };
+    let (at, sum, file, mended, changed) =
+        if simplify || a.get("unit").is_some_and(|u| !u.is_null()) {
+            let m = super::files::read_blocks_mended(s, raw, a)?;
+            (m.path, m.sum, m.file, m.report, m.changed)
+        } else {
+            let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
+            (at, sum, file, None, Vec::new())
+        };
+    let filling = [a.get("fill"), a.get("fills")]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_null());
+    if filling && linked {
+        return Err(
+            "a block that follows a file is drawn as the file has it: it can't be filled here"
+                .into(),
+        );
+    }
     // (Linked, a whole drawing is its plain shape.)
     let file = if linked { file.as_linked() } else { file };
     let path = super::files::shown(&at);
@@ -292,6 +307,23 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     }
     if let Some(mended) = mended {
         v["simplified"] = mended;
+    }
+    // Filled as asked, and its closed areas numbered, with a picture: of a block that was
+    // mended or filled.
+    if filling {
+        fill_block(s, id, a)?;
+    }
+    if (simplify || filling) && plain(&s.editor, id).is_ok() {
+        let show = args::opt_bool(a, "picture")?.unwrap_or(true);
+        let (areas, fills) = describe_areas(s, id, changed, show.then_some(image));
+        v["regions"] = areas;
+        v["fills"] = json!(fills);
+        if show {
+            v["picture"] = json!(BLOCK_PICTURE);
+        }
+        if let Some(simplified) = v["simplified"].as_object_mut() {
+            simplified.remove("picture");
+        }
     }
     if whole {
         v["whole_drawing"] = json!(true);
@@ -694,4 +726,250 @@ fn from_group(s: &mut Session, a: &Value) -> Res {
     let ed = &mut s.editor;
     let copy = ed.block_from_group(group)?;
     made(ed, copy)
+}
+
+/// What the picture of a block's areas shows.
+const BLOCK_PICTURE: &str = "the block as a copy of it is drawn, fills and all, each closed area \
+     with its number (`regions`) in red; where it was just mended, over an amber band where \
+     curves changed, with an amber dot at each end of every curve that was there";
+
+/// The block `id`, if its areas can be filled here: a plain block of the drawing's own.
+fn plain(ed: &Editor, id: drift_core::BlockId) -> Result<&drift_core::Block, String> {
+    let b = ed.doc.block(id).ok_or("no such block")?;
+    if b.is_parametric() {
+        return Err(format!(
+            "`{}` is a parametric block: its fills are part of how it is drawn, and are \
+             changed in Drift (Edit block)",
+            b.name
+        ));
+    }
+    if b.link.is_some() {
+        return Err(format!(
+            "`{}` follows a file: it is changed in its file, not here",
+            b.name
+        ));
+    }
+    Ok(b)
+}
+
+/// The closed areas of a block's curves, numbered.
+fn areas_of(block: &drift_core::Block) -> Vec<super::regions::Numbered> {
+    super::regions::numbered(&drift_core::BlockItem::outlines(&block.items, false))
+}
+
+/// What a fill is, in a tool's words.
+fn fill_words(f: &drift_core::Fill) -> Value {
+    match &f.kind {
+        drift_core::FillKind::Paper => json!({ "kind": "paper" }),
+        drift_core::FillKind::Solid => json!({
+            "kind": "solid",
+            "color": f.color.map(drift_core::Rgb::hex),
+            "opacity": num(f.opacity),
+        }),
+        drift_core::FillKind::Hatch(h) => json!({
+            "kind": "hatch",
+            "pattern": h.pattern,
+            "color": f.color.map(drift_core::Rgb::hex),
+        }),
+    }
+}
+
+/// The block's areas as a tool lists them (each with the fill it has), how many fills the
+/// block has, and with `image` a picture of the block with the areas' numbers, over
+/// `changed` (the curves a Simplify changed, as they were).
+fn describe_areas(
+    s: &mut Session,
+    id: drift_core::BlockId,
+    changed: Vec<drift_core::Shape>,
+    image: Option<&mut Option<Vec<u8>>>,
+) -> (Value, usize) {
+    let Some(block) = s.editor.doc.block(id).cloned() else {
+        return (json!([]), 0);
+    };
+    let units = s.editor.doc.units();
+    let areas = areas_of(&block);
+    let most = &areas[..areas.len().min(super::simplify::MOST_AREAS)];
+    let fill_in = |a: &super::regions::Numbered| {
+        let fills = block.fills.iter().rev();
+        fills
+            .filter(|f| !f.under)
+            .find(|f| a.region.contains(f.seed))
+    };
+    let list = super::regions::listing(most, units, |a| fill_in(a).map(fill_words));
+    if let Some(image) = image {
+        // A drawing of one copy of the block, with the drawing's units and patterns.
+        let mut doc = drift_core::Document::new();
+        doc.set_units(units);
+        let patterns = s.editor.doc.custom_patterns();
+        if !patterns.is_empty() {
+            doc.set_custom_patterns(patterns.to_owned());
+        }
+        let copy = doc.add_block(block.clone());
+        let _ = doc.add_instance(drift_core::Instance::new(copy, drift_core::DVec2::ZERO));
+        let mut shown = Editor::new(doc);
+        std::mem::swap(&mut s.editor, &mut shown);
+        let marks = super::regions::marks(most);
+        super::simplify::picture_with(s, changed, marks, None, image);
+        std::mem::swap(&mut s.editor, &mut shown);
+    }
+    (list, block.fills.len())
+}
+
+/// The closed areas of a block, numbered, and a picture of them.
+fn regions_of(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
+    let id = args::block(&s.editor.doc, a.get("block").ok_or("`block` is required")?)?;
+    let name = plain(&s.editor, id)?.name.clone();
+    let show = args::opt_bool(a, "picture")?.unwrap_or(true);
+    let (areas, fills) = describe_areas(s, id, Vec::new(), show.then_some(image));
+    let mut v = json!({ "block": id.to_string(), "name": name, "regions": areas, "fills": fills });
+    if show {
+        v["picture"] = json!(BLOCK_PICTURE);
+    }
+    Ok(v)
+}
+
+/// Fill a block's closed areas: all of them (`fill`), or by number (`fills`).
+fn fill(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
+    let id = args::block(&s.editor.doc, a.get("block").ok_or("`block` is required")?)?;
+    let name = plain(&s.editor, id)?.name.clone();
+    let changed = fill_block(s, id, a)?;
+    let show = args::opt_bool(a, "picture")?.unwrap_or(true);
+    let (areas, fills) = describe_areas(s, id, Vec::new(), show.then_some(image));
+    let mut v = json!({
+        "block": id.to_string(), "name": name, "areas_changed": changed,
+        "regions": areas, "fills": fills,
+    });
+    if show {
+        v["picture"] = json!(BLOCK_PICTURE);
+    }
+    Ok(v)
+}
+
+/// What an area is to be filled with: a style, or nothing (its fill goes).
+type Wanted = Option<drift_edit::fills::FillStyle>;
+
+/// One area's fill as `fills` gives it: "paper", "none", or what add_fill takes.
+fn wanted(s: &mut Session, v: &Value) -> Result<Wanted, String> {
+    const SHAPE: &str = "a fill is \"paper\", \"none\", or an object as add_fill takes \
+                         ({\"kind\": \"hatch\", \"pattern\": \"ANSI31\"})";
+    match v {
+        Value::String(t) if t == "none" => Ok(None),
+        Value::String(t) if t == "paper" => {
+            super::edit::fill_style(s, &json!({ "kind": "paper" })).map(Some)
+        }
+        Value::Object(_) => {
+            if let Some(extra) = v.as_object().and_then(|o| {
+                let known = ["kind", "pattern", "scale", "angle", "color", "opacity"];
+                o.keys().find(|k| !known.contains(&k.as_str()))
+            }) {
+                return Err(format!("unknown fill setting `{extra}`: {SHAPE}"));
+            }
+            super::edit::fill_style(s, v).map(Some)
+        }
+        _ => Err(SHAPE.into()),
+    }
+}
+
+/// Fill the closed areas of block `id` as `a` says, as one undo step, and say how many
+/// areas' fills changed.
+///
+/// `a.fill`: "silhouette" fills every area with paper, so that the block hides what it is
+/// placed over; "none" takes every fill away. `a.fills`: {number: fill}, on top of that.
+/// An area's twin across the block's mirror line gets the same, unless it is given its own
+/// (or `a.twins` is false). An area that had a fill loses it for the new one.
+fn fill_block(s: &mut Session, id: drift_core::BlockId, a: &Value) -> Result<usize, String> {
+    let mut block = plain(&s.editor, id)?.clone();
+    let areas = areas_of(&block);
+    if areas.is_empty() {
+        return Err(format!(
+            "`{}` has no closed areas to fill (blocks insert_file with `simplify` closes a \
+             faulty file's outlines)",
+            block.name
+        ));
+    }
+    let mut want: Vec<Option<Wanted>> = vec![None; areas.len()];
+    match args::opt_str(a, "fill")? {
+        None => {}
+        Some("silhouette") => {
+            let paper = wanted(s, &json!("paper"))?;
+            want.iter_mut().for_each(|w| *w = Some(paper.clone()));
+        }
+        Some("none") => want.iter_mut().for_each(|w| *w = Some(None)),
+        Some(other) => {
+            return Err(format!(
+                "`fill` is silhouette or none, not \"{other}\" (`fills` fills areas by number)"
+            ));
+        }
+    }
+    let twins = args::opt_bool(a, "twins")?.unwrap_or(true);
+    let mut own: Vec<usize> = Vec::new();
+    match a.get("fills") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(by_number)) => {
+            for (n, v) in by_number {
+                let k = n
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|k| (1..=areas.len()).contains(k))
+                    .ok_or_else(|| {
+                        format!(
+                            "`fills`: the block has areas 1 to {}, not `{n}`",
+                            areas.len()
+                        )
+                    })?;
+                want[k - 1] = Some(wanted(s, v).map_err(|e| format!("`fills` {n}: {e}"))?);
+                own.push(k);
+            }
+            if twins {
+                for &k in &own {
+                    if let Some(t) = areas[k - 1].twin.filter(|t| !own.contains(t)) {
+                        want[t - 1] = want[k - 1].clone();
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            return Err("`fills` is an object of area numbers and fills, like \
+                        {\"1\": \"paper\", \"3\": {\"kind\": \"hatch\"}}"
+                .into());
+        }
+    }
+    if want.iter().all(Option::is_none) {
+        return Err("give `fill` (silhouette or none) or `fills` (by area number)".into());
+    }
+    let layered = block.fill_layers.len() == block.fills.len();
+    let mut changed = 0;
+    for (area, want) in areas.iter().zip(want) {
+        let Some(want) = want else { continue };
+        // (The fill it had goes: an area has one.)
+        let had: Vec<usize> = (0..block.fills.len())
+            .filter(|i| !block.fills[*i].under && area.region.contains(block.fills[*i].seed))
+            .collect();
+        for i in had.iter().rev() {
+            block.fills.remove(*i);
+            if layered {
+                block.fill_layers.remove(*i);
+            }
+        }
+        if let Some(style) = &want {
+            let mut fill = drift_core::Fill::new(Vec::new(), area.at, drift_core::FillKind::Solid);
+            style.apply(&mut fill);
+            block.fills.push(fill);
+            if layered {
+                block.fill_layers.push(0);
+            }
+        }
+        changed += usize::from(want.is_some() || !had.is_empty());
+    }
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    ed.doc.set_block(id, block);
+    if !ed.commit("Fill block") {
+        return Err(ed
+            .out
+            .notice
+            .take()
+            .unwrap_or("the block could not be filled".into()));
+    }
+    Ok(changed)
 }

@@ -430,15 +430,22 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         .filter(|id| ed.doc.get(**id).is_some_and(|e| !e.kind.is_point()))
         .map(|id| args::id(*id))
         .collect();
-    // A picture of what was mended, the curves that changed as they were over it.
-    if let Some(before) = ghost
-        && args::opt_bool(a, "picture")?.unwrap_or(true)
-    {
-        let region = b.map(|b| {
-            let pad = (b.max - b.min).max_element() * 0.06;
-            [b.min.x - pad, b.min.y - pad, b.max.x + pad, b.max.y + pad]
-        });
-        super::simplify::picture(s, before, region, image);
+    // A picture of what was mended, the curves that changed as they were under it, and
+    // its closed areas numbered.
+    let mut numbered = None;
+    if let Some(before) = ghost {
+        let areas = super::regions::numbered(&super::simplify::outlines(&s.editor));
+        let most = &areas[..areas.len().min(super::simplify::MOST_AREAS)];
+        let units = s.editor.doc.units();
+        numbered = Some(super::regions::listing(most, units, |_| None));
+        if args::opt_bool(a, "picture")?.unwrap_or(true) {
+            let region = b.map(|b| {
+                let pad = (b.max - b.min).max_element() * 0.06;
+                [b.min.x - pad, b.min.y - pad, b.max.x + pad, b.max.y + pad]
+            });
+            let marks = super::regions::marks(most);
+            super::simplify::picture_with(s, before, marks, region, image);
+        }
     }
     Ok(json!({
         "curves": curves,
@@ -448,6 +455,7 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         "notes": notes,
         "pictures": pictures.map(|id| id.to_string()),
         "simplified": simplified,
+        "regions": numbered,
         "ids": (curves <= MOST_IDS).then_some(made_ids),
     }))
 }
@@ -750,20 +758,7 @@ fn flatten(ed: &mut drift_edit::editor::Editor) -> Value {
 /// and with `simplify` mended first: everything the file shows as plain curves (the copies
 /// of its blocks exploded), simplified as the `simplify` tool does it, which is then the
 /// file's first block, the whole drawing. With them, what the mending did, and a picture.
-pub(super) fn read_blocks_mended(
-    s: &mut Session,
-    raw: &str,
-    a: &Value,
-    image: &mut Option<Vec<u8>>,
-) -> Result<
-    (
-        PathBuf,
-        u64,
-        drift_edit::block_files::BlockFile,
-        Option<Value>,
-    ),
-    String,
-> {
+pub(super) fn read_blocks_mended(s: &mut Session, raw: &str, a: &Value) -> Result<Mended, String> {
     use drift_edit::block_files::BlockFile;
     let path = resolve(s, raw, true)?;
     let ext = extension(&path);
@@ -779,7 +774,7 @@ pub(super) fn read_blocks_mended(
     let failed = |e: String| format!("{}: {e}", shown(&path));
     let (import, note) = read_cad(&bytes, &ext, units, unit_arg(a)?, 1.0).map_err(failed)?;
     let (mut ed, skipped) = BlockFile::cad_drawing(&import, units).map_err(failed)?;
-    let mut mended = None;
+    let (mut mended, mut changed) = (None, Vec::new());
     if args::opt_bool(a, "simplify")?.unwrap_or(false) {
         // (Copies of copies: until none is left.)
         for _ in 0..8 {
@@ -811,13 +806,7 @@ pub(super) fn read_blocks_mended(
         if let Some(flattened) = flattened {
             v["flattened"] = flattened;
         }
-        if !done.before.is_empty() && args::opt_bool(a, "picture")?.unwrap_or(true) {
-            // (The picture is of the file's drawing, not of the one it goes into.)
-            std::mem::swap(&mut s.editor, &mut ed);
-            super::simplify::picture(s, done.before, None, image);
-            std::mem::swap(&mut s.editor, &mut ed);
-            v["picture"] = json!(super::simplify::PICTURE);
-        }
+        changed = done.before;
         mended = Some(v);
     }
     let mut file = BlockFile::of_cad_drawing(&ed.doc, &skipped, &stem).map_err(failed)?;
@@ -827,7 +816,24 @@ pub(super) fn read_blocks_mended(
         let d = b.max - b.min;
         file.notes.push(format!("it is {}", size_text(units, d)));
     }
-    Ok((path, sum, file, mended))
+    Ok(Mended {
+        path,
+        sum,
+        file,
+        report: mended,
+        changed,
+    })
+}
+
+/// A file's blocks as [`read_blocks_mended`] read them.
+pub(super) struct Mended {
+    pub path: PathBuf,
+    pub sum: u64,
+    pub file: drift_edit::block_files::BlockFile,
+    /// What mending did, where it was asked for.
+    pub report: Option<Value>,
+    /// The curves it changed, as they were: to show under the block.
+    pub changed: Vec<drift_core::Shape>,
 }
 
 /// The link of a block read from the file at `path` (which holds `sum`): the file in full,

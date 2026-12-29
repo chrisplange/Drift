@@ -251,6 +251,10 @@ update together. Keep a copy of anything you may need in an older version.
   block of a few arcs and curves with closed areas that can be filled, says what is still
   open, and returns a picture of what it changed. `import_file` with `simplify` and the
   `simplify` tool do the same to plain curves.
+- **Blocks filled by number over the AI link.** A block's closed areas come back numbered,
+  largest first, with the numbers on the returned picture. The assistant looks, decides which
+  is the seat and which the arm pads, and fills them by number in one call; mirror twins get
+  the same fill, and `"silhouette"` makes the block hide whatever it is placed over.
 - **Files that don't say their unit** come in at the right size more often: one set up for
   imperial drawing is read in inches, `unit` says otherwise, and the result says how big it
   came in.

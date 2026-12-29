@@ -65,6 +65,9 @@ pub(crate) struct Review {
     /// the panel while it would do more than the Simplify in the drawing has. None where
     /// it wasn't worked out (a drawing too big to try twice).
     repair_gain: Option<(usize, usize)>,
+    /// The curves of [`only`](Self::only) as the Simplify in the drawing left them: those
+    /// still there and those it made. None with `only` none.
+    result: Option<BTreeSet<EntityId>>,
     /// How many points on their own the Simplify in the drawing removed.
     pub(crate) strays: usize,
     /// The slider's value while it is dragged (the drawing follows when it is let go).
@@ -174,6 +177,59 @@ impl DriftApp {
             .collect();
         let only = (!picked.is_empty()).then_some(picked);
         self.simplify_these(only, false, now);
+    }
+
+    /// Reduce the picked curves, or everything if no curve is picked, to their outline
+    /// ([`Editor::reduce_to_outline`]) and say what went. A Simplify under review is kept
+    /// first: this goes by the closed areas it made.
+    pub(crate) fn reduce_to_outline(&mut self, now: f64) {
+        self.abort_operation();
+        let ed = &self.drawing.editor;
+        let picked: BTreeSet<EntityId> = ed
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+            .collect();
+        let only = (!picked.is_empty()).then_some(picked);
+        self.reduce_these_to_outline(only, now);
+    }
+
+    /// [`reduce_to_outline`](Self::reduce_to_outline), of the curves of `only` (all, if
+    /// none).
+    fn reduce_these_to_outline(&mut self, only: Option<BTreeSet<EntityId>>, now: f64) {
+        self.drawing.simplify_review = None;
+        self.drawing.simplified_from = None;
+        let ed = &mut self.drawing.editor;
+        // (What is left of what was picked stays picked.)
+        let done = ed.reduce_to_outline(only.as_ref(), drift_edit::outline::DETAIL);
+        let plural = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        match done {
+            Ok(done) if done.removed + done.cut == 0 => {
+                let text = "Nothing to reduce: every line here is between two large areas, \
+                            or on the outline";
+                self.set_status(text.into(), false, now);
+            }
+            Ok(done) => {
+                let mut text = format!(
+                    "Reduced to outline: {} removed",
+                    plural(done.removed, "curve", "curves")
+                );
+                if done.cut > 0 {
+                    text += &format!(", {} cut back", plural(done.cut, "curve", "curves"));
+                }
+                text += &format!(
+                    "; {} made {}. Undo brings the detail back.",
+                    plural(done.areas, "closed area", "closed areas"),
+                    done.kept_areas
+                );
+                self.set_status(text, false, now);
+            }
+            Err(why) => self.set_status(format!("Reduce to outline: {why}"), true, now),
+        }
     }
 
     /// Simplify what an import just brought in (`entities`), as a step of its own after the
@@ -293,6 +349,7 @@ impl DriftApp {
             default_tolerance: tolerance,
             repair_tolerance,
             repair_gain,
+            result: None,
             strays: 0,
             sliding: tolerance,
             plan: Plan::default(),
@@ -347,10 +404,20 @@ impl DriftApp {
             .is_some_and(|s| s.hidden);
         self.drawing.simplified_from = None;
         let ed = &mut self.drawing.editor;
+        let curves_of = |ed: &Editor| -> BTreeSet<EntityId> {
+            let all = ed.doc.iter().filter(|(_, e)| !e.kind.is_point());
+            all.map(|(id, _)| id).collect()
+        };
+        let were = review.only.as_ref().map(|_| curves_of(ed));
         let done = match (&review.only, review.alone) {
             (Some(only), true) => ed.simplify_alone(only, &options),
             (only, _) => ed.simplify(only.as_ref(), &options),
         };
+        review.result = review.only.as_ref().zip(were).map(|(only, were)| {
+            let now = curves_of(ed);
+            let made = now.difference(&were);
+            only.intersection(&now).chain(made).copied().collect()
+        });
         match done {
             Ok(done) => {
                 review.applied = !done.plan.is_empty() || done.strays > 0;
@@ -484,6 +551,7 @@ impl DriftApp {
         let original = self.simplified_from().map(|s| !s.hidden);
         let mut show_original = original.unwrap_or(false);
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        let mut outline = false;
         egui::Area::new(egui::Id::new("simplify_review"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -625,6 +693,14 @@ impl DriftApp {
                                  view is close enough to hold a few thousand of its curves.",
                             );
                         }
+                        outline = ui
+                            .add(egui::Button::new("Reduce to outline").small())
+                            .on_hover_text(
+                                "Keep this, then leave only the silhouette and the lines \
+                                 between the large parts: for a thing drawn in more detail \
+                                 than a block wants. Its own undo step",
+                            )
+                            .clicked();
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui
@@ -636,6 +712,12 @@ impl DriftApp {
             });
         if as_drawn {
             self.simplify_use_as_drawn(now);
+            return;
+        }
+        if outline {
+            // (Of what was simplified, as that left it.)
+            let only = self.drawing.simplify_review.take().and_then(|r| r.result);
+            self.reduce_these_to_outline(only, now);
             return;
         }
         if keep {

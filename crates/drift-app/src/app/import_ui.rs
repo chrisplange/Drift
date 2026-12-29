@@ -1,7 +1,10 @@
-//! Importing DWG, DXF, SVG, PDF and Illustrator drawings: one dialog for how it comes in
-//! (as curves to edit or as an underlay to trace, which page or artboard, the scale it was
-//! drawn at — found from its dimensions where it can be — whether its pictures come too,
-//! and whether edges that only bound a fill print), then the import and its report.
+//! Importing DWG, DXF, SVG, PDF and Illustrator drawings: one dialog, whichever way the file
+//! came in (picked, dropped, passed on the command line, or for a block to insert or link),
+//! for how it comes in (a new drawing, curves to edit, an underlay to trace, a block, a
+//! block that follows the file), which part of it (a page or artboard, a block a CAD drawing
+//! holds, a view of its 3D model), the scale it was drawn at — found from its dimensions
+//! where it can be — whether its pictures come too, and whether edges that only bound a fill
+//! print), then the import and its report.
 //!
 //! An Illustrator file is read through the PDF copy of its artwork that Illustrator saves in
 //! it, one page an artboard, or from Illustrator's own data where it has none
@@ -9,9 +12,13 @@
 //! (Illustrator 8 and earlier, and what other programs export) is read as it is
 //! ([`drift_io::ai`]).
 
+use drift_edit::block_files::{CadFile, CadPart, PartLook};
 use drift_io::dxf::DxfImport;
+use drift_io::model::Angle;
 use drift_io::vector::{Artwork, ImportOptions, ScaleGuess};
 
+use super::block_files_ui::part_tiles;
+use super::blocks_ui::Tile;
 use crate::*;
 
 pub(crate) enum ImportSource {
@@ -26,17 +33,44 @@ pub(crate) enum ImportSource {
     Dwg(Vec<u8>),
 }
 
+/// CAD drawings.
+pub(crate) const CAD: [&str; 2] = ["dwg", "dxf"];
+/// Artwork, drawn on a page at a scale.
+pub(crate) const PAGES: [&str; 3] = ["svg", "pdf", "ai"];
+/// 3D models.
+pub(crate) const MODELS: [&str; 2] = drift_io::model::EXTENSIONS;
+/// Drift's own drawings.
+pub(crate) const SKETCH: [&str; 1] = [drift_io::EXTENSION];
+
+/// Lists of extensions as one, for a file picker. (`N` is how many they are together: another
+/// number doesn't compile.)
+pub(crate) const fn joined<const N: usize>(lists: &[&[&'static str]]) -> [&'static str; N] {
+    let mut all = [""; N];
+    let (mut n, mut i) = (0, 0);
+    while i < lists.len() {
+        let mut k = 0;
+        while k < lists[i].len() {
+            all[n] = lists[i][k];
+            n += 1;
+            k += 1;
+        }
+        i += 1;
+    }
+    assert!(n == N);
+    all
+}
+
 /// What File → Import takes: CAD drawings, and artwork from Illustrator and the like.
 pub(crate) const IMPORT_FILE: FileType = FileType {
     name: "DWG, DXF, SVG, PDF or Illustrator",
-    extensions: &["dwg", "dxf", "svg", "pdf", "ai"],
+    extensions: &joined::<5>(&[&CAD, &PAGES]),
 };
 
 /// What File → Open takes: sketches, and every drawing Import takes (each opens as a new
 /// drawing, through the import dialog).
 pub(crate) const OPEN_FILE: FileType = FileType {
     name: "Drift sketch, DWG, DXF, SVG, PDF or Illustrator",
-    extensions: &[drift_io::EXTENSION, "dwg", "dxf", "svg", "pdf", "ai"],
+    extensions: &joined::<6>(&[&SKETCH, &CAD, &PAGES]),
 };
 
 /// [`IMPORT_FILE`], with 3D models to draw views of if `models` are on.
@@ -46,7 +80,7 @@ pub(crate) fn import_file(models: bool) -> FileType {
     }
     FileType {
         name: "DWG, DXF, SVG, PDF, Illustrator or 3D model",
-        extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
+        extensions: &const { joined::<7>(&[&CAD, &PAGES, &MODELS]) },
     }
 }
 
@@ -57,24 +91,22 @@ pub(crate) fn open_file(models: bool) -> FileType {
     }
     FileType {
         name: "Drift sketch, DWG, DXF, SVG, PDF, Illustrator or 3D model",
-        extensions: &[
-            drift_io::EXTENSION,
-            "dwg",
-            "dxf",
-            "svg",
-            "pdf",
-            "ai",
-            "obj",
-            "stl",
-        ],
+        extensions: &const { joined::<8>(&[&SKETCH, &CAD, &PAGES, &MODELS]) },
     }
+}
+
+/// Whether the extension of the file called `name` is in `extensions`, in small letters or
+/// capitals.
+pub(crate) fn is_one_of(name: &str, extensions: &[&str]) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext);
+    ext.is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 /// Scales this close (as a fraction) are the same scale.
 const SAME_SCALE: f64 = 1e-9;
 
 /// Where a drawing being imported goes: the import dialog's choice, which can be made
-/// before the file is picked (the Underlays section's Import…, the drop dialog).
+/// before the file is picked (the Underlays section's Import…, Insert block from file…).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportAs {
     /// A new drawing of its own, made from it.
@@ -83,18 +115,83 @@ pub(crate) enum ImportAs {
     Geometry,
     /// An underlay in this drawing, to trace.
     Underlay,
+    /// One block, to place in this drawing.
+    Block,
+    /// The same, which follows the file (a linked file).
+    Linked,
 }
 
-/// What to do with a file dropped on the window.
+impl ImportAs {
+    const ALL: [ImportAs; 5] = [
+        ImportAs::NewDrawing,
+        ImportAs::Geometry,
+        ImportAs::Underlay,
+        ImportAs::Block,
+        ImportAs::Linked,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            ImportAs::NewDrawing => "New drawing",
+            ImportAs::Geometry => "Editable geometry",
+            ImportAs::Underlay => "Underlay to trace",
+            ImportAs::Block => "Block to place",
+            ImportAs::Linked => "Linked block",
+        }
+    }
+
+    /// What comes of it.
+    fn about(self) -> &'static str {
+        match self {
+            ImportAs::NewDrawing => {
+                "A new drawing of its own, with its curves, fills and text to edit."
+            }
+            ImportAs::Geometry => {
+                "Into this drawing, as curves, fills and text on their layers, to edit."
+            }
+            ImportAs::Underlay => "Behind this drawing, to snap to and trace over.",
+            ImportAs::Block => "One block, at the file's own size: click where it goes.",
+            ImportAs::Linked => {
+                "A block that follows the file: saved again, its copies here change with it."
+            }
+        }
+    }
+
+    /// A block to place, of the drawing's own or following the file: at the file's own size,
+    /// with nothing to choose of how it is drawn.
+    pub fn is_block(self) -> bool {
+        matches!(self, ImportAs::Block | ImportAs::Linked)
+    }
+
+    /// The button that does it.
+    fn verb(self) -> &'static str {
+        match self {
+            ImportAs::NewDrawing => "Open",
+            ImportAs::Geometry | ImportAs::Underlay => "Import",
+            ImportAs::Block => "Place",
+            ImportAs::Linked => "Link",
+        }
+    }
+}
+
+/// What to do with a sketch dropped on a drawing.
 #[derive(Clone, Copy)]
 enum Dropped {
-    /// Open the sketch.
+    /// Open it.
     Open,
-    Import(ImportAs),
     /// Place it as a block, or a block it holds.
     Block,
     /// The same, as a block that follows the file (a linked file).
     Linked,
+}
+
+/// What was clicked in the import dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Cancel,
+    Go,
+    /// The dialog that draws views and sections of a 3D model, for the one the file holds.
+    MoreViews,
 }
 
 /// A file waiting for the import dialog.
@@ -116,14 +213,27 @@ pub(crate) struct PendingImport {
     pub illustrator: bool,
     /// The scale has been chosen (so a scale found from the dimensions doesn't replace it).
     pub scale_chosen: bool,
-    /// The drawing's unit (mm), for CAD files that don't say theirs.
-    unit_mm: f64,
+    /// Where the file is, when that is known: the files it references (XREFs) are looked
+    /// for from there, and a linked block follows it there.
+    pub path: Option<FilePath>,
+    /// The drawing's units, for CAD files that don't say theirs.
+    units: drift_core::Units,
     /// The page read so far, and which page it is.
     art: Option<(u32, Result<Artwork, String>)>,
     /// The scale its dimensions show, and the page that is of.
     guess: Option<(u32, Option<ScaleGuess>)>,
     /// A DXF or DWG drawing as read, at full size.
-    cad: Option<Result<DxfImport, String>>,
+    cad: Option<Result<CadFile, String>>,
+    /// What of it can be brought in by itself, with pictures, once it is read.
+    parts: Vec<PartLook>,
+    /// Which of them is.
+    pub part: CadPart,
+    /// A part other than the whole drawing, as a drawing of its own.
+    part_read: Option<(CadPart, DxfImport)>,
+    /// How the views of a 3D model are laid out.
+    angle: Angle,
+    /// Where the dialog is.
+    top: theme::DialogTop,
 }
 
 impl PendingImport {
@@ -166,30 +276,108 @@ impl PendingImport {
         })
     }
 
-    /// A DXF or DWG drawing read at 1 : `drawn_at`.
-    fn read_cad(&self, drawn_at: f64) -> Result<DxfImport, String> {
-        reading(|| match &self.source {
-            ImportSource::Dxf(text) => drift_io::dxf::read_at(text, self.unit_mm, drawn_at),
-            ImportSource::Dwg(bytes) => {
-                drift_edit::underlays::read_dwg_at(bytes, self.unit_mm, drawn_at)
+    /// Read the DXF or DWG drawing at full size, if it hasn't been, and find what of it can
+    /// be brought in.
+    pub fn read_cad(&mut self) -> &Result<CadFile, String> {
+        if self.cad.is_none() {
+            let read = reading(|| match &self.source {
+                ImportSource::Dxf(text) => CadFile::of_dxf(&self.name, text, self.units),
+                ImportSource::Dwg(bytes) => CadFile::of_dwg(&self.name, bytes, self.units),
+                ImportSource::Svg(_) | ImportSource::Pdf(_) | ImportSource::Ai(_) => {
+                    Err("not a CAD drawing".into())
+                }
+            });
+            if let Ok(file) = &read {
+                self.parts = file.parts();
+                for look in &mut self.parts {
+                    look.items = crate::app::blocks_ui::thumbnail(&look.items);
+                }
+                self.part = file.first_part();
             }
-            ImportSource::Svg(_) | ImportSource::Pdf(_) | ImportSource::Ai(_) => {
-                Err("not a CAD drawing".into())
-            }
-        })
+            self.cad = Some(read);
+        }
+        self.keep_to_offered();
+        self.cad
+            .get_or_insert_with(|| Err("not a CAD drawing".into()))
     }
 
-    /// The DXF or DWG drawing at full size, read the first time it is asked for.
-    fn cad(&mut self) -> &Result<DxfImport, String> {
-        let read = self.take_cad();
-        self.cad.insert(read)
+    /// Whether `part` can come in as the dialog says: the views of a model all together are
+    /// several things, and a block is one.
+    fn offers(&self, part: &CadPart) -> bool {
+        !(self.mode.is_block() && *part == CadPart::Views)
     }
 
-    /// The DXF or DWG drawing at full size, taken out: as read before, or read now.
-    fn take_cad(&mut self) -> Result<DxfImport, String> {
-        match self.cad.take() {
-            Some(read) => read,
-            None => self.read_cad(1.0),
+    /// Choose another part if the one chosen can't come in as the dialog now says.
+    fn keep_to_offered(&mut self) {
+        if !self.offers(&self.part)
+            && let Some(look) = self.parts.iter().find(|p| self.offers(&p.part))
+        {
+            self.part = look.part.clone();
+        }
+    }
+
+    /// The chosen part of the DXF or DWG drawing at full size, read the first time it is
+    /// asked for.
+    fn chosen(&mut self) -> Result<&DxfImport, &str> {
+        self.read_cad();
+        let (part, angle) = (&self.part, self.angle);
+        let file = match &self.cad {
+            Some(Ok(file)) => file,
+            Some(Err(e)) => return Err(e),
+            None => return Err(CANT_READ),
+        };
+        if *part == CadPart::Whole {
+            return Ok(file.import());
+        }
+        if self.part_read.as_ref().is_none_or(|(p, _)| p != part) {
+            self.part_read = file.part(part, angle).map(|import| (part.clone(), import));
+        }
+        match &self.part_read {
+            Some((_, import)) => Ok(import),
+            None => Err("it has no such part"),
+        }
+    }
+
+    /// The chosen part, taken out, and what it is called (none: it is the whole drawing).
+    fn take_chosen(&mut self) -> Result<(DxfImport, Option<String>), String> {
+        self.chosen()?;
+        let read = self.cad.take().unwrap_or_else(|| Err(CANT_READ.into()));
+        let file = read?;
+        match self.part_read.take() {
+            Some((part, import)) if part == self.part => {
+                let name = file.part_name(&part);
+                Ok((
+                    import,
+                    Some(name.unwrap_or_else(|| format!("{} (views)", self.stem()))),
+                ))
+            }
+            _ => Ok((file.into_import(), None)),
+        }
+    }
+
+    /// Whether there is nothing to choose or to know of the file before its block is placed.
+    fn is_plain(&mut self) -> bool {
+        self.read_cad();
+        let Some(Ok(file)) = &self.cad else {
+            return false;
+        };
+        let import = file.import();
+        self.parts.len() == 1
+            && import.skipped.is_empty()
+            && import.notes.is_empty()
+            && file.said().is_empty()
+    }
+
+    /// Why the file can't come in as `mode`, if it can't.
+    fn cant_be(&self, mode: ImportAs) -> Option<&'static str> {
+        match mode {
+            ImportAs::Block | ImportAs::Linked if !self.is_cad() => {
+                Some("Only a Drift, DWG or DXF drawing or a 3D model comes in as a block")
+            }
+            ImportAs::Linked if self.path.is_none() => {
+                Some("A linked block follows its file where it is on disk, which isn't known")
+            }
+            _ => None,
         }
     }
 
@@ -242,12 +430,7 @@ thread_local! {
 /// Whether a file name is one Import takes, or a 3D model's (on or not: see
 /// [`DriftApp::begin_model`]).
 pub(crate) fn importable(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    IMPORT_FILE
-        .extensions
-        .iter()
-        .any(|e| lower.ends_with(&format!(".{e}")))
-        || drift_io::model::is_model(name)
+    is_one_of(name, IMPORT_FILE.extensions) || is_one_of(name, &MODELS)
 }
 
 impl DriftApp {
@@ -285,6 +468,7 @@ impl DriftApp {
             self.drawing.editor.doc.rollback();
         }
         self.pending_import = None;
+        self.import_path = None;
         self.drawing.editor.sync();
         self.set_status(format!("Could not import {name}: {CANT_READ}"), true, now);
     }
@@ -292,10 +476,11 @@ impl DriftApp {
     /// [`DriftApp::begin_import`], unguarded.
     fn read_import(&mut self, name: &str, bytes: Vec<u8>, as_: Option<ImportAs>, now: f64) {
         if drift_io::model::is_model(name) {
-            // A 3D model has views to choose: a dialog of its own.
+            // A 3D model has views to choose: a dialog of its own, which keeps the path.
             self.begin_model(name, &bytes, as_, now);
             return;
         }
+        let path = self.import_path.take();
         let lower = name.to_ascii_lowercase();
         let illustrator = lower.ends_with(".ai");
         let postscript = drift_io::ai::is_postscript(&bytes);
@@ -329,7 +514,6 @@ impl DriftApp {
             )
         };
         let cad = matches!(source, ImportSource::Dxf(_) | ImportSource::Dwg(_));
-        let unit_mm = self.drawing.editor.doc.units().length.mm_per_unit();
         self.pending_import = Some(PendingImport {
             name: name.to_owned(),
             source,
@@ -343,11 +527,42 @@ impl DriftApp {
             images: true,
             illustrator,
             scale_chosen: false,
-            unit_mm,
+            path,
+            units: self.drawing.editor.doc.units(),
             art: None,
             guess: None,
             cad: None,
+            parts: Vec::new(),
+            part: CadPart::Whole,
+            part_read: None,
+            angle: self.new_drawing.projection,
+            top: theme::DialogTop::default(),
         });
+    }
+
+    /// A CAD drawing picked to be placed as a block, or (`as_`) linked as one: placed at once
+    /// when it holds one thing and nothing need be known of it first, and asked about
+    /// otherwise.
+    pub(crate) fn begin_block(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        as_: ImportAs,
+        now: f64,
+    ) -> Result<(), String> {
+        self.begin_import(name, bytes, Some(as_), now);
+        let Some(mut pending) = self.pending_import.take() else {
+            return Ok(());
+        };
+        if let Err(e) = pending.read_cad() {
+            return Err(e.clone());
+        }
+        if pending.is_plain() {
+            self.finish_import(&mut pending, now);
+        } else {
+            self.pending_import = Some(pending);
+        }
+        Ok(())
     }
 
     /// The import dialog, while a file is waiting for it.
@@ -360,197 +575,62 @@ impl DriftApp {
             self.finish_import(&mut pending, now);
         }
         let units = self.drawing.editor.doc.units();
-        let imperial = !units.length.is_metric();
+        let models = self.model_views;
         let Some(pending) = &mut self.pending_import else {
             return;
         };
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
-        let modal = egui::Modal::new(egui::Id::new("vector_import"))
+        let modal = pending
+            .top
+            .modal(ctx, egui::Id::new("vector_import"))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 let title = match pending.mode {
                     ImportAs::NewDrawing => format!("Open {} as a new drawing", pending.name),
+                    ImportAs::Block => format!("Insert {}", pending.name),
+                    ImportAs::Linked => format!("Link {}", pending.name),
                     _ => format!("Import {}", pending.name),
                 };
                 theme::dialog_title(ui, &title, false);
-                if let Some(mode) = theme::segmented(
-                    ui,
-                    pending.mode,
-                    &[
-                        (ImportAs::NewDrawing, "New drawing"),
-                        (ImportAs::Geometry, "Editable geometry"),
-                        (ImportAs::Underlay, "Underlay to trace"),
-                    ],
-                ) {
-                    pending.mode = mode;
-                }
-                ui.label(
-                    egui::RichText::new(match pending.mode {
-                        ImportAs::NewDrawing => {
-                            "A new drawing of its own, with its curves, fills and text to edit."
-                        }
-                        ImportAs::Geometry => {
-                            "Into this drawing, as curves, fills and text on their layers, to \
-                             edit."
-                        }
-                        ImportAs::Underlay => "Behind this drawing, to snap to and trace over.",
-                    })
-                    .weak(),
-                );
-                ui.add_space(6.0);
-                if pending.pages > 1 {
-                    ui.horizontal(|ui| {
-                        ui.label(if pending.illustrator {
-                            "Artboard"
-                        } else {
-                            "Page"
-                        });
-                        theme::drag_sized(
-                            ui,
-                            56.0,
-                            egui::DragValue::new(&mut pending.page).range(1..=pending.pages),
-                        );
-                        ui.label(format!("of {}", pending.pages));
-                    });
-                }
-                // Found before the scale is shown, so it can set it.
-                let guess = pending.guess(units.length.mm_per_unit());
-                let before = pending.scale;
-                ui.horizontal(|ui| {
-                    ui.label("Drawn at").on_hover_text(
-                        "The scale the drawing is at on its paper: 1:50 makes 1 mm on the \
-                         paper 50 mm in the sketch",
-                    );
-                    crate::app::scale_menu::scale_menu(
-                        ui,
-                        "import_scale",
-                        &mut pending.scale,
-                        imperial,
-                        150.0,
-                    );
-                });
-                if pending.scale != before {
-                    pending.scale_chosen = true;
-                }
-                if pending.is_cad() {
-                    ui.label(
-                        egui::RichText::new(
-                            "DWG and DXF drawings are usually drawn full size, at 1 : 1.",
-                        )
-                        .weak(),
-                    );
-                }
-                if let Some(g) = guess {
-                    let label = drift_core::sheets::scale_label(g.scale, imperial);
-                    let sure = g.confidence();
-                    let how = if g.written {
-                        format!(
-                            "written on the drawing ({} of {} scale labels)",
-                            g.agreeing, g.measured
-                        )
-                    } else {
-                        format!(
-                            "from its dimensions: {} of {} agree{}",
-                            g.agreeing,
-                            g.measured,
-                            if g.confirmed > 0 {
-                                ", as its scale label says"
-                            } else {
-                                ""
-                            }
-                        )
-                    };
-                    let confidence = if sure >= 0.7 {
-                        "high confidence"
-                    } else if sure >= 0.4 {
-                        "medium confidence"
-                    } else {
-                        "low confidence: its views may be at different scales"
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Suggested: {label}, {how} ({confidence})"
-                            ))
-                            .weak(),
-                        );
-                        if ((pending.scale - g.scale) / g.scale).abs() > SAME_SCALE
-                            && ui.small_button("Use").clicked()
-                        {
-                            pending.scale = g.scale;
-                        }
-                    });
-                    if let Some((other, n)) = g.runner_up {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Some views look to be at {} ({n}): check the scale is the one \
-                             for the view you want",
-                                drift_core::sheets::scale_label(other, imperial)
-                            ))
-                            .weak(),
-                        );
+                // (In a small window all but the title and the buttons scrolls. The bar's room
+                // is kept whether it is there or not.)
+                let most = (ctx.content_rect().height() - 140.0).max(80.0);
+                let mut ready = false;
+                let area = egui::ScrollArea::vertical()
+                    .id_salt("import_choices")
+                    .max_height(most)
+                    // (Or it takes only the room the dialog had in the last frame.)
+                    .min_scrolled_height(most)
+                    .auto_shrink([false, true]);
+                let output = theme::scroll(ui, area, |ui| {
+                    let (may, more) = import_choices(ui, pending, units, models);
+                    ready = may;
+                    if more {
+                        choice = Some(Choice::MoreViews);
                     }
-                }
-                theme::checkbox(
-                    ui,
-                    &mut pending.calibrate,
-                    "Then calibrate: pick two points on it and type their real distance",
-                )
-                .on_hover_text("For a drawing whose scale you don't know, or to check it");
-                let (ready, pictures) = if pending.is_cad() {
-                    (cad_summary(ui, pending), false)
-                } else {
-                    art_summary(ui, pending, units)
-                };
-                // A PDF's pictures come in with it either way; an SVG's only as geometry.
-                let pdf = matches!(pending.source, ImportSource::Pdf(_));
-                if pictures && (pdf || !pending.underlay()) {
-                    theme::checkbox(ui, &mut pending.images, "Bring in images as pictures")
-                        .on_hover_text(
-                            "Photos and scans in the file come in as pictures on an underlay \
-                             beneath the drawing",
-                        );
-                }
-                if !pending.underlay() {
-                    ui.add_space(6.0);
-                    ui.label("Edges of shapes that are filled but not outlined:");
-                    theme::radio_value(
-                        ui,
-                        &mut pending.construction_edges,
-                        true,
-                        "Construction: they shape the fill, and don't print",
-                    );
-                    theme::radio_value(
-                        ui,
-                        &mut pending.construction_edges,
-                        false,
-                        "Lines: they print, in the layer's style",
-                    );
-                }
+                });
+                theme::fade_bottom(ui, &output, frame.fill, theme::SCROLL_GUTTER);
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Cancel").clicked() {
-                        choice = Some(false);
+                        choice = Some(Choice::Cancel);
                     }
                     let dark = ui.visuals().dark_mode;
-                    let go = if pending.mode == ImportAs::NewDrawing {
-                        "Open"
-                    } else {
-                        "Import"
-                    };
+                    let go = pending.mode.verb();
                     if ui
                         .add_enabled(ready, theme::primary_button(go, dark))
                         .clicked()
                     {
-                        choice = Some(true);
+                        choice = Some(Choice::Go);
                     }
                 });
             });
+        pending.top.drawn(ctx, modal.response.rect);
         if modal.should_close() && choice.is_none() {
-            choice = Some(false);
+            choice = Some(Choice::Cancel);
         }
-        if choice == Some(true)
+        if choice == Some(Choice::Go)
             && let Some(mut pending) = self.pending_import.take()
         {
             if pending.mode == ImportAs::NewDrawing && self.is_dirty() {
@@ -561,7 +641,15 @@ impl DriftApp {
                 let now = ctx.input(|i| i.time);
                 self.finish_import(&mut pending, now);
             }
-        } else if choice == Some(false) {
+        } else if choice == Some(Choice::MoreViews) {
+            if let Some(pending) = self.pending_import.take()
+                && let Some(Ok(file)) = &pending.cad
+                && let Some((mesh, unit)) = file.mesh()
+            {
+                let now = ctx.input(|i| i.time);
+                self.ask_model(&pending.name, mesh.clone(), *unit, pending.mode, now);
+            }
+        } else if choice == Some(Choice::Cancel) {
             self.pending_import = None;
         }
     }
@@ -585,6 +673,12 @@ impl DriftApp {
     fn bring_in(&mut self, pending: &mut PendingImport, now: f64) {
         let name = pending.name.clone();
         let scale = pending.scale;
+        if pending.mode.is_block() {
+            if let Err(e) = self.place_from(pending, now) {
+                self.set_status(format!("Could not use {name}: {e}"), true, now);
+            }
+            return;
+        }
         if pending.underlay() {
             let result = match &pending.source {
                 ImportSource::Pdf(bytes) => self.drawing.editor.import_pdf_underlay(
@@ -601,11 +695,15 @@ impl DriftApp {
                     }
                     Err(e) => Err(e.clone()),
                 },
-                ImportSource::Dxf(_) | ImportSource::Dwg(_) => match pending.take_cad() {
-                    Ok(import) => self
-                        .drawing
-                        .editor
-                        .import_cad_underlay(&name, &import, scale),
+                ImportSource::Dxf(_) | ImportSource::Dwg(_) => match pending.take_chosen() {
+                    Ok((import, None)) => {
+                        let ed = &mut self.drawing.editor;
+                        ed.import_cad_underlay(&name, &import, scale)
+                    }
+                    Ok((import, Some(part))) => {
+                        let ed = &mut self.drawing.editor;
+                        ed.import_cad_part_underlay(&name, &part, &import, scale)
+                    }
                     Err(e) => Err(e),
                 },
             };
@@ -625,8 +723,8 @@ impl DriftApp {
         };
         let read = if pending.is_cad() {
             // As read for the dialog, at full size: brought to its scale.
-            let read = pending.take_cad();
-            read.map(|import| {
+            let read = pending.take_chosen();
+            read.map(|(import, _)| {
                 if (scale - 1.0).abs() < SAME_SCALE {
                     import
                 } else {
@@ -684,8 +782,8 @@ impl DriftApp {
         // The files it references (XREFs) are linked where it places them, where they are
         // found from its folder.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(from) = self.import_path.take() {
-            self.link_xrefs(&import.xrefs, &from);
+        if let Some(from) = &pending.path {
+            self.link_xrefs(&import.xrefs, from);
         }
         let imported = drift_edit::underlays::Imported {
             underlays: pictures.into_iter().collect(),
@@ -736,8 +834,39 @@ impl DriftApp {
         }
     }
 
-    /// A drawing dropped on the window: open it as a new drawing, or import it into this
-    /// one. The import dialog follows either way, set to what was chosen.
+    /// Place the chosen part of a CAD drawing as a block, or as one that follows the file.
+    fn place_from(&mut self, pending: &mut PendingImport, now: f64) -> Result<(), String> {
+        let read = pending
+            .cad
+            .take()
+            .unwrap_or_else(|| Err(CANT_READ.into()))?;
+        let wanted = read.part_name(&pending.part);
+        let views = read.view_count();
+        let (file, link) = if pending.mode == ImportAs::Linked {
+            // (As it is on disk now, which is what it is compared with from here on.)
+            let path = pending.path.as_deref().ok_or("where it is isn't known")?;
+            let contents = std::fs::read(path).map_err(|e| e.to_string())?;
+            let (file, from) = self.read_to_link(path, &contents)?;
+            (file, Some(from))
+        } else {
+            (reading(|| read.blocks(pending.units))?, None)
+        };
+        let which = match wanted {
+            // (Its one block may be all there is to it, before the views of its model: then
+            // it isn't one itself.)
+            None if file.whole || file.blocks.len() == views + 1 => 0,
+            None => return Err("it shows nothing a block can be made of".into()),
+            Some(name) => {
+                let held = usize::from(file.whole);
+                let mut blocks = file.blocks.iter().skip(held);
+                let at = blocks.position(|b| b.block.name == name);
+                held + at.ok_or("it has no such block")?
+            }
+        };
+        self.insert_from(&file, which, None, link.as_ref(), now)
+    }
+
+    /// A sketch dropped on a drawing: open it, or put it in this one as a block.
     pub(crate) fn drop_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = &self.dropped else {
             return;
@@ -745,73 +874,33 @@ impl DriftApp {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        // A sketch opens, or goes in as a block; a CAD drawing can also be imported.
-        let sketch = crate::app::document::is_sketch_file(path);
-        let as_block = crate::app::block_files_ui::holds_blocks(&name);
-        let model = drift_io::model::is_model(&name);
-        let title = if sketch {
-            name.clone()
-        } else {
-            format!("Import {name}")
-        };
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let modal = egui::Modal::new(egui::Id::new("dropped_file"))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                theme::dialog_title(ui, &title, false);
+                theme::dialog_title(ui, &name, false);
                 ui.label("Open it as a drawing of its own, or bring it into this one?");
                 ui.add_space(6.0);
                 let wide = egui::vec2(ui.available_width(), 0.0);
                 let options = [
-                    (
-                        Dropped::Import(ImportAs::NewDrawing),
-                        !sketch,
-                        "Open as new drawing",
-                        if model {
-                            "Choose which views of it to draw, in a new drawing"
-                        } else {
-                            "A new drawing of its own, with its curves, fills and text to edit"
-                        },
-                    ),
-                    (
-                        Dropped::Open,
-                        sketch,
-                        "Open",
-                        "Open it, in place of this drawing",
-                    ),
-                    (
-                        Dropped::Import(ImportAs::Geometry),
-                        !sketch,
-                        "Import into this drawing…",
-                        if model {
-                            "Choose which views of it to draw, in this one"
-                        } else {
-                            "As curves to edit, or as an underlay to trace: the import dialog asks"
-                        },
-                    ),
+                    (Dropped::Open, "Open", "Open it, beside this drawing"),
                     (
                         Dropped::Block,
-                        as_block,
                         "Insert as a block",
                         "Place it in this drawing as one block, or pick a block it holds",
                     ),
                     (
                         Dropped::Linked,
-                        as_block,
                         "Link as a block",
                         "The same, as a block that follows the file: saved again, its copies \
                          here change with it",
                     ),
                 ];
-                for (what, offered, label, hint) in options {
-                    if offered
-                        && ui
-                            .add(egui::Button::new(label).min_size(wide))
-                            .on_hover_text(hint)
-                            .clicked()
-                    {
+                for (what, label, hint) in options {
+                    let button = egui::Button::new(label).min_size(wide);
+                    if ui.add(button).on_hover_text(hint).clicked() {
                         choice = Some(Some(what));
                     }
                 }
@@ -832,11 +921,6 @@ impl DriftApp {
             return;
         };
         match choice {
-            Some(Dropped::Import(as_)) => {
-                // The import dialog follows, once the file is read.
-                self.import_as = Some(as_);
-                self.files.open_path(&path);
-            }
             Some(Dropped::Open) => self.open_file(path),
             Some(Dropped::Block) => {
                 self.picking = Some(crate::app::document::Picking::Block);
@@ -856,7 +940,7 @@ impl DriftApp {
     pub(crate) fn import_now(&mut self, name: &str, bytes: Vec<u8>, now: f64) {
         self.begin_import(name, bytes, Some(ImportAs::Geometry), now);
         if let Some(mut pending) = self.pending_import.take() {
-            let unit_mm = pending.unit_mm;
+            let unit_mm = pending.units.length.mm_per_unit();
             pending.guess(unit_mm);
             self.finish_import(&mut pending, now);
         }
@@ -935,61 +1019,302 @@ fn art_summary(
     }
 }
 
-/// What a DXF or DWG drawing holds, and what won't come across. Whether it can be imported.
-fn cad_summary(ui: &mut egui::Ui, pending: &mut PendingImport) -> bool {
-    let underlay = pending.underlay();
-    match pending.cad() {
-        Ok(import) => {
-            let curves = import.entities.len();
-            let texts = import.texts.len();
-            let copies = import.inserts.len();
-            let mut about = format!("{curves} curve{}", if curves == 1 { "" } else { "s" });
-            if texts > 0 {
-                about.push_str(&format!(
-                    ", {texts} text{}",
-                    if texts == 1 { "" } else { "s" }
-                ));
-            }
-            if copies > 0 {
-                about.push_str(&format!(
-                    ", {copies} block cop{}",
-                    if copies == 1 { "y" } else { "ies" }
-                ));
-            }
-            let layers = import.layers.len().max(1);
-            about.push_str(&format!(
-                ", on {layers} layer{}.",
-                if layers > 1 { "s" } else { "" }
-            ));
-            ui.label(egui::RichText::new(about).weak());
-            let mut heads_up = import.notes.clone();
-            heads_up.extend(
-                import
-                    .skipped
-                    .iter()
-                    .map(|(what, n)| format!("{n} × {what} left out")),
+/// Everything the import dialog asks, between its title and its buttons. Whether the file can
+/// come in so, and whether more views of its 3D model are asked for.
+fn import_choices(
+    ui: &mut egui::Ui,
+    pending: &mut PendingImport,
+    units: drift_core::Units,
+    models: bool,
+) -> (bool, bool) {
+    bring_in_as(ui, pending);
+    ui.add_space(6.0);
+    let more = pending.is_cad() && what_to_bring(ui, pending, models);
+    if pending.pages > 1 {
+        ui.horizontal(|ui| {
+            ui.label(if pending.illustrator {
+                "Artboard"
+            } else {
+                "Page"
+            });
+            theme::drag_sized(
+                ui,
+                56.0,
+                egui::DragValue::new(&mut pending.page).range(1..=pending.pages),
             );
-            let fits = curve_limits(ui, &mut heads_up, curves, underlay);
-            let any = curves + texts + copies + import.hatches.len() > 0;
-            any && fits
+            ui.label(format!("of {}", pending.pages));
+        });
+    }
+    // (A block is at the file's own size.)
+    if !pending.mode.is_block() {
+        scale_choice(ui, pending, units);
+    }
+    let (ready, pictures) = if pending.is_cad() {
+        (cad_summary(ui, pending), false)
+    } else {
+        art_summary(ui, pending, units)
+    };
+    // A PDF's pictures come in with it either way; an SVG's only as geometry.
+    let pdf = matches!(pending.source, ImportSource::Pdf(_));
+    if pictures && (pdf || !pending.underlay()) {
+        theme::checkbox(ui, &mut pending.images, "Bring in images as pictures").on_hover_text(
+            "Photos and scans in the file come in as pictures on an underlay \
+                 beneath the drawing",
+        );
+    }
+    // (The views of a 3D model have no fills.)
+    let lines_only = matches!(pending.part, CadPart::Views | CadPart::View(_));
+    if !pending.underlay() && !pending.mode.is_block() && !lines_only {
+        ui.add_space(6.0);
+        ui.label("Edges of shapes that are filled but not outlined:");
+        theme::radio_value(
+            ui,
+            &mut pending.construction_edges,
+            true,
+            "Construction: they shape the fill, and don't print",
+        );
+        theme::radio_value(
+            ui,
+            &mut pending.construction_edges,
+            false,
+            "Lines: they print, in the layer's style",
+        );
+    }
+    (ready, more)
+}
+
+/// The dialog's first choice: what the file comes in as. One it can't be is shown, saying why
+/// under the pointer.
+fn bring_in_as(ui: &mut egui::Ui, pending: &mut PendingImport) {
+    ui.label("Bring it in as:");
+    // (A drawing to work on in the first column, a block in the second.)
+    ui.columns(2, |columns| {
+        for mode in ImportAs::ALL {
+            if mode == ImportAs::Linked && cfg!(target_arch = "wasm32") {
+                continue;
+            }
+            let ui = &mut columns[usize::from(mode.is_block())];
+            let why = pending.cant_be(mode);
+            ui.add_enabled_ui(why.is_none(), |ui| {
+                let row = theme::radio_value(ui, &mut pending.mode, mode, mode.label());
+                if let Some(why) = why {
+                    row.on_disabled_hover_text(why);
+                }
+            });
         }
+    });
+    pending.keep_to_offered();
+    ui.label(egui::RichText::new(pending.mode.about()).weak());
+}
+
+/// Which part of a DXF or DWG drawing comes in, where it holds more than one thing: all of
+/// it, a view of its 3D model, or a block. True when more views than those are asked for,
+/// which is offered if `models` are on.
+fn what_to_bring(ui: &mut egui::Ui, pending: &mut PendingImport, models: bool) -> bool {
+    pending.read_cad();
+    if pending.parts.len() < 2 {
+        return false;
+    }
+    ui.label("What to bring in:");
+    let looks: Vec<&PartLook> = (pending.parts.iter())
+        .filter(|p| pending.offers(&p.part))
+        .collect();
+    let tiles: Vec<Tile<'_>> = looks
+        .iter()
+        .map(|look| {
+            let name = match look.part {
+                CadPart::Whole => "Whole drawing",
+                CadPart::Views => "All views",
+                CadPart::View(_) | CadPart::Block(_) => &look.name,
+            };
+            Tile {
+                name,
+                items: &look.items,
+                caption: name,
+                outlined: look.part == pending.part,
+                ty: None,
+            }
+        })
+        .collect();
+    let room = (ui.ctx().content_rect().height() - 550.0).clamp(150.0, 250.0);
+    let picked = part_tiles(ui, &tiles, room).map(|i| looks[i].part.clone());
+    if let Some(part) = picked {
+        pending.part = part;
+    }
+    let has_model = matches!(&pending.cad, Some(Ok(file)) if file.mesh().is_some());
+    let here = matches!(pending.mode, ImportAs::NewDrawing | ImportAs::Geometry);
+    let more = models && has_model && here;
+    let more = more
+        && ui
+            .button("More views and sections\u{2026}")
+            .on_hover_text("Choose which views and sections of its 3D model to draw, and how")
+            .clicked();
+    ui.add_space(6.0);
+    more
+}
+
+/// The scale the drawing is at on its paper, with the one its dimensions show, and whether to
+/// calibrate it once it is in.
+fn scale_choice(ui: &mut egui::Ui, pending: &mut PendingImport, units: drift_core::Units) {
+    let imperial = !units.length.is_metric();
+    // Found before the scale is shown, so it can set it.
+    let guess = pending.guess(units.length.mm_per_unit());
+    let before = pending.scale;
+    ui.horizontal(|ui| {
+        ui.label("Drawn at").on_hover_text(
+            "The scale the drawing is at on its paper: 1:50 makes 1 mm on the \
+             paper 50 mm in the sketch",
+        );
+        crate::app::scale_menu::scale_menu(ui, "import_scale", &mut pending.scale, imperial, 150.0);
+    });
+    if pending.scale != before {
+        pending.scale_chosen = true;
+    }
+    if pending.is_cad() {
+        ui.label(
+            egui::RichText::new("DWG and DXF drawings are usually drawn full size, at 1 : 1.")
+                .weak(),
+        );
+    }
+    if let Some(g) = guess {
+        let label = drift_core::sheets::scale_label(g.scale, imperial);
+        let sure = g.confidence();
+        let how = if g.written {
+            format!(
+                "written on the drawing ({} of {} scale labels)",
+                g.agreeing, g.measured
+            )
+        } else {
+            format!(
+                "from its dimensions: {} of {} agree{}",
+                g.agreeing,
+                g.measured,
+                if g.confirmed > 0 {
+                    ", as its scale label says"
+                } else {
+                    ""
+                }
+            )
+        };
+        let confidence = if sure >= 0.7 {
+            "high confidence"
+        } else if sure >= 0.4 {
+            "medium confidence"
+        } else {
+            "low confidence: its views may be at different scales"
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Suggested: {label}, {how} ({confidence})")).weak(),
+            );
+            if ((pending.scale - g.scale) / g.scale).abs() > SAME_SCALE
+                && ui.small_button("Use").clicked()
+            {
+                pending.scale = g.scale;
+            }
+        });
+        if let Some((other, n)) = g.runner_up {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Some views look to be at {} ({n}): check the scale is the one \
+                 for the view you want",
+                    drift_core::sheets::scale_label(other, imperial)
+                ))
+                .weak(),
+            );
+        }
+    }
+    theme::checkbox(
+        ui,
+        &mut pending.calibrate,
+        "Then calibrate: pick two points on it and type their real distance",
+    )
+    .on_hover_text("For a drawing whose scale you don't know, or to check it");
+}
+
+/// What the chosen part of a DXF or DWG drawing holds, and what won't come across. Whether it
+/// can be imported.
+fn cad_summary(ui: &mut egui::Ui, pending: &mut PendingImport) -> bool {
+    // (A block is one thing in the drawing, however many curves it has.)
+    let light = pending.underlay() || pending.mode.is_block();
+    let block = pending.mode.is_block() && matches!(pending.part, CadPart::Block(_));
+    let unit = pending.units.length.symbol();
+    let import = match pending.chosen() {
+        Ok(import) => import,
         Err(e) => {
-            ui.colored_label(ui.visuals().error_fg_color, e.as_str());
-            false
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            return false;
         }
+    };
+    let curves = import.entities.len();
+    let texts = import.texts.len();
+    let copies = import.inserts.len();
+    let mut about = format!("{curves} curve{}", if curves == 1 { "" } else { "s" });
+    if texts > 0 {
+        about.push_str(&format!(
+            ", {texts} text{}",
+            if texts == 1 { "" } else { "s" }
+        ));
+    }
+    if copies > 0 {
+        about.push_str(&format!(
+            ", {copies} block cop{}",
+            if copies == 1 { "y" } else { "ies" }
+        ));
+    }
+    let layers = import.layers.len().max(1);
+    about.push_str(&format!(
+        ", on {layers} layer{}.",
+        if layers > 1 { "s" } else { "" }
+    ));
+    let any = curves + texts + copies + import.hatches.len() > 0;
+    let mut heads_up = import.notes.clone();
+    if texts > 0 && block {
+        heads_up.push(
+            "Text in a block it holds doesn't come with it: bring in the whole drawing, or this \
+             block as geometry, to keep it"
+                .into(),
+        );
+    }
+    heads_up.extend(
+        import
+            .skipped
+            .iter()
+            .map(|(what, n)| format!("{n} × {what} left out")),
+    );
+    if let Some(Ok(file)) = &pending.cad {
+        // Its 3D model: how large it is where that is what comes in, and what of it doesn't.
+        let of_model = matches!(pending.part, CadPart::Views | CadPart::View(_));
+        if of_model && !file.about().is_empty() {
+            about.push_str(&format!(" The model is {}.", file.about().join(", ")));
+        }
+        if of_model || pending.part == CadPart::Whole {
+            heads_up.extend(file.said().iter().map(|s| sentence(s)));
+        }
+        if !file.import().says_unit {
+            about.push_str(&format!(
+                " The file doesn't say its unit: it is read in {unit}."
+            ));
+        }
+    }
+    ui.label(egui::RichText::new(about).weak());
+    any && curve_limits(ui, &mut heads_up, curves, light)
+}
+
+/// `text` begun with a capital.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
 /// Say what won't come across, and warn of (or refuse) more curves than a sketch can take.
-/// Whether it fits.
-fn curve_limits(
-    ui: &mut egui::Ui,
-    heads_up: &mut Vec<String>,
-    curves: usize,
-    underlay: bool,
-) -> bool {
-    let too_many = !underlay && curves > TOO_MANY_CURVES;
-    if !underlay && curves > MANY_CURVES && !too_many {
+/// Whether it fits: one that comes in as a single thing (`light`) always does.
+fn curve_limits(ui: &mut egui::Ui, heads_up: &mut Vec<String>, curves: usize, light: bool) -> bool {
+    let too_many = !light && curves > TOO_MANY_CURVES;
+    if !light && curves > MANY_CURVES && !too_many {
         heads_up.push(format!(
             "About {curves} curves: the import may take a while, and the sketch be slow to \
              work in (an underlay is lighter)"

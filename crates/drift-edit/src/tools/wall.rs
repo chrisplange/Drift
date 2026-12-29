@@ -39,7 +39,9 @@ pub struct WallTool {
     /// the way the drag pulls.
     bend: Option<(Anchor, Option<Join>, DVec2)>,
     typed: [Option<f64>; 2],
-    lock: Option<Axis>,
+    lock: Option<DrawLock>,
+    /// The coordinate base, which X and Y follow.
+    base: Option<BaseAxes>,
     hover: Option<Pointer>,
 }
 
@@ -208,7 +210,7 @@ impl WallTool {
         } else {
             self.join_at(ed, p, at)
         };
-        let relation = self.lock.map(Axis::relation).or(p.auto_relation());
+        let relation = self.lock.map(|l| l.relation).or(p.auto_relation());
         // A new corner put on the wall it joins is level or plumb there as the guide says.
         let mut anchor = anchor;
         if anchor.existing.is_none()
@@ -353,6 +355,7 @@ impl WallTool {
     fn finish(&mut self) {
         *self = Self {
             hover: self.hover,
+            base: self.base,
             ..Self::default()
         };
     }
@@ -430,6 +433,14 @@ impl Tool for WallTool {
                 .into()
         } else if self.arc_end.is_some() {
             "Click a point the wall curves through".into()
+        } else if self.base.is_some() {
+            match self.lock {
+                Some(lock) => format!("{} · click the next corner or type a length", lock.hint()),
+                None => format!(
+                    "Click the next corner or type a length · {} · W: arc · Enter: finish",
+                    local_axes::BASE_KEYS
+                ),
+            }
         } else {
             "Click the next corner, drag to bend, or type a length · W: arc · Space: orientation \
              · Backspace: undo a segment · Enter: finish"
@@ -564,21 +575,30 @@ impl Tool for WallTool {
                 true
             }
             ToolKey::Backspace => self.back(ed),
-            ToolKey::X | ToolKey::Y if !self.corners.is_empty() => {
-                let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
-                self.lock = if self.lock == Some(axis) {
-                    None
-                } else {
-                    Some(axis)
-                };
-                true
-            }
-            _ => false,
+            _ => match (key.axis(), self.last()) {
+                (Some(axis), Some(last)) => {
+                    self.lock = DrawLock::toggle(self.lock, axis, self.base, last);
+                    true
+                }
+                _ => false,
+            },
         }
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.last()?, self.lock?))
+        Some((self.last()?, self.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        DrawLock::dirs(self.lock, self.base)
+    }
+
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        self.base = base.map(|b| b.relating(b.of_wall));
+    }
+
+    fn follows_base(&self) -> bool {
+        DrawLock::follows(self.lock, self.base)
     }
 
     fn editor_preview(&self, ed: &Editor) -> Vec<SketchItem> {

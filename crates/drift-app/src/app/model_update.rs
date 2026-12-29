@@ -192,32 +192,30 @@ impl DriftApp {
                 ui.set_width((window.x - 64.0).clamp(280.0, 460.0));
                 theme::dialog_title(ui, "Update 3D views", false);
                 let most = (window.y - 150.0).max(80.0);
-                ui.spacing_mut().scroll.floating = false;
-                egui::ScrollArea::vertical()
-                    .max_height(most)
-                    .show(ui, |ui| {
-                        ui.label(format!("From {}.", ask.file.name));
-                        if models.len() > 1 {
-                            ui.horizontal(|ui| {
-                                ui.label("Views of");
-                                model_menu(ui, &models, &mut which);
-                            });
-                        } else if !was_file.eq_ignore_ascii_case(&ask.file.name) {
-                            theme::hint(ui, &format!("The views were drawn from {was_file}."));
-                        }
+                let area = egui::ScrollArea::vertical().max_height(most);
+                theme::scroll(ui, area, |ui| {
+                    ui.label(format!("From {}.", ask.file.name));
+                    if models.len() > 1 {
                         ui.horizontal(|ui| {
-                            ui.label("File's unit");
-                            unit_menu(ui, &mut unit_mm);
+                            ui.label("Views of");
+                            model_menu(ui, &models, &mut which);
                         });
-                        match &ask.plan {
-                            Some((_, Ok(plan))) => comes_to(ui, plan, same_file),
-                            Some((_, Err(e))) => {
-                                let red = ui.visuals().error_fg_color;
-                                ui.colored_label(red, format!("The views can't be updated: {e}."));
-                            }
-                            None => {}
-                        }
+                    } else if !was_file.eq_ignore_ascii_case(&ask.file.name) {
+                        theme::hint(ui, &format!("The views were drawn from {was_file}."));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("File's unit");
+                        unit_menu(ui, &mut unit_mm);
                     });
+                    match &ask.plan {
+                        Some((_, Ok(plan))) => comes_to(ui, plan, same_file),
+                        Some((_, Err(e))) => {
+                            let red = ui.visuals().error_fg_color;
+                            ui.colored_label(red, format!("The views can't be updated: {e}."));
+                        }
+                        None => {}
+                    }
+                });
                 let report = match &ask.plan {
                     Some((_, Ok(plan))) => Some(&plan.report),
                     _ => None,

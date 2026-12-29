@@ -14,6 +14,8 @@ use super::*;
 mod annotation_scale;
 /// Commands: the palette, the menus, repeat-last, view keys, dialogs over the canvas.
 mod commands;
+/// Every way of setting the coordinate base, and of moving and drawing with it.
+mod coordinate_base;
 /// Dimensions and the solver: dimension a line, change it, drag it.
 mod dimensions;
 /// Drawing: closing a loop keeps its relations; snap markers, with an axis lock too.

@@ -129,9 +129,8 @@ impl DriftApp {
                 }
                 ui.label(format!("Found {}.", found.join(" and ")));
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
+                theme::scroll(ui, egui::ScrollArea::vertical()
+                    .max_height(320.0), |ui| {
                         for (k, issue) in issues.iter().take(LISTED).enumerate() {
                             ui.push_id(k, |ui| {
                                 ui.horizontal(|ui| {

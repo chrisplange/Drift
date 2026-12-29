@@ -57,6 +57,7 @@ pub(super) enum Key {
     Opening(OpeningId),
     Offset(OffsetId),
     Array(ArrayId),
+    ArrayKinds(ArrayId),
     LinkedView(LinkedViewId),
     Link(LinkId),
 }
@@ -111,6 +112,7 @@ pub(super) enum Record {
     Opening(Box<Opening>),
     Offset(Box<Offset>),
     Array(Box<Array>),
+    ArrayKinds(Box<ArrayKinds>),
     LinkedView(Box<LinkedView>),
     Link(Box<crate::Link>),
 }
@@ -157,6 +159,14 @@ impl Record {
                 std::mem::size_of_val(a.source.as_slice())
                     + std::mem::size_of_val(a.blocks.as_slice())
                     + pairs * size_of::<((u32, EntityId), EntityId)>()
+            }
+            Record::ArrayKinds(k) => {
+                let each = size_of::<(crate::ArrayKind, crate::ArrayWas)>();
+                let lists = k.0.values().map(|was| {
+                    std::mem::size_of_val(was.layout.path())
+                        + std::mem::size_of_val(was.dims.as_slice())
+                });
+                k.0.len() * each + lists.sum::<usize>()
             }
             Record::OnlyIn(views) => set(views),
             Record::View(v) => {
@@ -248,6 +258,7 @@ impl Record {
             Record::Opening(b) => size_of_val(&**b),
             Record::Offset(b) => size_of_val(&**b),
             Record::Array(b) => size_of_val(&**b),
+            Record::ArrayKinds(b) => size_of_val(&**b),
             Record::LinkedView(b) => size_of_val(&**b),
             Record::Link(b) => size_of_val(&**b),
             _ => 0,
@@ -1103,6 +1114,12 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Array),
+            Key::ArrayKinds(id) => self
+                .array_kinds
+                .get(&id)
+                .cloned()
+                .map(Box::new)
+                .map(Record::ArrayKinds),
             Key::LinkedView(id) => self
                 .linked_views
                 .get(&id)
@@ -1415,6 +1432,12 @@ impl Document {
             (Key::Array(id), _) => {
                 self.arrays.remove(&id);
             }
+            (Key::ArrayKinds(id), Some(Record::ArrayKinds(k))) => {
+                self.array_kinds.insert(id, *k);
+            }
+            (Key::ArrayKinds(id), _) => {
+                self.array_kinds.remove(&id);
+            }
             (Key::LinkedView(id), Some(Record::LinkedView(v))) => {
                 self.linked_views.insert(id, *v);
             }
@@ -1501,6 +1524,7 @@ impl Document {
         keys.extend(self.openings.keys().map(|id| Key::Opening(*id)));
         keys.extend(self.offsets.keys().map(|id| Key::Offset(*id)));
         keys.extend(self.arrays.keys().map(|id| Key::Array(*id)));
+        keys.extend(self.array_kinds.keys().map(|id| Key::ArrayKinds(*id)));
         keys.extend(self.linked_views.keys().map(|id| Key::LinkedView(*id)));
         keys.extend(self.links.ids().map(Key::Link));
         keys

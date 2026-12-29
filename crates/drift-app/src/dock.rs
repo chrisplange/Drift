@@ -123,13 +123,20 @@ pub struct Layout {
     pub low: [Option<Panel>; 2],
     /// The kept panel's share of its dock's height.
     pub share: [f32; 2],
+    /// Whether each dock's kept panel is folded to its header, the tabs under it taking the
+    /// rest of the dock. (A dock too short for two shows it as a tab, open.)
+    pub shut: [bool; 2],
     /// Whether each dock is showing its kept panel over its tabs just now (it has the
     /// height): set as the docks are drawn, not saved.
     pub stacked: [bool; 2],
 }
 
 /// The kept panel's share of its dock's height until its divider is dragged.
-pub const TOP_SHARE: f32 = 0.52;
+pub const TOP_SHARE: f32 = 0.42;
+
+/// What [`TOP_SHARE`] was at first. The share is saved whether or not the divider was
+/// dragged, so a saved one that is just this is the old default, not the user's choice.
+const OLD_TOP_SHARE: f32 = 0.52;
 
 impl Default for Layout {
     /// Everything in the right dock: the inspector kept above the other panels' tabs, the
@@ -149,6 +156,7 @@ impl Default for Layout {
             top: [None, Some(Panel::Inspector)],
             low: [None, Some(Panel::Layers)],
             share: [TOP_SHARE; 2],
+            shut: [false, false],
             stacked: [false, false],
         }
     }
@@ -226,12 +234,27 @@ impl Layout {
             return;
         };
         let i = side.index();
+        self.shut[i] = false;
         if keep {
             self.top[i] = Some(p);
             self.settle_kept();
         } else if self.top[i] == Some(p) {
             self.top[i] = None;
         }
+    }
+
+    /// Fold a dock's kept panel to its header, or open it again.
+    pub fn toggle_kept(&mut self, side: Side) {
+        let i = side.index();
+        self.shut[i] = !self.shut[i] && self.kept(side).is_some();
+    }
+
+    /// Whether `p` is kept above its dock's tabs and folded to its header there.
+    pub fn is_shut(&self, p: Panel) -> bool {
+        matches!(self.place(p), Place::Dock(side)
+            if self.shut[side.index()]
+                && self.stacked[side.index()]
+                && self.kept(side) == Some(p))
     }
 
     /// The tab remembered as in front under a kept panel is one of the dock's. (A kept
@@ -245,14 +268,15 @@ impl Layout {
         }
     }
 
-    /// Whether the panel can be seen: in front in an open dock (or kept above its tabs, or
-    /// in front of those), or floating.
+    /// Whether the panel can be seen: in front in an open dock (or kept above its tabs and
+    /// not folded there, or in front of those), or floating.
     pub fn is_shown(&self, p: Panel) -> bool {
         match self.place(p) {
             Place::Dock(side) => {
                 let i = side.index();
                 let front = if self.stacked[i] && self.kept(side).is_some() {
-                    self.kept(side) == Some(p) || self.front_under(side) == Some(p)
+                    (self.kept(side) == Some(p) && !self.shut[i])
+                        || self.front_under(side) == Some(p)
                 } else {
                     self.active[i] == Some(p)
                 };
@@ -269,6 +293,9 @@ impl Layout {
         for i in 0..2 {
             if let Some(at) = self.docks[i].iter().position(|q| *q == p) {
                 self.docks[i].remove(at);
+                if self.top[i] == Some(p) {
+                    self.shut[i] = false;
+                }
                 if self.active[i] == Some(p) {
                     let next = at.min(self.docks[i].len().saturating_sub(1));
                     self.active[i] = self.docks[i].get(next).copied();
@@ -361,9 +388,20 @@ impl Layout {
         self.move_to(p, Place::Dock(self.home(p)), None);
     }
 
-    /// Bring a panel into view: in front of its dock (opening it), or back where it was if
-    /// hidden.
+    /// Bring a panel into view: [`Self::come_forward`], and open if it was folded above its
+    /// dock's tabs.
     pub fn show(&mut self, p: Panel) {
+        self.come_forward(p);
+        if let Place::Dock(side) = self.place(p)
+            && self.kept(side) == Some(p)
+        {
+            self.shut[side.index()] = false;
+        }
+    }
+
+    /// Bring a panel to the front of its dock (opening the dock), or back where it was if
+    /// hidden. One folded above its dock's tabs stays folded.
+    pub fn come_forward(&mut self, p: Panel) {
         match self.place(p) {
             Place::Dock(side) => {
                 self.bring_front(p);
@@ -424,6 +462,11 @@ impl Layout {
             active(self.low[1])
         ));
         out.push(format!("dock_share={},{}", self.share[0], self.share[1]));
+        out.push(format!(
+            "dock_shut={}{}",
+            u8::from(self.shut[0]),
+            u8::from(self.shut[1])
+        ));
         let mut last: Vec<String> = self
             .last
             .iter()
@@ -514,6 +557,7 @@ impl Layout {
             top: [None, None],
             low: [None, None],
             share: [TOP_SHARE; 2],
+            shut: [false, false],
             stacked: self.stacked,
         };
         let pair = |v: &str| -> [Option<Panel>; 2] {
@@ -544,7 +588,12 @@ impl Layout {
                         if let Ok(share) = part.parse::<f32>()
                             && share.is_finite()
                         {
-                            layout.share[i] = share.clamp(0.1, 0.9);
+                            let old = (share - OLD_TOP_SHARE).abs() < 1e-4;
+                            layout.share[i] = if old {
+                                TOP_SHARE
+                            } else {
+                                share.clamp(0.1, 0.9)
+                            };
                         }
                     }
                 }
@@ -553,6 +602,10 @@ impl Layout {
                 "dock_collapsed" => {
                     let b = value.as_bytes();
                     layout.collapsed = [b.first() == Some(&b'1'), b.get(1) == Some(&b'1')];
+                }
+                "dock_shut" => {
+                    let b = value.as_bytes();
+                    layout.shut = [b.first() == Some(&b'1'), b.get(1) == Some(&b'1')];
                 }
                 "dock_weights" => {
                     for entry in value.split(',') {
@@ -651,6 +704,9 @@ impl Layout {
                 .or(Some(Panel::Layers));
         }
         layout.settle_kept();
+        for side in [Side::Left, Side::Right] {
+            layout.shut[side.index()] &= layout.kept(side).is_some();
+        }
         *self = layout;
     }
 }
@@ -873,5 +929,54 @@ mod tests {
             ("dock_right", "inspector,parameters,sheets,blocks"),
         ]);
         assert_eq!(own.kept(Side::Right), None);
+    }
+
+    #[test]
+    fn the_first_default_share_saved_is_not_taken_for_a_dragged_one() {
+        let read = |v: &str| {
+            let mut l = Layout::default();
+            l.apply(&[
+                ("dock_right", "inspector,sheets"),
+                ("dock_top", ",inspector"),
+                ("dock_share", v),
+            ]);
+            l.share
+        };
+        assert_eq!(read("0.52,0.52"), [TOP_SHARE; 2]);
+        assert_eq!(read("0.52,0.6"), [TOP_SHARE, 0.6]);
+        assert_eq!(read("0.5,0.53"), [0.5, 0.53]);
+    }
+
+    #[test]
+    fn a_kept_panel_folds_and_opens_when_asked_for() {
+        let mut l = Layout::default();
+        l.stacked[1] = true;
+        l.toggle_kept(Side::Right);
+        assert!(l.is_shut(Panel::Inspector) && !l.is_shown(Panel::Inspector));
+        assert!(l.is_shown(Panel::Layers));
+        // Saved, and read back.
+        let prefs = l.prefs();
+        let pairs: Vec<(&str, &str)> = prefs.iter().filter_map(|s| s.split_once('=')).collect();
+        let mut back = Layout::default();
+        back.stacked[1] = true;
+        back.apply(&pairs);
+        assert_eq!(back, l);
+        // Brought forward it stays folded; asked for by name it opens, not hides.
+        l.come_forward(Panel::Inspector);
+        assert!(l.is_shut(Panel::Inspector));
+        l.toggle(Panel::Inspector);
+        assert!(l.is_shown(Panel::Inspector));
+        // Another kept in its place, or itself floated and docked again, is open.
+        l.toggle_kept(Side::Right);
+        l.keep_above(Panel::Sheets, true);
+        assert!(l.is_shown(Panel::Sheets));
+        l.toggle_kept(Side::Right);
+        l.move_to(Panel::Sheets, Place::Float, None);
+        l.redock(Panel::Sheets);
+        assert!(l.is_shown(Panel::Sheets) && !l.is_shut(Panel::Sheets));
+        // A dock too short for both shows it as a tab, open.
+        let mut short = Layout::default();
+        short.toggle_kept(Side::Right);
+        assert!(!short.is_shut(Panel::Inspector) && short.is_shown(Panel::Inspector));
     }
 }

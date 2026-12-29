@@ -8,6 +8,7 @@ DXF, SVG, PDF and Illustrator (`.ai`) files, and its dialog asks how the drawing
 - **As geometry:** its lines, arcs, text, hatches and blocks become ordinary Drift geometry
   you can edit.
 
+It can also come in as a new drawing, or as [a block](07-blocks.md#insert-a-block-from-a-file).
 Either way, the dialog has the same scale controls for every format (see
 [The import dialog](#the-import-dialog)).
 
@@ -22,8 +23,7 @@ Time: about 10 minutes.
 
 1. Choose **File → Import…** and pick a PDF. **Import…** in the **Underlays** section of
    the **Layers** panel does the same, with the dialog already set to **Underlay to
-   trace**. You can also drop a PDF on Drift's window and choose **Import into this
-   drawing…**.
+   trace**. You can also drop a PDF on Drift's window.
 2. In the dialog, choose **Underlay to trace**, and the page for a PDF of several pages.
 3. Set **Drawn at** to the scale the plan was drawn at, such as **1 : 50** or
    1/4" = 1'-0". Drift suggests one where it can read it from the drawing.
@@ -99,9 +99,8 @@ switches stay as they are, and a PDF stays on the same page. You don't have to c
 
 ## Part 2: import a DXF as geometry
 
-1. Choose **File → Import…** and pick the file. Or drop a DXF on the window and choose
-   **Import into this drawing…**.
-2. In the dialog, keep **Editable geometry**. **Drawn at** is 1 : 1 for a drawing made full
+1. Choose **File → Import…** and pick the file. Or drop a DXF on the window.
+2. In the dialog, choose **Editable geometry**. **Drawn at** is 1 : 1 for a drawing made full
    size, as CAD drawings usually are; set it for one drawn at paper size. Click **Import**.
 3. The drawing is added to the open sketch, in its own units (read from the file; a file
    that doesn't say is read in your display unit).
@@ -167,18 +166,25 @@ of the drawing instead: layers, sublayers, paths, fills and text come in, cut to
 clipping masks, but images and symbols are left out, and what a mask made of text hides comes
 in whole. To have those right too, save the file again in Illustrator with that option on.
 
-1. Choose **File → Import…** and pick an SVG, PDF or `.ai` file. Or drop one on the window
-   and choose **Import into this drawing…**.
+1. Choose **File → Import…** and pick an SVG, PDF or `.ai` file. Or drop one on the window.
 2. In the import dialog, choose the options below.
 3. The status bar says what came in; a report opens if anything was left out.
 
 ### The import dialog
 
-![The import dialog for a PDF: New drawing, Editable geometry or Underlay to trace, the scale it was drawn at, and Then calibrate](../images/import-dialog.png)
+![The import dialog for a PDF: what to bring it in as, the scale it was drawn at, and Then calibrate](../images/import-dialog.png)
 
 The same dialog opens for every format. It has:
 
-- **New drawing**, **Editable geometry** (in this drawing) or **Underlay to trace**.
+- **Bring it in as**: a **New drawing**, **Editable geometry** (in this drawing), an
+  **Underlay to trace**, or, for a DWG or DXF, a **Block to place** or a **Linked block** that
+  follows the file (desktop). See [Blocks as files](07-blocks.md#blocks-as-files). A block comes
+  in at the file's own size, so the choices of scale and edges below aren't there for it.
+- **What to bring in**, for a DWG or DXF that holds more than one thing: click the **Whole
+  drawing**, one of its blocks, or, if it has 3D faces or meshes, a view drawn from them: the
+  plan, the front or the side. **All views** lays the three out together (third or first angle,
+  as in **Preferences → Experimental**). A drawing that is nothing but a mesh has no lines of its
+  own, so it starts there.
 - The **page** (an **artboard**, for an Illustrator file).
 - **Drawn at**: the scale the drawing is at on its paper. At 1:50, 1 mm on the paper is
   50 mm in the sketch. The dialog shows how big that makes it. Where it can, Drift
@@ -212,17 +218,14 @@ A DWG or DXF has no pages and no suggested scale (it is usually full size, 1 : 1
 ### Dropping a file on the window
 
 Drop a `.drift` file on Drift's window to open it; if you have already drawn something, Drift
-asks whether to **Open** it or **Insert as a block**. Drop a DWG, DXF, SVG, PDF or `.ai` file
-and Drift asks where it should go:
+asks whether to **Open** it, **Insert as a block** or **Link as a block**:
 
-![A PDF dropped on the window: Open as new drawing, or Import into this drawing…](../images/drop-dialog.png)
+![A Drift drawing dropped on another: Open, Insert as a block or Link as a block](../images/drop-dialog.png)
 
-- **Open as new drawing:** a new drawing of its own, with the file's contents as geometry.
-  The import dialog follows, set to **New drawing**, for the page, the scale and
-  calibrating. If the drawing open now has unsaved changes, Drift asks before it goes.
-- **Import into this drawing…:** the import dialog, set to **Editable geometry**; choose
-  **Underlay to trace** there to trace over it instead.
-- **Insert as a block** (DWG and DXF): see [Blocks as files](07-blocks.md#blocks-as-files).
+Drop a DWG, DXF, SVG, PDF or `.ai` file and the import dialog opens. It starts on **New
+drawing** if you haven't drawn anything yet, and on **Editable geometry** in this drawing if you
+have; choose another there. A file opened from your computer's file manager, or from a library
+folder in the Blocks panel, starts on **New drawing**. A new drawing opens in a tab of its own.
 
 **File → Open…** takes the same files, as new drawings, through the import dialog. A file that can't be read leaves
 the drawing open now as it is.
@@ -267,8 +270,8 @@ them), and curves that meet are joined into one path.
   editable geometry or as an underlay to trace, with a report of what changed.
 - Every format gets the same scale controls: **Drawn at** 1 : n, a suggested scale where
   Drift can read one, and **Then calibrate** from two points and a known distance.
-- A file dropped on the window asks whether to open it as a new drawing or import it into
-  this one; the import dialog does the rest.
+- A file dropped on the window opens the same dialog, which asks what to bring it in as and,
+  for a DWG or DXF, which part of it.
 
 ## Next
 

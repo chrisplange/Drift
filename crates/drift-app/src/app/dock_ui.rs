@@ -177,7 +177,9 @@ impl DriftApp {
     ///
     /// Asked for by a click inside another panel, it never takes that panel's place: a
     /// panel the user is working in stays in front, and one in another dock or floating
-    /// comes forward as usual (#425).
+    /// comes forward as usual (#425). A panel folded above its dock's tabs stays folded:
+    /// most of what calls this is a pick, and the fold would be undone at each one (see
+    /// [`Self::open_panel`]).
     pub(crate) fn show_panel(&mut self, p: Panel) {
         if let Some(from) = self.dock_view.in_panel
             && from != p
@@ -194,13 +196,22 @@ impl DriftApp {
             }
         }
         self.dock_view.hide_all = false;
-        self.layout.show(p);
+        self.layout.come_forward(p);
+    }
+
+    /// [`Self::show_panel`] for a command that needs the panel's contents in sight: open,
+    /// if it was folded above its dock's tabs.
+    pub(crate) fn open_panel(&mut self, p: Panel) {
+        self.show_panel(p);
+        if self.layout.is_shut(p) {
+            self.layout.show(p);
+        }
     }
 
     /// Show or hide a panel (Ctrl+L for the layers).
     pub(crate) fn toggle_panel(&mut self, p: Panel) {
         if self.dock_view.hide_all {
-            self.show_panel(p);
+            self.open_panel(p);
         } else {
             self.layout.toggle(p);
         }
@@ -257,7 +268,9 @@ impl DriftApp {
             // to. What was cut off when nothing is held widens the dock to fit.
             let cut = |p: Panel| self.dock_view.overflow.get(&p).copied().unwrap_or(0.0);
             let over = match kept {
-                Some(kept) => cut(kept).max(cut(under)),
+                // (Folded, what it holds takes no width.)
+                Some(kept) if !self.layout.shut[i] => cut(kept).max(cut(under)),
+                Some(_) => cut(under),
                 None => cut(front),
             };
             let needs = &mut self.dock_view.dock_needs[i];
@@ -303,13 +316,19 @@ impl DriftApp {
     }
 
     /// A dock with the height for it: its kept panel under a header of its own, a divider
-    /// to drag, then the other panels' tabs and the one in front of them.
+    /// to drag, then the other panels' tabs and the one in front of them. Folded, the kept
+    /// panel is just its header, and the tabs have the rest.
     fn stacked_dock(&mut self, ui: &mut egui::Ui, side: Side, kept: Panel) {
         let i = side.index();
         let tabs = self.layout.tabs_under(side);
         let Some(under) = self.layout.front_under(side) else {
             return;
         };
+        if self.layout.shut[i] {
+            self.kept_header(ui, side, kept);
+            self.under_tabs(ui, side, &tabs, under);
+            return;
+        }
         let room = ui.available_height() - DIVIDER;
         let most = (room - MIN_PART - TAB_BAR).max(MIN_PART);
         let above = (room * self.layout.share[i]).clamp(MIN_PART, most).floor();
@@ -323,7 +342,7 @@ impl DriftApp {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         part.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.kept_header(&mut part, kept);
+        self.kept_header(&mut part, side, kept);
         egui::Frame::new()
             .inner_margin(BODY_MARGIN)
             .show(&mut part, |ui| self.panel_body(ui, kept));
@@ -351,8 +370,12 @@ impl DriftApp {
             let to = (above + response.drag_delta().y).clamp(MIN_PART, most);
             self.layout.share[i] = to / room;
         }
-        // The other panels, as tabs.
-        if !self.tab_bar(ui, side, &tabs, under) {
+        self.under_tabs(ui, side, &tabs, under);
+    }
+
+    /// Under a dock's kept panel: the other panels, as tabs, and the one in front of them.
+    fn under_tabs(&mut self, ui: &mut egui::Ui, side: Side, tabs: &[Panel], under: Panel) {
+        if !self.tab_bar(ui, side, tabs, under) {
             front_title(ui, under);
         }
         egui::Frame::new()
@@ -360,12 +383,25 @@ impl DriftApp {
             .show(ui, |ui| self.panel_body(ui, under));
     }
 
-    /// The header of a dock's kept panel: its icon and name, and its menu.
-    fn kept_header(&mut self, ui: &mut egui::Ui, p: Panel) {
-        let (row, _) = ui.allocate_exact_size(
+    /// The header of a dock's kept panel: its icon and name, a chevron (click the header to
+    /// fold the panel or open it, as a floating one's), and its menu.
+    fn kept_header(&mut self, ui: &mut egui::Ui, side: Side, p: Panel) {
+        let open = !self.layout.shut[side.index()];
+        let (row, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), TAB_BAR),
-            egui::Sense::hover(),
+            egui::Sense::click(),
         );
+        let act = if open { "Fold" } else { "Open" };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("{act} {}", p.title()),
+            )
+        });
+        if response.clicked() {
+            self.layout.toggle_kept(side);
+        }
         let n = theme::neutrals(ui.visuals().dark_mode);
         ui.painter().hline(
             row.x_range(),
@@ -381,13 +417,29 @@ impl DriftApp {
             glyph(p),
             n.text,
         );
-        ui.painter().text(
+        let title = ui.painter().text(
             egui::pos2(row.left() + 6.0 + 30.0, row.center().y),
             egui::Align2::LEFT_CENTER,
             p.title(),
             egui::FontId::new(theme::size::BODY, theme::bold()),
             n.text,
         );
+        let chevron = if response.hovered() {
+            n.text
+        } else {
+            n.secondary
+        };
+        theme::chevron(
+            ui.painter(),
+            egui::pos2(title.right() + 10.0, row.center().y),
+            open,
+            chevron,
+        );
+        response.on_hover_text(if open {
+            "Click to fold: the panels under it get the height"
+        } else {
+            "Click to open"
+        });
         let more = egui::Rect::from_center_size(
             egui::pos2(row.right() - 20.0, row.center().y),
             egui::Vec2::splat(24.0),
@@ -715,8 +767,7 @@ impl DriftApp {
                     p.title().to_owned()
                 });
                 if response.clicked() {
-                    self.layout.bring_front(p);
-                    self.layout.collapsed[i] = false;
+                    self.layout.show(p);
                 }
                 response.context_menu(|ui| self.panel_menu(ui, p));
             }
@@ -1285,7 +1336,7 @@ impl DriftApp {
         } else {
             ui.visuals().panel_fill
         };
-        theme::fade_bottom(ui, output, behind);
+        theme::fade_bottom(ui, output, behind, theme::PANE_MARGIN);
         self.dock_view.content.insert(p, output.content_size.y);
         // Wider than it is shown (scrolled only up and down, the rest is cut off). The area
         // takes in the pane's right margin (see `theme::pane_scroll`), which the Inspector
@@ -1305,6 +1356,12 @@ impl DriftApp {
         if let Some(h) = self.dock_view.content.get_mut(&p) {
             *h += height;
         }
+    }
+
+    /// How tall what a panel holds was when last drawn.
+    #[cfg(test)]
+    pub(crate) fn panel_height_held(&self, p: Panel) -> f32 {
+        self.dock_view.content.get(&p).copied().unwrap_or(0.0)
     }
 
     /// How a stack's panels share `room`: a folded one just its header, and the open ones

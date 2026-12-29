@@ -238,6 +238,47 @@ fn block_copies_are_arrayed_and_go_back_when_moved_alone() {
     assert!(!ed.doc.has_arrays());
 }
 
+/// An array's source door changed to another size: its copies are of that size too. One of
+/// the copies isn't changed by itself, and nothing is left behind of trying.
+#[test]
+fn an_arrays_doors_change_size_with_their_source() {
+    use crate::library::entry;
+    let mut ed = Editor::default();
+    let size = |name: &str| entry(name).unwrap();
+    ed.place_library(size("Door – Single Swing – 36\""), DVec2::ZERO, 0.0, false);
+    let door = ed.doc.instances().next().unwrap().0;
+    let draft = ed.array_draft(&[], &[door], row(3.0, 2000.0), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    let blocks = |ed: &Editor| -> std::collections::BTreeSet<_> {
+        ed.doc.instances().map(|(_, i)| i.block).collect()
+    };
+    ed.selected_instances = [door].into();
+    one_step(&mut ed, |ed| {
+        ed.replace_with_library(size("Door – Single Swing – 28\""))
+    });
+    assert_eq!(ed.doc.instances().count(), 3);
+    let narrow = ed.doc.block_named("Door – Single Swing – 28\"").unwrap();
+    assert_eq!(blocks(&ed), [narrow].into());
+    assert!(up_to_date(&ed));
+    let copy = ed.doc.array(id).unwrap().made.blocks[&(1, door)];
+    let before = ed.doc.clone();
+    let steps = ed.history.undo_depth();
+    ed.selected_instances = [copy].into();
+    ed.replace_with_library(size("Door – Single Swing – 32\""));
+    assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
+    assert_eq!(blocks(&ed), [narrow].into());
+    assert!(ed.doc == before, "a block no copy shows was added");
+    assert_eq!(ed.history.undo_depth(), steps);
+    // Picked whole, they all change.
+    ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+    one_step(&mut ed, |ed| {
+        ed.replace_with_library(size("Door – Single Swing – 32\""))
+    });
+    let wider = ed.doc.block_named("Door – Single Swing – 32\"").unwrap();
+    assert_eq!(blocks(&ed), [wider].into());
+    assert!(up_to_date(&ed));
+}
+
 #[test]
 fn moved_whole_it_takes_its_center_along_and_alone_the_source_doesnt() {
     let mut ed = Editor::default();

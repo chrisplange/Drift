@@ -215,20 +215,22 @@ impl DriftApp {
     pub(crate) fn toolbar(&mut self, ui: &mut egui::Ui, layout: RailLayout) {
         ui.spacing_mut().item_spacing.y = 0.0;
         // The rail's right edge: where its flyouts and tooltips start.
-        let edge = ui.max_rect().right() + f32::from(layout.margin());
+        // (Its scroll bar is in the margin: the tiles fill the rest.)
+        let margin = f32::from(layout.margin());
+        let edge = ui.max_rect().right() + margin;
         let room = (ui.available_height() - FOOT).max(0.0);
         // On a sheet, the rail holds what can be done on paper.
         if self.drawing.view.sheet_preview {
             // (Scrolled when the window is too short for all of it, as the model's is.)
-            let output = egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .id_salt("sheet_rail")
                 .max_height(room)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    self.sheet_rail(ui, layout.names, edge);
-                });
-            theme::fade_bottom(ui, &output, ui.visuals().panel_fill);
+                .auto_shrink([false, false]);
+            let output = theme::margin_scroll(ui, area, margin, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.sheet_rail(ui, layout.names, edge);
+            });
+            theme::fade_bottom(ui, &output, ui.visuals().panel_fill, margin);
             self.rail_foot(ui, edge);
             return;
         }
@@ -236,18 +238,18 @@ impl DriftApp {
         let caption = layout.names.then(|| caption_height(ui));
         let room = (room - self.rail_back_room(caption)).max(0.0);
         let mut picked = None;
-        let output = egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .max_height(room)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                picked = if layout.names {
-                    self.rail_rows(ui, room, edge)
-                } else {
-                    self.rail_tiles(ui, layout, edge)
-                };
-            });
-        theme::fade_bottom(ui, &output, ui.visuals().panel_fill);
+            .auto_shrink([false, false]);
+        let output = theme::margin_scroll(ui, area, margin, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            picked = if layout.names {
+                self.rail_rows(ui, room, edge)
+            } else {
+                self.rail_tiles(ui, layout, edge)
+            };
+        });
+        theme::fade_bottom(ui, &output, ui.visuals().panel_fill, margin);
         if self.rail_back(ui, layout.names, edge) {
             picked = Some(Command::BackToSheet);
         }

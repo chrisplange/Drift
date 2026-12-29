@@ -133,7 +133,7 @@ impl DriftApp {
             self.drawing.view.view_set = None;
             self.drawing.picked_view = Some(view);
             self.drawing.view.sheet_thing_hit = None;
-            self.show_panel(crate::dock::Panel::Inspector);
+            self.open_panel(crate::dock::Panel::Inspector);
             ui.close();
         }
         ui.separator();

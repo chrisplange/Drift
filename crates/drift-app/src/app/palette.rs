@@ -62,6 +62,7 @@ impl DriftApp {
             ViewFlag::SheetGuides => &mut self.show_sheet_guides,
             ViewFlag::Centrelines => &mut self.show_wall_centrelines,
             ViewFlag::AutoRelations => &mut self.drawing.editor.prefs.auto_relations,
+            ViewFlag::PickChains => &mut self.drawing.editor.prefs.pick_chains,
             ViewFlag::AutoMerge => &mut self.drawing.editor.prefs.auto_merge,
         }
     }
@@ -254,6 +255,9 @@ impl DriftApp {
                 let state = if self.object_snaps() { "on" } else { "off" };
                 self.set_status(format!("Object snaps {state}"), false, now);
             }
+            Command::Toggle(ViewFlag::PickChains) => {
+                self.set_pick_chains(!self.drawing.editor.prefs.pick_chains, now);
+            }
             Command::Toggle(f) => {
                 let v = self.flag(f);
                 *v = !*v;
@@ -359,7 +363,9 @@ impl DriftApp {
             Command::OtherAngle => self.dimension_other_angle(now),
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
+            Command::EvenCurvature => self.even_curvature(now),
             Command::GridSystem => self.open_grid_system(),
+            Command::MakeGridLines => self.make_picked_grid_lines(now),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),
             Command::HideAnnotations => {
@@ -514,10 +520,10 @@ impl DriftApp {
             Command::Scale => self.start_transform(ToolKey::Scale, now),
             Command::Array(circular) => {
                 self.arrays.open(circular);
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
             }
             Command::PathArray => {
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
                 self.start_path_array(now);
             }
             Command::SaveOption(whole) => {
@@ -525,7 +531,7 @@ impl DriftApp {
                 self.drawing
                     .editor
                     .save_option(&format!("Option {n}"), whole);
-                self.show_panel(Panel::Parameters);
+                self.open_panel(Panel::Parameters);
             }
             Command::ApplyOption(id) => {
                 if let Err(e) = self.drawing.editor.apply_variant(id) {
@@ -639,10 +645,8 @@ impl DriftApp {
             ToolKey::Scale => self.drawing.view.pointer,
             _ => self.drawing.view.pointer.or(self.drawing.view.last_pointer),
         };
-        if !self
-            .tool
-            .key(key, pointer.as_ref(), &mut self.drawing.editor)
-        {
+        // (As the keys do, so that a move follows the coordinate base.)
+        if !self.tool_modal_key_at(key, pointer) {
             let text = match key {
                 ToolKey::G => "Move: point at the canvas and press G".to_owned(),
                 ToolKey::Scale => {

@@ -108,10 +108,11 @@ session, so the next start is fresh.
   opens as a new drawing through the import dialog.
 - **File → Open recent**: the last ten.
 - Pass a `.drift` file on the command line, or drop it on the window, to open it. Dropping
-  a DWG, DXF, SVG, PDF or `.ai` file asks where it should go: **Open as new drawing** or
-  **Import into this drawing…**; the import dialog follows either way. A `.drift`, DWG or DXF
-  file can also go in with **Insert as a block**. If several files
-  are dropped, only the first is opened. A file that can't be read leaves the drawing open
+  a DWG, DXF, SVG, PDF or `.ai` file opens the import dialog, which asks what to bring it in
+  as: a new drawing, geometry or an underlay in this one, or (a DWG or DXF) a block. A `.drift`
+  file dropped on a drawing can also go in with **Insert as a block**. If several files
+  are dropped, only the first is opened. A PNG or JPEG
+  picture is placed on the drawing in front by two clicks. A file that can't be read leaves the drawing open
   now as it is.
   See [Dropping a file on the window](../tutorials/11-underlays-and-dxf.md#dropping-a-file-on-the-window).
 - On Windows, the installer can make `.drift` files open in Drift. On macOS, Drift opens
@@ -130,7 +131,7 @@ session, so the next start is fresh.
 | Import | DXF (ASCII), DWG | As geometry or an underlay, at a drawing scale or calibrated: **File → Import…**. DWG files saved in the AutoCAD 2000 to 2018 formats are read, and come in the same way as DXF. A DWG the reader can't
 handle gives an error and leaves the drawing as it was. See [Underlays and DXF import](../tutorials/11-underlays-and-dxf.md). Binary DXF isn't read. |
 | Import | `.drift`, DWG, DXF as a block | The whole drawing as one block, or a block in it: **File → Insert block from file…**. See [Blocks as files](../tutorials/07-blocks.md#blocks-as-files). |
-| Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
+| Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. For a DWG or DXF, **File → Import…** offers them too, to bring in as geometry, an underlay or a new drawing. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
 | Import | OBJ, STL as views on a sheet (experimental) | Turn it on in **Preferences → Experimental**. **File → Import…** asks which views and sections to draw. When the model has changed, **File → Update 3D views…** changes those views in place: dimensions and notes stay on the lines that are still there, and what can't be kept is listed before anything changes. Lines are told by where they are, so check the dimensions that matter. |
 | Import | `.drift`, DWG, DXF as a linked file (XREF) | A block that follows its file, and is drawn again when the file is saved again: **File → Link a file…**; **File → Linked files…** lists them. Desktop. See [Link a file](../tutorials/07-blocks.md#link-a-file-so-the-block-follows-it). |
 | Import | A newer version of a file already in the drawing | In the place of the old one: **Replace file…** on an underlay in the **Layers** panel ([Underlays](../tutorials/11-underlays-and-dxf.md#when-a-revised-plan-arrives)), **Replace from file…** on a block ([Blocks](../tutorials/07-blocks.md#replace-a-block-with-a-newer-version)). |

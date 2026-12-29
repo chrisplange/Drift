@@ -895,6 +895,8 @@ pub(crate) struct ViewsList {
     pub(crate) anchor: Option<ViewId>,
     /// Deleting the picked ones is waiting for a yes (some are on sheets).
     pub(crate) confirm_delete: bool,
+    /// Open the list, if it is folded, when it is next drawn.
+    pub(crate) reveal: bool,
 }
 
 impl ViewsList {
@@ -2072,21 +2074,19 @@ impl DriftApp {
                 }
             });
         });
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .show(ui, |ui| {
-                for (id, label) in &sheets {
-                    let mut on = !self.drawing.pdf_left_out.contains(id);
-                    if crate::theme::checkbox(ui, &mut on, label).changed() {
-                        if on {
-                            self.drawing.pdf_left_out.remove(id);
-                        } else {
-                            self.drawing.pdf_left_out.insert(*id);
-                        }
-                        self.drawing.output_once = false;
+        theme::scroll(ui, egui::ScrollArea::vertical().max_height(height), |ui| {
+            for (id, label) in &sheets {
+                let mut on = !self.drawing.pdf_left_out.contains(id);
+                if crate::theme::checkbox(ui, &mut on, label).changed() {
+                    if on {
+                        self.drawing.pdf_left_out.remove(id);
+                    } else {
+                        self.drawing.pdf_left_out.insert(*id);
                     }
+                    self.drawing.output_once = false;
                 }
-            });
+            }
+        });
         let left_out = &self.drawing.pdf_left_out;
         let chosen = sheets.iter().filter(|(id, _)| !left_out.contains(id));
         let chosen = chosen.count();
@@ -2370,7 +2370,7 @@ impl DriftApp {
     pub(crate) fn sheets_panel(&mut self, ui: &mut egui::Ui) {
         self.view_drag_label(ui.ctx());
         // New sheet and Add view stay put over the lists, however long those are.
-        ui.horizontal(|ui| {
+        let pinned = ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW_HEIGHT + 4.0);
             if ui.button("New sheet").clicked() {
                 self.new_sheet();
@@ -2387,10 +2387,25 @@ impl DriftApp {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         let output = theme::pane_scroll(ui, area, |ui| self.sheets_contents(ui));
         self.panel_scrolled(ui, crate::dock::Panel::Sheets, &output);
+        // (What the pane holds, for a floating stack's shares: the lists and that row.)
+        let row = pinned.response.rect.height() + ui.spacing().item_spacing.y;
+        self.panel_holds_more(crate::dock::Panel::Sheets, row);
     }
 
+    /// The two lists, sheets then views. Each folds, so a long one can give the other the
+    /// height.
     fn sheets_contents(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Sheets");
+        if theme::fold_header(ui, "sheets_list", "Sheets", true) {
+            self.sheets_section(ui);
+        } else {
+            // (No sheet is picked that isn't listed, as with a folded group's.)
+            self.settle_sheets_list(&[]);
+        }
+        // (Export and Print are in the File menu, as in other drawing apps.)
+        self.model_views_section(ui);
+    }
+
+    fn sheets_section(&mut self, ui: &mut egui::Ui) {
         // (Each sheet's label, as its tab has it, and its number and name apart.)
         let sheets: Vec<(SheetId, String, String, String)> = self
             .drawing
@@ -2596,8 +2611,6 @@ impl DriftApp {
             self.placed_view_rows(ui, *id, shown, &placed, &mut acts);
         }
         self.apply_sheet_list(ui, acts);
-        // (Export and Print are in the File menu, as in other drawing apps.)
-        self.model_views_section(ui);
     }
 
     /// The rows of the views on sheet `id`, nested under its row (`shown`: it is the sheet on
@@ -5190,12 +5203,27 @@ impl DriftApp {
         };
     }
 
+    /// Bring the Views list into sight, opening its panel and the list itself if they are
+    /// folded: for a command that makes a view, or that sends the user to the list.
+    pub(crate) fn show_views_list(&mut self) {
+        self.open_panel(crate::dock::Panel::Sheets);
+        self.drawing.views_list.reveal = true;
+    }
+
     /// The Sheets panel's Views section: every view of the model, with the sheets it is on,
     /// narrowed by the filter. Click picks one (its crop shows its grips on the canvas),
     /// Shift/Ctrl-click picks several, double-click zooms to one, and dragging the picked
     /// ones onto a sheet (its row or the paper) places them there.
     fn model_views_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Views");
+        if std::mem::take(&mut self.drawing.views_list.reveal) {
+            theme::open_fold(ui, "views_list");
+        }
+        if !theme::fold_header(ui, "views_list", "Views", true) {
+            // (Several picked are let go of, so Delete never takes views that aren't
+            // listed. The drawing's picked view stays: its crop is on the canvas.)
+            self.drawing.views_list.let_go();
+            return;
+        }
         let doc = &self.drawing.editor.doc;
         let total = doc.views().count();
         let needle = self.drawing.views_list.filter.trim().to_lowercase();

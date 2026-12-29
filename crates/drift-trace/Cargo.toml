@@ -1,0 +1,15 @@
+[package]
+name = "drift-trace"
+description = "Line images to curves for Drift: centerlines, lines, arcs and pen curves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+drift-core.workspace = true
+
+[lints]
+workspace = true

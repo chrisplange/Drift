@@ -72,6 +72,7 @@ pub(crate) enum Command {
     Import,
     ExportPdf,
     ExportSvg,
+    ExportAi,
     ExportDxf,
     ExportProfiles,
     /// Keep a file of the drawing beside it for Blender to follow, or stop.
@@ -79,6 +80,7 @@ pub(crate) enum Command {
     /// Link the drawing, and start Blender with it.
     OpenInBlender,
     ExportModelSvg,
+    ExportModelAi,
     ExportModelPdf,
     ExportPng,
     CopyPng,
@@ -158,6 +160,9 @@ pub(crate) enum Command {
     ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
+    InsertPicture,
+    PinPicture,
+    UnpinPicture,
     /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
     LinkFile,
     /// The blocks that follow files, and how they stand.
@@ -449,6 +454,10 @@ pub(crate) enum When {
     LockedOnSheet,
     ConvertibleGroup,
     Copies,
+    /// A picture picked that isn't pinned.
+    UnpinnedPicture,
+    /// A pinned picture picked.
+    PinnedPicture,
     /// Copies of one parametric block picked (and nothing else).
     TypedCopies,
     /// The drawing has a block with no copies.
@@ -542,6 +551,10 @@ impl When {
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
+            When::UnpinnedPicture | When::PinnedPicture => ed
+                .selected_underlay
+                .filter(|id| ed.is_placed_picture(*id))
+                .is_some_and(|id| ed.picture_pinned(id) == (self == When::PinnedPicture)),
             When::TypedCopies => ed.picked_parametric_block().is_some(),
             When::UnusedBlocks => !ed.unused_blocks().is_empty(),
             When::Clipboard if app.drawing.view.sheet_preview => {
@@ -620,6 +633,8 @@ impl When {
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
+            When::UnpinnedPicture => "Pick a picture that isn't pinned",
+            When::PinnedPicture => "Pick a pinned picture",
             When::TypedCopies => "Pick copies of one parametric block",
             When::UnusedBlocks => "Every block in the drawing is in use",
             When::Clipboard => "Nothing copied yet",
@@ -1291,6 +1306,17 @@ fn table() -> Vec<Spec> {
         )
         .menu("SVG…"),
         Spec::new(
+            "file.export_ai",
+            C::File,
+            K::ExportAi,
+            "Export Illustrator…",
+            "The sheets you choose, an Adobe Illustrator file each (or, with no sheets, the \
+             drawing at true size): the drawing's layers as Illustrator's layers, with paths \
+             and text to edit there",
+        )
+        .menu("Illustrator…")
+        .words("ai adobe illustrator layers vector"),
+        Spec::new(
             "file.export_dxf",
             C::File,
             K::ExportDxf,
@@ -1311,6 +1337,16 @@ fn table() -> Vec<Spec> {
              group per layer",
         )
         .menu("Model as SVG…"),
+        Spec::new(
+            "file.export_model_ai",
+            C::File,
+            K::ExportModelAi,
+            "Export model as Illustrator…",
+            "The selection (or everything that prints) at true size as an Adobe Illustrator \
+             file, a layer for each of the drawing's",
+        )
+        .menu("Model as Illustrator…")
+        .words("ai adobe illustrator layers vector"),
         Spec::new(
             "file.export_model_pdf",
             C::File,
@@ -1857,6 +1893,37 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
+        Spec::new(
+            "file.insert_picture",
+            C::File,
+            K::InsertPicture,
+            "Insert picture…",
+            "Place a PNG or JPEG picture on the drawing: click a corner, then the opposite one \
+             or type its width; Enter takes the size the file says",
+        )
+        .aliases(&["IMAGEATTACH", "IMAGE"])
+        .words("image photo png jpeg jpg raster bitmap logo place attach scan"),
+        Spec::new(
+            "modify.pin_picture",
+            C::Modify,
+            K::PinPicture,
+            "Pin picture",
+            "Hold the picked picture where it is: a click still picks it, but it can't be moved, \
+             turned, scaled, cropped or deleted, and a drag over it starts a selection box",
+        )
+        .when(When::UnpinnedPicture)
+        .aliases(&["PIN", "PN"])
+        .words("lock hold fix background image photo"),
+        Spec::new(
+            "modify.unpin_picture",
+            C::Modify,
+            K::UnpinPicture,
+            "Unpin picture",
+            "Let the picked picture move again",
+        )
+        .when(When::PinnedPicture)
+        .aliases(&["UNPIN", "UP"])
+        .words("unlock release free image photo"),
         Spec::new(
             "file.link_file",
             C::File,

@@ -130,6 +130,8 @@ const INSTANCES: usize = 2;
 const SHEETS: usize = 1;
 const VIEWS: usize = 1;
 const UNDERLAYS: usize = 1;
+/// The photo the fixture's underlay keeps as a file (54.26): two pixels, red and blue.
+const FIXTURE_JPEG: &[u8] = include_bytes!("fixtures/tiny.jpg");
 const MEASUREMENTS: usize = 1;
 
 #[test]
@@ -1359,8 +1361,23 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("underlay layer")
         );
-        let images = if version >= 33 { 1 } else { 0 };
+        // (54.26) A picture kept as the JPEG file it came as, and a crop (#755).
+        let placed = (version, addition) >= (54, 26);
+        let images = usize::from(version >= 33) + usize::from(placed);
         assert_eq!(underlay.images.len(), images, "{}", at("underlay pictures"));
+        let files = underlay.images.iter().filter(|i| i.jpeg.is_some()).count();
+        assert_eq!(files, usize::from(placed), "{}", at("underlay JPEG files"));
+        assert_eq!(underlay.crop.is_some(), placed, "{}", at("underlay crop"));
+        if placed {
+            let jpeg = &underlay.images[1];
+            assert_eq!((jpeg.width, jpeg.height), (2, 1), "{}", at("JPEG size"));
+            assert_eq!(
+                jpeg.jpeg.as_deref().map(Vec::as_slice),
+                Some(FIXTURE_JPEG),
+                "{}",
+                at("JPEG file")
+            );
+        }
         let glyphs = usize::from((version, addition) >= (43, 1));
         assert_eq!(underlay.glyphs.len(), glyphs, "{}", at("underlay text"));
         let options = if version >= 41 { 2 } else { 1 };
@@ -2234,7 +2251,17 @@ fn fixture_drawing() -> Document {
         at: DVec2::new(0.0, 3000.0),
         across: DVec2::new(100.0, 0.0),
         down: DVec2::new(0.0, -100.0),
+        jpeg: None,
     }]);
+    // (54.26) A photo beside it, kept as the JPEG file it came as, and the underlay's
+    // pictures cut to a rectangle (#755).
+    let photo = drift_io::picture::read_picture(FIXTURE_JPEG).unwrap();
+    let mut photo = photo.image(200.0);
+    photo.at += DVec2::new(200.0, 2900.0);
+    let mut images = underlay.images.to_vec();
+    images.push(photo);
+    underlay.images = std::sync::Arc::new(images);
+    underlay.crop = Some([DVec2::new(0.0, 2900.0), DVec2::new(350.0, 3000.0)]);
     // Its text, as a letter's outline (#205).
     underlay.glyphs = std::sync::Arc::new(vec![drift_core::RefPrim::Polyline(vec![
         DVec2::new(100.0, 100.0),

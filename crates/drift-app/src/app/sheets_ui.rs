@@ -26,6 +26,10 @@ pub(crate) const SVG_FILE: FileType = FileType {
     name: "SVG",
     extensions: &["svg"],
 };
+pub(crate) const AI_FILE: FileType = FileType {
+    name: "Adobe Illustrator",
+    extensions: &["ai"],
+};
 pub(crate) const DXF_FILE: FileType = FileType {
     name: "DXF",
     extensions: &["dxf"],
@@ -302,6 +306,8 @@ pub(crate) enum Output {
     Pdf,
     /// A file for each sheet.
     Svg,
+    /// An Illustrator file for each sheet.
+    Ai,
     Print,
 }
 
@@ -1223,6 +1229,34 @@ impl DriftApp {
         self.files.export(&name, SVG_FILE, text.into_bytes());
     }
 
+    /// Export an Illustrator file: with several sheets, first a dialog to choose which, a
+    /// file each; with none, the model at true size.
+    pub(crate) fn export_ai(&mut self, painter: &egui::Painter) {
+        match self.drawing.editor.doc.sheets().take(2).count() {
+            2 => self.open_output_dialog(Output::Ai),
+            0 => self.export_model_ai(painter),
+            _ => {
+                let Some(page) = self.pages(painter).into_iter().next() else {
+                    return;
+                };
+                let name = format!("{}.ai", self.file_stem());
+                self.files
+                    .export(&name, AI_FILE, drift_io::ai::write(&page));
+            }
+        }
+    }
+
+    /// Export the model (or the selection) at 1 : 1 as an Illustrator file, a layer for each
+    /// of the drawing's.
+    pub(crate) fn export_model_ai(&mut self, painter: &egui::Painter) {
+        let Some(d) = self.model_page(painter) else {
+            self.status_next = Some("Nothing to export: no geometry that prints".into());
+            return;
+        };
+        let name = format!("{}.ai", self.file_stem());
+        self.files.export(&name, AI_FILE, drift_io::ai::write(&d));
+    }
+
     /// The model at true size on a page fitted to it: the selection, or (with nothing picked)
     /// everything that prints. `None` when there is nothing to draw.
     pub(crate) fn model_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
@@ -1880,7 +1914,7 @@ impl DriftApp {
             (prompt.kind, prompt.page, prompt.fit.clone(), prompt.choice);
         let true_scale = self.true_scale_label(page);
         let (title, action) = match kind {
-            Output::Pdf | Output::Svg => ("Export PDF", "Export…"),
+            Output::Pdf | Output::Svg | Output::Ai => ("Export PDF", "Export…"),
             Output::Print => ("Print", "Print…"),
         };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1957,6 +1991,7 @@ impl DriftApp {
         let title = match kind {
             Output::Pdf => "Export PDF",
             Output::Svg => "Export SVG",
+            Output::Ai => "Export Illustrator",
             Output::Print => "Print",
         };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1981,12 +2016,14 @@ impl DriftApp {
                         );
                     });
                 }
-                if kind == Output::Svg || kind == Output::Pdf && self.export_apart {
+                if matches!(kind, Output::Svg | Output::Ai)
+                    || kind == Output::Pdf && self.export_apart
+                {
                     self.file_names_row(ui, kind);
                 }
                 theme::dialog_buttons(ui, |ui| {
                     let label = match kind {
-                        Output::Pdf | Output::Svg => "Export…",
+                        Output::Pdf | Output::Svg | Output::Ai => "Export…",
                         Output::Print => "Print…",
                     };
                     if ui
@@ -2071,7 +2108,11 @@ impl DriftApp {
         let mut pattern = std::mem::take(&mut self.drawing.output_names);
         let custom = &self.drawing.editor.doc.project().custom;
         crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern, custom);
-        let ending = if kind == Output::Svg { "svg" } else { "pdf" };
+        let ending = match kind {
+            Output::Svg => "svg",
+            Output::Ai => "ai",
+            Output::Pdf | Output::Print => "pdf",
+        };
         let names = file_names(&self.drawing.editor.doc, &pattern, &self.chosen_sheets());
         if let Some(first) = names.first() {
             let text = format!("{first}.{ending}");
@@ -2089,7 +2130,7 @@ impl DriftApp {
                 self.export_set(&painter, kind);
             }
             Output::Pdf => self.write_pdf(&painter, placement),
-            Output::Svg => self.export_set(&painter, kind),
+            Output::Svg | Output::Ai => self.export_set(&painter, kind),
             Output::Print => self.open_to_print(&painter, placement),
         }
     }
@@ -2103,6 +2144,7 @@ impl DriftApp {
         match kind {
             Output::Pdf => self.files.export(&name, PDF_FILE, bytes),
             Output::Svg => self.files.export(&name, SVG_FILE, bytes),
+            Output::Ai => self.files.export(&name, AI_FILE, bytes),
             Output::Print => self.files.open_externally(&name, &bytes),
         }
     }

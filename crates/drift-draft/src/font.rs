@@ -80,6 +80,11 @@ impl Face {
         FontRef::from_index(&self.data, self.index).ok()
     }
 
+    /// The name other programs look the face up by (`Arial-BoldMT`), if it has one.
+    pub fn postscript_name(&self) -> Option<String> {
+        postscript_name(&self.data, self.index)
+    }
+
     /// Cap height per em: text `height` (its capitals' height) over this is the font size.
     pub fn cap_ratio(&self) -> f64 {
         self.cap
@@ -123,6 +128,16 @@ impl Face {
     pub fn embeddable(&self) -> bool {
         !self.restricted && !self.collection
     }
+}
+
+/// The PostScript name of the face at `index` of a font file.
+pub fn postscript_name(data: &[u8], index: u32) -> Option<String> {
+    FontRef::from_index(data, index)
+        .ok()?
+        .localized_strings(StringId::POSTSCRIPT_NAME)
+        .english_or_first()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// The drawing's font: a regular face, and a bold one where the family has one (otherwise
@@ -194,6 +209,21 @@ pub fn cap_ratio() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_gives_its_postscript_name() {
+        let f = standard_font();
+        // (Not "LiberationSans-Regular", which no program finds.)
+        assert_eq!(
+            f.face(false).postscript_name().as_deref(),
+            Some("LiberationSans")
+        );
+        assert_eq!(
+            f.face(true).postscript_name().as_deref(),
+            Some("LiberationSans-Bold")
+        );
+        assert_eq!(postscript_name(b"not a font", 0), None);
+    }
 
     fn sans() -> Face {
         Face::new(Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec()), 0).expect("a font")

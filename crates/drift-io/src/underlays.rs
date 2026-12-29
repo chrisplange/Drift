@@ -1,7 +1,10 @@
 //! File records for underlays (format 12): placement and look, and the curves themselves in
 //! a compact form (`{"l": [x1, y1, x2, y2]}`, `{"p": [x, y, x, y, …]}`, `{"c": [x, y, r]}`,
 //! `{"a": [x, y, r, start°, sweep°]}`). Their pictures (format 33) are PNGs in base64, each
-//! with its top-left corner and the vectors along its top and down its left side.
+//! with its top-left corner and the vectors along its top and down its left side. Pictures
+//! that came as JPEG files are kept as those files, in `jpegs` (an addition, #755: an older
+//! build shows the underlay without them and keeps them), and `crop` is the rectangle an
+//! underlay's pictures are cut to.
 
 use std::sync::Arc;
 
@@ -53,6 +56,22 @@ pub(crate) struct UnderlayRecord {
     /// Its text as letter outlines (v43.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     glyphs: Vec<PrimRecord>,
+    /// Its pictures that are JPEG files, after `images` (#755).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jpegs: Vec<JpegRecord>,
+    /// The rectangle its pictures are cut to: `[x1, y1, x2, y2]`, in its own coordinates
+    /// (#755).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crop: Option<[f64; 4]>,
+}
+
+/// A picture as the JPEG file it came as, in base64.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct JpegRecord {
+    at: [f64; 2],
+    across: [f64; 2],
+    down: [f64; 2],
+    jpeg: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -171,6 +190,7 @@ pub(crate) fn underlay_record(id: UnderlayId, u: &Underlay) -> UnderlayRecord {
         images: u
             .images
             .iter()
+            .filter(|i| i.jpeg.is_none())
             .map(|i| ImageRecord {
                 at: i.at.to_array(),
                 across: i.across.to_array(),
@@ -178,6 +198,19 @@ pub(crate) fn underlay_record(id: UnderlayId, u: &Underlay) -> UnderlayRecord {
                 png: crate::fonts::base64(&encode_png(i)),
             })
             .collect(),
+        jpegs: u
+            .images
+            .iter()
+            .filter_map(|i| {
+                Some(JpegRecord {
+                    at: i.at.to_array(),
+                    across: i.across.to_array(),
+                    down: i.down.to_array(),
+                    jpeg: crate::fonts::base64(i.jpeg.as_ref()?),
+                })
+            })
+            .collect(),
+        crop: u.crop.map(|[a, b]| [a.x, a.y, b.x, b.y]),
         glyphs: prim_records(&u.glyphs),
     }
 }
@@ -238,8 +271,28 @@ pub(crate) fn parse_underlay(r: UnderlayRecord) -> Result<(UnderlayId, Underlay)
             at: DVec2::from_array(i.at),
             across: DVec2::from_array(i.across),
             down: DVec2::from_array(i.down),
+            jpeg: None,
         });
     }
+    for i in &r.jpegs {
+        let file = unbase64(&i.jpeg).ok_or_else(|| bad("jpegs"))?;
+        let (width, height, rgba) =
+            crate::picture::decode_jpeg_rgba(&file).ok_or_else(|| bad("jpegs"))?;
+        images.push(UnderlayImage {
+            width,
+            height,
+            rgba: Arc::new(rgba),
+            at: DVec2::from_array(i.at),
+            across: DVec2::from_array(i.across),
+            down: DVec2::from_array(i.down),
+            jpeg: Some(Arc::new(file)),
+        });
+    }
+    // (A crop with no area, or not of numbers, is no crop.)
+    let crop = r
+        .crop
+        .filter(|c| c.iter().all(|v| v.is_finite()) && c[0] != c[2] && c[1] != c[3])
+        .map(|c| [DVec2::new(c[0], c[1]), DVec2::new(c[2], c[3])]);
     Ok((
         id,
         Underlay {
@@ -258,6 +311,7 @@ pub(crate) fn parse_underlay(r: UnderlayRecord) -> Result<(UnderlayId, Underlay)
             locked: r.locked,
             layer: r.layer.as_deref().map(parse_layer_id).transpose()?,
             order: r.order,
+            crop,
         },
     ))
 }

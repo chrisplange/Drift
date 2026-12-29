@@ -1233,6 +1233,7 @@ dependencies = [
  "drift-io",
  "drift-platform",
  "drift-solver",
+ "drift-trace",
  "glam",
  "log",
  "proptest",

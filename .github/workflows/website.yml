@@ -50,18 +50,19 @@ jobs:
       contents: read
       deployments: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # A release event points at its tag; the site is always built from main.
           ref: ${{ github.event_name == 'release' && 'main' || '' }}
 
       # The web app, served at /app/: the full app. It opens and saves files through the
       # browser, and keeps the drawing between visits.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: trunk
       - name: Build the web app
@@ -71,7 +72,7 @@ jobs:
           --public-url /app/ --dist ../../website/public/app
 
       # The site.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -93,7 +94,7 @@ jobs:
           env.HAS_CLOUDFLARE == 'true' &&
           (github.event_name == 'release' || github.ref == 'refs/heads/main')
         continue-on-error: true # it fails harmlessly once the project exists
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -102,7 +103,7 @@ jobs:
         if: >
           env.HAS_CLOUDFLARE == 'true' &&
           (github.event_name == 'release' || github.ref == 'refs/heads/main')
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -474,3 +474,92 @@ fn a_chair_to_look_at() {
     std::fs::write(std::path::Path::new(&folder).join("chair.svg"), svg).unwrap();
     eprintln!("{} shapes: {shapes:?}", shapes.len());
 }
+
+/// Pictures to look at: each `.pgm` (binary, 8 bits) in the folder `DRIFT_TRACE_LOOK` names
+/// is traced, and what came of it written beside it as an SVG (lines red, arcs and circles
+/// blue, pen curves green, over the picture faint). `DRIFT_TRACE_DETAIL` and
+/// `DRIFT_TRACE_SMOOTHNESS` set the options.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn pictures_to_look_at() {
+    let Ok(folder) = std::env::var("DRIFT_TRACE_LOOK") else {
+        return;
+    };
+    let number = |name: &str, or: f64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let options = Options {
+        detail: number("DRIFT_TRACE_DETAIL", Options::default().detail),
+        smoothness: number("DRIFT_TRACE_SMOOTHNESS", Options::default().smoothness),
+        ..Options::default()
+    };
+    for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "pgm") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        // "P5", width, height and the most a pixel is, then the pixels.
+        let mut at = 0;
+        let mut fields = Vec::new();
+        while fields.len() < 4 {
+            while bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            let start = at;
+            while !bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            fields.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+        }
+        let (w, h): (usize, usize) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+        let luma = &bytes[at + 1..at + 1 + w * h];
+        let started = std::time::Instant::now();
+        let image = Image {
+            width: w as u32,
+            height: h as u32,
+            luma,
+        };
+        let shapes = trace(image, &options);
+        let took = started.elapsed();
+        let count = |f: fn(&Shape) -> bool| shapes.iter().filter(|s| f(s)).count();
+        eprintln!(
+            "{}: {w} × {h}, {} shapes in {took:.0?}: {} lines, {} arcs, {} circles, {} pen curves",
+            path.file_name().unwrap().to_string_lossy(),
+            shapes.len(),
+            count(|s| matches!(s, Shape::Line { .. })),
+            count(|s| matches!(s, Shape::Arc { .. })),
+            count(|s| matches!(s, Shape::Circle { .. })),
+            count(|s| matches!(s, Shape::Bezier { .. })),
+        );
+        let mut svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="100%" height="100%" fill="white"/>"#
+        );
+        for shape in &shapes {
+            let colour = match shape {
+                Shape::Line { .. } => "#d00",
+                Shape::Arc { .. } | Shape::Circle { .. } => "#06c",
+                _ => "#090",
+            };
+            let mut points = shape.flatten(0.1);
+            if matches!(shape, Shape::Circle { .. })
+                && let Some(first) = points.first().copied()
+            {
+                points.push(first);
+            }
+            let path: Vec<String> = points
+                .iter()
+                .map(|p| format!("{:.2},{:.2}", p.x, h as f64 - p.y))
+                .collect();
+            svg += &format!(
+                r#"<polyline points="{}" fill="none" stroke="{colour}" stroke-width="1"/>"#,
+                path.join(" ")
+            );
+        }
+        svg += "</svg>";
+        std::fs::write(path.with_extension("svg"), svg).unwrap();
+    }
+}

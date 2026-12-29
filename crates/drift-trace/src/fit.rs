@@ -729,14 +729,30 @@ fn pieces(points: &mut [DVec2], tol: f64, straighten: f64) -> Vec<(usize, usize,
     // are theirs alone.)
     let was = points.to_vec();
     let la = lines_and_arcs(points, tol, straighten);
-    if la.len() <= 2 {
-        return la;
-    }
+
+    // Lines and arcs that meet at a kink where the stroke has no corner aren't what was
+    // drawn (a soft, freehand bend): pen curves then, however many it takes.
+    let kinked = la.windows(2).any(|pair| {
+        let ((a0, a1, first), (b0, b1, second)) = (pair[0], pair[1]);
+        // The way a piece runs at its start (`at_start`) or its end.
+        let way = |from: usize, to: usize, piece: Piece, at_start: bool| -> DVec2 {
+            let chord = points[to] - points[from];
+            match piece {
+                Piece::Arc(sagitta) => {
+                    let turn = 2.0 * (sagitta / (chord.length() / 2.0).max(1e-9)).atan();
+                    DVec2::from_angle(if at_start { turn } else { -turn }).rotate(chord)
+                }
+                _ => chord,
+            }
+        };
+        let (out, into) = (way(a0, a1, first, false), way(b0, b1, second, true));
+        out.length() > 1e-9 && into.length() > 1e-9 && out.angle_to(into).abs() > 12f64.to_radians()
+    });
     let mut curves = Vec::new();
     let last = was.len() - 1;
     let (t1, t2) = (tangent(&was, true), tangent(&was, false));
     pen_curves(&was, 0, last, t1, t2, tol, &mut curves);
-    if !curves.is_empty() && 3 * curves.len() <= la.len() {
+    if !curves.is_empty() && (kinked || (la.len() > 2 && 3 * curves.len() <= la.len())) {
         points.copy_from_slice(&was);
         curves
     } else {

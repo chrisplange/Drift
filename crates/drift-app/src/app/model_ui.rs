@@ -29,8 +29,9 @@ use crate::*;
 pub(crate) struct PendingModel {
     pub name: String,
     model: Model,
-    /// Which file it is, for the drawing to remember, and where, for this session to.
-    file: ModelFile,
+    /// Which file it is, for the drawing to remember, and where, for this session to. (None
+    /// for one a CAD drawing holds.)
+    file: Option<ModelFile>,
     path: Option<FilePath>,
     /// What there is of it without the parts left out.
     parts: PartsShown,
@@ -89,8 +90,20 @@ pub(crate) struct PendingModel {
     /// And the cuts' lines on it.
     #[cfg(test)]
     lines: Vec<SheetCut>,
-    /// How tall the dialog was drawn last.
-    tall: f32,
+    /// Where the dialog is.
+    top: theme::DialogTop,
+    /// How tall its scrolled part has been at most, in a window of that size.
+    tallest: (egui::Vec2, f32),
+}
+
+/// Where a model comes from, and what that says of it.
+struct ModelFrom {
+    file: Option<ModelFile>,
+    path: Option<FilePath>,
+    /// The unit it starts in, in millimetres.
+    unit_mm: f64,
+    blender: bool,
+    said: Option<Beside>,
 }
 
 /// A model without the parts that are left out.
@@ -1009,22 +1022,70 @@ impl DriftApp {
         }
         let read = || {
             let said = Beside::said(bytes).transpose()?;
-            let model = Model::read(name, bytes)?;
-            let faces = Faces::new(&model.mesh);
-            let solid = Solid::new(&model.mesh, &faces);
-            Ok((said, model, faces, solid))
+            Ok((said, Model::read(name, bytes)?))
         };
         match reading(read) {
-            Ok((said, model, faces, solid)) => {
-                let mut options = Options::new(name);
-                options.angle = self.new_drawing.projection;
+            Ok((said, model)) => {
                 let blender = from_blender(name, bytes);
                 let (lo, hi) = model.mesh.bounds();
-                options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
-                if let Some(said) = said {
+                let longest = (hi - lo).max_element();
+                let from = ModelFrom {
+                    file: Some(self.located_file(ModelFile::new(name, bytes), path.as_ref())),
+                    path,
+                    unit_mm: starting_unit(longest, blender, self.model_unit),
+                    blender,
+                    said,
+                };
+                self.ask_views(name, model, from, as_.unwrap_or(ImportAs::Geometry), now);
+            }
+            Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),
+        }
+    }
+
+    /// Ask which views to draw of the 3D model a CAD drawing called `name` holds, with
+    /// `unit_mm` millimetres to one of its unit.
+    pub(crate) fn ask_model(
+        &mut self,
+        name: &str,
+        mesh: Mesh,
+        unit_mm: f64,
+        as_: ImportAs,
+        now: f64,
+    ) {
+        // (Its file isn't remembered: views are updated from OBJ and STL files only.)
+        let from = ModelFrom {
+            file: None,
+            path: None,
+            unit_mm,
+            blender: false,
+            said: None,
+        };
+        self.ask_views(name, mesh.into(), from, as_, now);
+    }
+
+    /// Ask which views of `model` to draw.
+    fn ask_views(&mut self, name: &str, model: Model, from: ModelFrom, as_: ImportAs, now: f64) {
+        let ModelFrom {
+            file,
+            path,
+            unit_mm,
+            blender,
+            said,
+        } = from;
+        let read = || {
+            let faces = Faces::new(&model.mesh);
+            let solid = Solid::new(&model.mesh, &faces);
+            Ok((faces, solid))
+        };
+        match reading(read) {
+            Ok((faces, solid)) => {
+                let mut options = Options::new(name);
+                options.angle = self.new_drawing.projection;
+                options.unit_mm = unit_mm;
+                if let Some(said) = &said {
                     (options.unit_mm, options.turn) = (said.unit_mm, said.turn);
                 }
-                let new_drawing = as_ == Some(ImportAs::NewDrawing);
+                let new_drawing = as_ == ImportAs::NewDrawing;
                 let mut patterns = PatternLibrary::default();
                 if !new_drawing {
                     patterns.update(self.drawing.editor.doc.custom_patterns());
@@ -1050,7 +1111,7 @@ impl DriftApp {
                 let clock: Clock = Box::new(|| 0.0);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
-                    file: ModelFile::new(name, bytes),
+                    file,
                     path,
                     parts: PartsShown::all(&model),
                     model,
@@ -1081,7 +1142,8 @@ impl DriftApp {
                     shown: None,
                     #[cfg(test)]
                     lines: Vec::new(),
-                    tall: 0.0,
+                    top: theme::DialogTop::default(),
+                    tallest: (egui::Vec2::ZERO, 0.0),
                 });
             }
             Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),
@@ -1225,33 +1287,48 @@ impl DriftApp {
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
-        let modal = egui::Modal::new(egui::Id::new("model_import"))
+        let modal = pending
+            .top
+            .modal(ctx, egui::Id::new("model_import"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width((window.x - 64.0).clamp(280.0, 860.0));
+                let width = (window.x - 64.0).clamp(280.0, 860.0);
+                ui.set_width(width);
                 theme::dialog_title(ui, &format!("Drawing views from {}", pending.name), false);
                 // The preview takes what a small window has left; past that, all but the title
                 // and the buttons scrolls.
                 let mut ready = false;
                 let most = (window.y - 140.0).max(80.0);
-                // (A bar that stays: a small window may cut the options off between two rows,
-                // where nothing else shows there are more.)
-                ui.spacing_mut().scroll.floating = false;
-                let output = egui::ScrollArea::vertical()
-                    .max_height(most)
-                    // (Or it takes only the room the dialog had last frame, and the dialog grows
-                    // to its height bit by bit.)
-                    .min_scrolled_height(most)
-                    .show(ui, |ui| {
+                let output = theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(most)
+                        // (Or it takes only the room the dialog had last frame, and the dialog grows
+                        // to its height bit by bit.)
+                        .min_scrolled_height(most),
+                    |ui| {
                         // (Side by side the options are short, and the pictures get the room.)
-                        let wide = ui.available_width() >= TWO_COLUMNS;
+                        let wide = width - theme::SCROLL_GUTTER >= TWO_COLUMNS;
                         let options = if wide { 420.0 } else { 480.0 };
                         let tall = (window.y - options).clamp(140.0, 420.0);
                         ready = previews(ui, &mut pending, tall, animate, units);
-                        about(ui, &mut pending, units, &off);
                         choices(ui, &mut pending, units, wide);
-                    });
-                theme::fade_bottom(ui, &output, frame.fill);
+                        // (Last, so that one coming or going moves none of the options.)
+                        notes(ui, &mut pending, &off);
+                        // It keeps the height it has had: the dialog is centered, and would
+                        // move the options under the pointer as a warning went.
+                        if !ui.is_sizing_pass() {
+                            let height = ui.min_rect().height();
+                            let kept = &mut pending.tallest;
+                            if kept.0 != window || kept.1 < height {
+                                *kept = (window, height);
+                            }
+                            let top = ui.min_rect().top();
+                            ui.expand_to_include_y(top + kept.1);
+                        }
+                    },
+                );
+                theme::fade_bottom(ui, &output, frame.fill, theme::SCROLL_GUTTER);
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Cancel").clicked() {
                         choice = Some(false);
@@ -1281,13 +1358,7 @@ impl DriftApp {
         // (A cut is one step however far it was dragged: noted once the pointer lets go.)
         // (Nor while a number is being typed, which changes it at each key.)
         pending.settle_cuts(ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused());
-        // It takes a few frames to find its height: drawn until it has, or its buttons would
-        // move from under the first click.
-        let tall = modal.response.rect.height();
-        if (tall - pending.tall).abs() > 0.5 {
-            pending.tall = tall;
-            ctx.request_repaint();
-        }
+        pending.top.drawn(ctx, modal.response.rect);
         if modal.should_close() && choice.is_none() {
             choice = Some(false);
         }
@@ -1350,10 +1421,12 @@ impl DriftApp {
         let sheet = pending.sheet.then(|| self.push_sheet());
         let doc = &mut self.drawing.editor.doc;
         let (added, _) = place(doc, &set, &pending.options, sheet, at, bare);
-        let (file, options) = (&pending.file, &pending.options);
-        pending
-            .model
-            .remember(doc, file, options, &set, (&added, at));
+        if let Some(file) = &pending.file {
+            let options = &pending.options;
+            pending
+                .model
+                .remember(doc, file, options, &set, (&added, at));
+        }
         if !pending.said {
             self.model_unit = Some(pending.options.unit_mm);
         }
@@ -1361,7 +1434,9 @@ impl DriftApp {
             // (Taken back, with a notice of its own.)
             return;
         }
-        self.model_paths.keep(&pending.file, pending.path.clone());
+        if let Some(file) = &pending.file {
+            self.model_paths.keep(file, pending.path.clone());
+        }
         let far = std::mem::take(&mut self.drawing.editor.out.far_off);
         let views = match added.views.len() {
             1 => "1 view".to_owned(),
@@ -1409,13 +1484,12 @@ fn size_said(size: drift_core::DVec3, units: drift_core::Units) -> String {
     format!("{w} × {d} × {h}{unit} (wide × deep × high)")
 }
 
-/// What needs looking at before drawing, if anything does: a size that looks wrong, with what
-/// would put it right, and what the views will lack.
-fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units, off: &[String]) {
+/// A size that looks wrong for the file's unit, with what would put it right.
+fn unit_guess(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
     let Ok(set) = pending.views() else {
         return;
     };
-    let (size, notes, count) = (set.size, set.notes.clone(), set.curve_count());
+    let size = set.size;
     let amber = theme::amber(ui.visuals().dark_mode);
     let imperial = !units.length.is_metric();
     let longest = size.max_element();
@@ -1444,6 +1518,15 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
             }
         });
     }
+}
+
+/// What needs looking at before drawing, if anything does: what the views will lack.
+fn notes(ui: &mut egui::Ui, pending: &mut PendingModel, off: &[String]) {
+    let Ok(set) = pending.views() else {
+        return;
+    };
+    let (notes, count) = (set.notes.clone(), set.curve_count());
+    let amber = theme::amber(ui.visuals().dark_mode);
     for note in &notes {
         ui.colored_label(amber, note);
     }
@@ -1506,20 +1589,20 @@ const LISTED: usize = 6;
 fn listed(ui: &mut egui::Ui, id: &str, rows: usize, mut row: impl FnMut(&mut egui::Ui, usize)) {
     ui.spacing_mut().item_spacing.y = 4.0;
     let tall = (theme::ROW_HEIGHT + 4.0) * (rows.min(LISTED) as f32 + 0.5);
-    egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(tall)
         // (Half a row more shows there are others.)
         .min_scrolled_height(tall)
-        .auto_shrink([false, true])
-        .show_rows(ui, theme::ROW_HEIGHT, rows, |ui, seen| {
-            for i in seen {
-                ui.horizontal(|ui| {
-                    ui.set_height(theme::ROW_HEIGHT);
-                    row(ui, i);
-                });
-            }
-        });
+        .auto_shrink([false, true]);
+    theme::scroll_rows(ui, area, theme::ROW_HEIGHT, rows, |ui, seen| {
+        for i in seen {
+            ui.horizontal(|ui| {
+                ui.set_height(theme::ROW_HEIGHT);
+                row(ui, i);
+            });
+        }
+    });
 }
 
 /// A name from the file as a list has it: no longer than the list is wide.
@@ -1649,6 +1732,7 @@ fn model_choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_cor
             });
         followed(menu.response).on_hover_text("OBJ and STL files don't say what unit they are in");
     });
+    unit_guess(ui, pending, units);
     labelled(ui, "Make front", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -1671,6 +1755,16 @@ fn sheet_choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
     theme::section(ui, "Sheet");
     let sheet = "Put the views on a new sheet";
     followed(theme::checkbox(ui, &mut pending.sheet, sheet));
+    labelled(ui, "Into", |ui| {
+        let into = [(true, "New drawing"), (false, "This drawing")];
+        ui.allocate_ui(egui::vec2(220.0, theme::ROW_HEIGHT), |ui| {
+            if let Some(new) = theme::segmented(ui, pending.new_drawing, &into) {
+                pending.new_drawing = new;
+                // (The page shown is that drawing's.)
+                pending.page = None;
+            }
+        });
+    });
     labelled(ui, "Layout", |ui| {
         let angles = [(Angle::Third, "Third angle"), (Angle::First, "First angle")];
         ui.allocate_ui(egui::vec2(220.0, theme::ROW_HEIGHT), |ui| {

@@ -60,6 +60,19 @@ impl Document {
         Ok(())
     }
 
+    /// What array `id` last was as each other kind it has been.
+    pub fn array_kinds(&self, id: ArrayId) -> Option<&ArrayKinds> {
+        self.array_kinds.get(&id)
+    }
+
+    /// Keep what array `id` was as other kinds.
+    pub fn set_array_kinds(&mut self, id: ArrayId, kinds: ArrayKinds) {
+        if self.arrays.contains_key(&id) && self.array_kinds.get(&id) != Some(&kinds) {
+            self.touch_key(Key::ArrayKinds(id));
+            self.array_kinds.insert(id, kinds);
+        }
+    }
+
     /// Remove the dimensions of array `id` that `which` says, by what they show.
     fn drop_array_dims(&mut self, id: ArrayId, which: impl Fn(crate::PropertyRef) -> bool) {
         let gone: Vec<crate::PropertyDimId> = (self.property_dims.iter())
@@ -74,13 +87,21 @@ impl Document {
     /// Arrays tied to point `from`, or with it for their base point, have `into`, which it was
     /// merged into. (Not tied to a point something else makes: an array could chase itself.)
     pub(super) fn retie_arrays(&mut self, from: EntityId, into: EntityId) {
+        let tied = |k: &ArrayKinds| {
+            let mut points = k.0.values().flat_map(|was| was.ties.points());
+            points.any(|p| p == from)
+        };
+        let kinds: Vec<(ArrayId, ArrayKinds)> = (self.array_kinds.iter())
+            .filter(|(_, k)| tied(k))
+            .map(|(id, k)| (*id, k.clone()))
+            .collect();
         let changed: Vec<(ArrayId, Array)> = (self.arrays.iter())
             .filter(|(_, a)| {
                 a.base == crate::ArrayBase::Point(from) || a.ties.points().any(|p| p == from)
             })
             .map(|(id, a)| (*id, a.clone()))
             .collect();
-        if changed.is_empty() {
+        if changed.is_empty() && kinds.is_empty() {
             return;
         }
         let made = self.generated().contains(&into);
@@ -96,6 +117,13 @@ impl Document {
             self.touch_key(Key::Array(id));
             self.arrays.insert(id, a);
         }
+        for (id, mut k) in kinds.into_iter().filter(|_| !made) {
+            let ties = k.0.values_mut().flat_map(|was| was.ties.each_mut());
+            for (_, to) in ties.filter(|(_, to)| **to == Some(from)) {
+                *to = Some(into);
+            }
+            self.set_array_kinds(id, k);
+        }
     }
 
     /// Remove an array's record. What it made stays, as plain geometry (Detach), unless the
@@ -104,6 +132,10 @@ impl Document {
         if self.arrays.contains_key(&id) {
             self.touch_key(Key::Array(id));
             self.arrays.remove(&id);
+            if self.array_kinds.contains_key(&id) {
+                self.touch_key(Key::ArrayKinds(id));
+                self.array_kinds.remove(&id);
+            }
             self.drop_array_dims(id, |_| true);
         }
     }

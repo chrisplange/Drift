@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use drift_core::DVec2;
-use drift_io::clip::{Clip, ClipCount, clip_paint, uncovered};
+use drift_io::clip::{Clip, ClipCount, FillRule, clip_paint, clip_painted, shows_text, uncovered};
 use drift_io::vector::{Seg, Subpath};
 use proptest::prelude::*;
 
@@ -116,7 +116,10 @@ fn paths(specs: &[PathSpec]) -> Vec<Subpath> {
 fn clip_all(painted: &[Subpath], clips: &[Vec<Subpath>], rect: (DVec2, DVec2), margin: f64) {
     let mut chain: Vec<Rc<Clip>> = vec![Rc::new(Clip::rect(rect.0, rect.1))];
     for c in clips {
-        if let Some(clip) = Clip::from_subpaths(c) {
+        for clip in [Clip::from_subpaths(c), Clip::from_subpaths_winding(c)]
+            .into_iter()
+            .flatten()
+        {
             let _ = clip.bounds();
             let _ = clip.contains(DVec2::ZERO);
             let _ = clip.covers(DVec2::new(5.0, 5.0), margin);
@@ -126,6 +129,15 @@ fn clip_all(painted: &[Subpath], clips: &[Vec<Subpath>], rect: (DVec2, DVec2), m
     let mut count = ClipCount::default();
     let (stroke, fill, clipped) = clip_paint(painted, &chain);
     count.add(clipped);
+    let _ = clip_painted(painted, &chain, true, None);
+    for rule in [FillRule::EvenOdd, FillRule::Winding] {
+        let _ = clip_painted(painted, &chain, false, Some(rule));
+    }
+    for s in painted {
+        let end = s.segs.last().map_or(s.start, Seg::end);
+        let _ = shows_text(&chain, s.start, end, DVec2::new(0.0, 5.0));
+        let _ = shows_text(&chain, end, end, end);
+    }
     for cover in &chain {
         for s in stroke.iter().chain(&fill) {
             let _ = uncovered(s, cover, margin);

@@ -19,6 +19,7 @@ use std::f64::consts::{PI, TAU};
 use drift_core::tolerance;
 use drift_core::{DVec2, LineType, LineWeight, Rgb, Shape, TextAlign};
 
+use crate::clip::{FillRule, winding_rings};
 use crate::dxf_import::{DxfEntity, DxfHatch, DxfImport, DxfLayer, DxfText};
 
 /// How a path is outlined: colour, width and dashes (paper mm).
@@ -85,6 +86,8 @@ pub struct Painted {
     pub subpaths: Vec<Subpath>,
     pub stroke: Option<Stroke>,
     pub fill: Option<Rgb>,
+    /// Which of its subpaths are holes in the fill.
+    pub fill_rule: FillRule,
     /// How opaque the fill is, 0–1.
     pub fill_opacity: f64,
 }
@@ -168,6 +171,9 @@ impl Artwork {
                 c.hidden,
                 plural(c.hidden)
             ));
+        }
+        if c.texts > 0 {
+            parts.push(format!("{} text{} left out", c.texts, plural(c.texts)));
         }
         if !parts.is_empty() {
             self.note(format!("Clipping is applied: {}", parts.join(", ")));
@@ -255,6 +261,8 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
             }
         })
         .collect();
+    // (Edges looked at, over all the file's fills: some two seconds' work.)
+    let mut budget = 40_000_000;
     for p in &art.paths {
         let scaled: Vec<Subpath> = p.subpaths.iter().map(|s| scale_subpath(s, k)).collect();
         if let Some(stroke) = &p.stroke {
@@ -273,7 +281,7 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
             }
         }
         if let Some(color) = p.fill {
-            for loops in fill_islands(&scaled) {
+            for loops in fill_islands(&scaled, p.fill_rule, &mut budget) {
                 out.hatches.push(DxfHatch {
                     layer: p.layer.clone(),
                     loops,
@@ -289,6 +297,12 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
                 });
             }
         }
+    }
+    if budget == 0 {
+        out.notes.push(
+            "Some fills have too many outlines to tell their holes by the file's rule: check them"
+                .into(),
+        );
     }
     for t in &art.texts {
         if t.text.trim().is_empty() {
@@ -709,9 +723,11 @@ fn line_type_of(dashes: &[f64]) -> Option<LineType> {
 }
 
 /// The fill of a path as islands: each loop that isn't inside another (or is inside an even
-/// number), with the loops directly inside it as its holes. A fill closes open subpaths.
-fn fill_islands(subpaths: &[Subpath]) -> Vec<Vec<Vec<Shape>>> {
-    let loops: Vec<(Vec<Shape>, Vec<DVec2>)> = subpaths
+/// number), with the loops directly inside it as its holes. By the winding rule, only a loop
+/// that runs the other way round is a hole, and one with the fill on both sides is nothing. A
+/// fill closes open subpaths.
+fn fill_islands(subpaths: &[Subpath], rule: FillRule, budget: &mut usize) -> Vec<Vec<Vec<Shape>>> {
+    let mut loops: Vec<(Vec<Shape>, Vec<DVec2>)> = subpaths
         .iter()
         .filter(|s| !s.segs.is_empty())
         .map(|s| {
@@ -724,6 +740,17 @@ fn fill_islands(subpaths: &[Subpath]) -> Vec<Vec<Vec<Shape>>> {
         })
         .filter(|(shapes, _)| !shapes.is_empty())
         .collect();
+    // By the winding rule: which are filled, and a point in each.
+    let mut kinds: Vec<(bool, DVec2)> = Vec::new();
+    if rule == FillRule::Winding
+        && loops.len() > 1
+        && let Some(all) =
+            winding_rings(loops.iter().map(|(_, poly)| poly.clone()).collect(), budget)
+    {
+        let mut kept = all.iter();
+        loops.retain(|_| kept.next().is_none_or(Option::is_some));
+        kinds = all.into_iter().flatten().collect();
+    }
     // How many other loops each one is inside (its first corner, tested against the loops
     // whose bounds hold it).
     let boxes = drift_geom::BoxIndex::new(loops.iter().map(|(_, poly)| {
@@ -733,7 +760,8 @@ fn fill_islands(subpaths: &[Subpath]) -> Vec<Vec<Vec<Shape>>> {
     }));
     let parents: Vec<Vec<usize>> = (0..loops.len())
         .map(|i| {
-            let Some(&p) = loops[i].1.first() else {
+            let corner = loops[i].1.first().copied();
+            let Some(p) = kinds.get(i).map(|(_, p)| *p).or(corner) else {
                 return Vec::new();
             };
             let mut near = boxes.near(&drift_core::Bounds::from_point(p));
@@ -743,8 +771,29 @@ fn fill_islands(subpaths: &[Subpath]) -> Vec<Vec<Vec<Shape>>> {
                 .collect()
         })
         .collect();
-    // The loops directly inside each: one deeper, and inside it.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); loops.len()];
+    let mut out = Vec::new();
+    let island = |i: usize, holes: &[usize]| {
+        let all = std::iter::once(&i).chain(holes);
+        all.map(|&j| loops[j].0.clone()).collect::<Vec<_>>()
+    };
+    if !kinds.is_empty() {
+        // Each hole is in the smallest of the filled loops round it.
+        let size = |j: &usize| drift_core::polygon::area(&loops[*j].1).abs();
+        for (j, outer) in parents.iter().enumerate().filter(|(j, _)| !kinds[*j].0) {
+            let round = outer.iter().copied().filter(|&i| kinds[i].0);
+            if let Some(i) = round.min_by(|a, b| size(a).total_cmp(&size(b))) {
+                children[i].push(j);
+            }
+        }
+        out.extend(
+            (0..loops.len())
+                .filter(|&i| kinds[i].0)
+                .map(|i| island(i, &children[i])),
+        );
+        return out;
+    }
+    // The loops directly inside each: one deeper, and inside it.
     for (j, outer) in parents.iter().enumerate() {
         for &i in outer {
             if parents[i].len() + 1 == outer.len() {
@@ -752,14 +801,10 @@ fn fill_islands(subpaths: &[Subpath]) -> Vec<Vec<Vec<Shape>>> {
             }
         }
     }
-    let mut out = Vec::new();
     for i in 0..loops.len() {
-        if parents[i].len() % 2 == 1 {
-            continue;
+        if parents[i].len().is_multiple_of(2) {
+            out.push(island(i, &children[i]));
         }
-        let mut island = vec![loops[i].0.clone()];
-        island.extend(children[i].iter().map(|&j| loops[j].0.clone()));
-        out.push(island);
     }
     out
 }
@@ -1040,6 +1085,7 @@ mod tests {
                 dashes: vec![2.0, 1.0],
             }),
             fill: Some(Rgb([0, 0, 255])),
+            fill_rule: FillRule::EvenOdd,
             fill_opacity: 1.0,
         });
         let import = to_import(
@@ -1133,6 +1179,7 @@ mod tests {
                     dashes: Vec::new(),
                 }),
                 fill: None,
+                fill_rule: FillRule::EvenOdd,
                 fill_opacity: 1.0,
             });
             art.texts.push(Text {

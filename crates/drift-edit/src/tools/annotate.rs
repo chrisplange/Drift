@@ -568,23 +568,29 @@ impl Tool for OrdinateTool {
 // ---------------------------------------------------------------------------------------------
 // Section and elevation marks
 
-/// X / Y while a mark's line is being drawn: lock it to that axis, or unlock it if it
-/// already is. Not claimed before the first click.
-fn toggle_lock(lock: &mut Option<Axis>, drawing: bool, key: ToolKey) -> bool {
-    let axis = match key {
-        ToolKey::X => Axis::X,
-        ToolKey::Y => Axis::Y,
-        _ => return false,
-    };
-    if !drawing {
+/// X / Y while a mark's line is being drawn `from` a place: lock it to that axis (or along or
+/// square to the coordinate base), or unlock it if it already is. Not claimed before the first
+/// click.
+fn toggle_lock(
+    lock: &mut Option<DrawLock>,
+    base: Option<BaseAxes>,
+    from: Option<DVec2>,
+    key: ToolKey,
+) -> bool {
+    let (Some(axis), Some(from)) = (key.axis(), from) else {
         return false;
-    }
-    *lock = if *lock == Some(axis) {
-        None
-    } else {
-        Some(axis)
     };
+    *lock = DrawLock::toggle(*lock, axis, base, from);
     true
+}
+
+/// What X and Y do while a mark's line is being drawn, for its hint.
+fn lock_keys(lock: Option<DrawLock>, base: Option<BaseAxes>) -> String {
+    match (lock, base) {
+        (Some(lock), Some(_)) => lock.hint(),
+        (None, Some(_)) => local_axes::BASE_KEYS.to_owned(),
+        (_, None) => "X / Y: along an axis".to_owned(),
+    }
 }
 
 /// Two clicks: the ends of a section's cutting line, with Shift+clicks between them for the
@@ -597,7 +603,9 @@ pub struct SectionTool {
     via: Vec<DVec2>,
     hover: Option<DVec2>,
     /// X / Y: the cutting line runs along that axis.
-    lock: Option<Axis>,
+    lock: Option<DrawLock>,
+    /// The coordinate base, which X and Y follow.
+    base: Option<BaseAxes>,
 }
 
 impl SectionTool {
@@ -620,8 +628,10 @@ impl Tool for SectionTool {
 
     fn hint(&self) -> String {
         if self.first.is_some() {
-            "Click where the cutting line ends · Shift+click: a corner · X / Y: along an axis"
-                .into()
+            format!(
+                "Click where the cutting line ends · Shift+click: a corner · {}",
+                lock_keys(self.lock, self.base)
+            )
         } else {
             "Click where the section's cutting line starts".into()
         }
@@ -646,11 +656,25 @@ impl Tool for SectionTool {
             self.lock = None;
             return true;
         }
-        toggle_lock(&mut self.lock, self.first.is_some(), key)
+        let from = self.from();
+        toggle_lock(&mut self.lock, self.base, from, key)
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.from()?, self.lock?))
+        Some((self.from()?, self.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        DrawLock::dirs(self.lock, self.base)
+    }
+
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        // (A mark takes no relation.)
+        self.base = base.map(|b| b.relating(false));
+    }
+
+    fn follows_base(&self) -> bool {
+        DrawLock::follows(self.lock, self.base)
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
@@ -717,7 +741,9 @@ pub struct ElevationTool {
     at: Option<DVec2>,
     hover: Option<DVec2>,
     /// X / Y: it looks along that axis.
-    lock: Option<Axis>,
+    lock: Option<DrawLock>,
+    /// The coordinate base, which X and Y follow.
+    base: Option<BaseAxes>,
 }
 
 impl ElevationTool {
@@ -743,8 +769,10 @@ impl Tool for ElevationTool {
 
     fn hint(&self) -> String {
         if self.at.is_some() {
-            "Click towards what the elevation looks at · X / Y: along an axis · Alt: any angle"
-                .into()
+            format!(
+                "Click towards what the elevation looks at · {} · Alt: any angle",
+                lock_keys(self.lock, self.base)
+            )
         } else {
             "Click where the elevation mark goes".into()
         }
@@ -759,11 +787,24 @@ impl Tool for ElevationTool {
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
-        toggle_lock(&mut self.lock, self.at.is_some(), key)
+        toggle_lock(&mut self.lock, self.base, self.at, key)
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.at?, self.lock?))
+        Some((self.at?, self.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        DrawLock::dirs(self.lock, self.base)
+    }
+
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        // (A mark takes no relation.)
+        self.base = base.map(|b| b.relating(false));
+    }
+
+    fn follows_base(&self) -> bool {
+        DrawLock::follows(self.lock, self.base)
     }
 
     fn is_busy(&self) -> bool {
@@ -826,7 +867,9 @@ pub struct GridTool {
     first: Option<DVec2>,
     hover: Option<DVec2>,
     /// X / Y: the line runs along that axis.
-    lock: Option<Axis>,
+    lock: Option<DrawLock>,
+    /// The coordinate base, which X and Y follow.
+    base: Option<BaseAxes>,
 }
 
 impl Tool for GridTool {
@@ -836,7 +879,8 @@ impl Tool for GridTool {
 
     fn hint(&self) -> String {
         if self.first.is_some() {
-            "Click where the grid line ends · X / Y: along an axis".into()
+            let keys = lock_keys(self.lock, self.base);
+            format!("Click where the grid line ends · {keys}")
         } else {
             "Click where the grid line starts".into()
         }
@@ -853,11 +897,24 @@ impl Tool for GridTool {
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
-        toggle_lock(&mut self.lock, self.first.is_some(), key)
+        toggle_lock(&mut self.lock, self.base, self.first, key)
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.first?, self.lock?))
+        Some((self.first?, self.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        DrawLock::dirs(self.lock, self.base)
+    }
+
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        // (A mark takes no relation.)
+        self.base = base.map(|b| b.relating(false));
+    }
+
+    fn follows_base(&self) -> bool {
+        DrawLock::follows(self.lock, self.base)
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {

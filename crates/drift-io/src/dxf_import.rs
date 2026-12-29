@@ -2220,6 +2220,51 @@ impl DxfImport {
         by_name
     }
 
+    /// The block copies place under `name`, as a drawing of its own with its base point at the
+    /// origin: its curves, hatches and text, loose, to be edited or traced as any others.
+    /// What is on the layer "0" in it (the layer of whichever copy shows it) goes on the
+    /// layer of its first copy. What the drawing leaves out and says of itself isn't of the
+    /// block, so that isn't kept. None if there is no such block.
+    pub fn only_block(&self, name: &str) -> Option<DxfImport> {
+        let block = self.blocks.iter().find(|b| b.name == name)?;
+        let on = self.inserts.iter().find(|i| i.block == name);
+        let on = on.map_or("0", |i| i.layer.as_str());
+        let layer = |own: &str| if own == "0" { on } else { own }.to_owned();
+        let mut only = DxfImport {
+            entities: (block.entities.iter())
+                .map(|e| DxfEntity {
+                    layer: layer(&e.layer),
+                    ..e.clone()
+                })
+                .collect(),
+            texts: (block.texts.iter())
+                .map(|t| DxfText {
+                    layer: layer(&t.layer),
+                    ..t.clone()
+                })
+                .collect(),
+            hatches: (block.hatches.iter())
+                .map(|h| DxfHatch {
+                    layer: layer(&h.layer),
+                    ..h.clone()
+                })
+                .collect(),
+            fill_edges_construction: self.fill_edges_construction,
+            sheet_rounded: self.sheet_rounded,
+            says_unit: self.says_unit,
+            says_imperial: self.says_imperial,
+            ..Default::default()
+        };
+        let mut used: BTreeSet<&str> = BTreeSet::new();
+        used.extend(only.entities.iter().map(|e| e.layer.as_str()));
+        used.extend(only.texts.iter().map(|t| t.layer.as_str()));
+        used.extend(only.hatches.iter().map(|h| h.layer.as_str()));
+        let layers = self.layers.iter();
+        let layers = layers.filter(|l| used.iter().any(|u| u.eq_ignore_ascii_case(&l.name)));
+        only.layers = layers.cloned().collect();
+        Some(only)
+    }
+
     /// The drawing as [`read_at`] reads it at 1 : `k` times what it was read at, without
     /// reading the file again. (Block copies keep their own scales, as there.)
     pub fn scaled(mut self, k: f64) -> Self {
@@ -2824,7 +2869,11 @@ pub struct ImportReport {
 }
 
 /// Why a curve whose coordinates overflow (or aren't numbers) is left out.
-const TOO_LARGE: &str = "curves too large to draw";
+pub(crate) const TOO_LARGE: &str = "curves too large to draw";
+/// Why a fill or hatch with such a curve in its boundary is.
+pub(crate) const FILL_TOO_LARGE: &str = "fills too large to draw";
+/// Why a copy of a block placed that far off, or scaled up that much, is.
+const COPY_TOO_LARGE: &str = "block copies too large to draw";
 /// Texts with no size: a height of zero, negative or not a number (or no place to stand).
 pub(crate) const TEXT_NO_SIZE: &str = "TEXT (no size)";
 
@@ -3531,7 +3580,8 @@ fn overlaps_trimmed(
 /// Every point `add_to_document` makes for `shape` is a number within [`MAX_COORD`] (a NaN
 /// or infinite one would make a drawing that doesn't save).
 fn finite(shape: &Shape) -> bool {
-    let ok = |p: DVec2| p.abs().max_element() <= MAX_COORD;
+    // (The largest of a NaN and a number can be the number.)
+    let ok = |p: DVec2| p.is_finite() && p.abs().max_element() <= MAX_COORD;
     match *shape {
         Shape::Point(p) => ok(p),
         Shape::Line { a, b } => ok(a) && ok(b),
@@ -3559,6 +3609,12 @@ fn finite(shape: &Shape) -> bool {
         }
         Shape::Bezier { p } => p.into_iter().all(ok),
     }
+}
+
+/// Every curve of a hatch's boundary can come in ([`finite`]). Without one of them it would
+/// have no area to fill, and its seed might not be a number.
+fn hatch_finite(hatch: &DxfHatch) -> bool {
+    hatch.loops.iter().flatten().all(finite)
 }
 
 /// Points along a curve, for testing what is inside a hatch.
@@ -4041,6 +4097,10 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
     // then a fill on the outer one.
     let mut patterns = Patterns::new(doc);
     for h in &import.hatches {
+        if !hatch_finite(h) {
+            *report.skipped.entry(FILL_TOO_LARGE.into()).or_insert(0) += 1;
+            continue;
+        }
         let layer = layer_of(doc, &h.layer, &mut report);
         let Some((seed, outer)) = interior(h) else {
             *report.skipped.entry("HATCH (no area)".into()).or_insert(0) += 1;
@@ -4139,6 +4199,13 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
     let mut made: HashMap<&str, drift_core::BlockId> = HashMap::new();
     let defs = import.blocks_by_name();
     for insert in &import.inserts {
+        if !finite(&Shape::Circle {
+            center: insert.at,
+            radius: insert.scale,
+        }) {
+            *report.skipped.entry(COPY_TOO_LARGE.into()).or_insert(0) += 1;
+            continue;
+        }
         let def = defs.get(insert.block.as_str()).copied();
         let block = match made.get(insert.block.as_str()) {
             Some(b) => *b,
@@ -4146,10 +4213,16 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                 let Some(def) = def else {
                     continue;
                 };
-                let mut items: Vec<drift_core::BlockItem> = def
+                let (drawn, too_large): (Vec<&DxfEntity>, Vec<&DxfEntity>) = def
                     .entities
                     .iter()
                     .filter(|e| !matches!(e.shape, Shape::Point(_)))
+                    .partition(|e| finite(&e.shape));
+                if !too_large.is_empty() {
+                    *report.skipped.entry(TOO_LARGE.into()).or_insert(0) += too_large.len();
+                }
+                let mut items: Vec<drift_core::BlockItem> = drawn
+                    .into_iter()
                     .map(|e| drift_core::BlockItem {
                         hidden: false,
                         shape: e.shape,
@@ -4183,10 +4256,14 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                 let mut keys: Vec<Option<Option<(OnPoints, f64)>>> = vec![None; items.len()];
                 let mut fills = Vec::new();
                 for h in &def.hatches {
+                    if !hatch_finite(h) {
+                        *report.skipped.entry(FILL_TOO_LARGE.into()).or_insert(0) += 1;
+                        continue;
+                    }
                     let Some((seed, _)) = interior(h) else {
                         continue;
                     };
-                    for shape in h.loops.iter().flatten().filter(|s| finite(s)) {
+                    for shape in h.loops.iter().flatten() {
                         let mut known = items.iter().any(|it| it.shape == *shape);
                         let key = if known { None } else { key_of(shape) };
                         if let Some((a, r)) = key {
@@ -5984,5 +6061,33 @@ mod probe {
         for note in &report.notes {
             println!("  note: {note}");
         }
+    }
+
+    /// A block brought in by itself is its curves loose, with its base point at the origin;
+    /// what it has on layer 0 goes on the layer of its copy.
+    #[test]
+    fn one_block_comes_out_of_a_drawing() {
+        use crate::dxf::read;
+        use drift_core::{DVec2, Shape};
+        let text = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+            0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\nDOORS\n70\n0\n62\n1\n6\nCONTINUOUS\n\
+            0\nLAYER\n2\nWALLS\n70\n0\n62\n2\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+            0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nDOOR\n10\n5\n20\n0\n\
+            0\nLINE\n8\n0\n10\n5\n20\n0\n11\n85\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+            0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALLS\n10\n0\n20\n0\n11\n999\n21\n0\n\
+            0\nINSERT\n8\nDOORS\n2\nDOOR\n10\n400\n20\n300\n50\n90\n0\nENDSEC\n0\nEOF\n";
+        let import = read(text, 1.0).unwrap();
+        let only = import.only_block("DOOR").unwrap();
+        let shapes: Vec<Shape> = only.entities.iter().map(|e| e.shape).collect();
+        let line = Shape::Line {
+            a: DVec2::ZERO,
+            b: DVec2::new(80.0, 0.0),
+        };
+        assert_eq!(shapes, [line]);
+        assert_eq!(only.entities[0].layer, "DOORS");
+        let layers: Vec<&str> = only.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(layers, ["DOORS"]);
+        assert!(only.inserts.is_empty() && only.blocks.is_empty() && only.says_unit);
+        assert!(import.only_block("WINDOW").is_none());
     }
 }

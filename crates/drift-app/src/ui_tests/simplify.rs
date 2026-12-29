@@ -290,8 +290,8 @@ fn import_dxf(h: &mut Harness<'_, DriftApp>, test: &str, text: &str) {
     let path = dir.join("file.dxf");
     std::fs::write(&path, text).unwrap();
     super::import::drop_file(h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    h.get_by_label("Editable geometry").click();
+    h.run();
     h.get_by_label("Import").click();
     // (A frame at a time: while the passes land the canvas keeps repainting.)
     for _ in 0..4 {

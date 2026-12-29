@@ -9443,7 +9443,8 @@ fn a_locked_line_shows_what_it_is_level_with() {
     let source = v(40.0, 25.0);
     let mut p = Pointer::new(v(40.2, 9.0), TOL);
     p.sources[0] = Some(source);
-    line::steer(v(0.0, 0.0), Some(Axis::X), false, &mut p);
+    let lock = DrawLock::toggle(None, Axis::X, None, v(0.0, 0.0));
+    line::steer(v(0.0, 0.0), lock, false, &mut p);
     let g = p.guide.unwrap();
     assert_eq!((g.at, g.from[1]), (v(40.0, 0.0), Some(source)));
 }

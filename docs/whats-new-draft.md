@@ -19,6 +19,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
+- **Change the kind and back:** a row made circular and then linear again is the row it was, until
+  you close the drawing.
 - **Grids:** give a row a second direction, with its own count, spacing and angle.
 - **Arrays along a path:** copies follow lines, arcs, ellipses and pen curves, turned with them or not.
   Reshape the path and the copies move with it.
@@ -39,6 +41,10 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Text in blocks:** a whole drawing placed as a block keeps its text.
 - **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
   faces, and draws its plan, front and side.
+- **Views and blocks when you import:** a DWG or DXF asks what to bring in: the whole drawing, the
+  plan, front or side of its 3D model, or one of its blocks.
+- **One import dialog** for every way in, dropped files too: a new drawing, editable geometry, an
+  underlay, a block or a linked block.
 - **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
   keep where everything is.
 
@@ -58,11 +64,13 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
   moves what is picked into place and stores no relation. It takes over from **Flush once** and
   **Parallel once**.
-- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
-  at once; Tab takes the one curve. Single curve stays the default.
+- **Curve | Chain** on the top bar, left of the Selection filter (Shift+Alt+C): on Chain, a click lights
+  and picks all the curves joined end to end at once; Tab takes the one curve. Curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
-  tool's bar sets their scale.
+  tool's bar sets their scale. A tag where curves meet says how smoothly: G0 (a corner) to G3.
+- **Smooth** and **Even curvature** at a point where a pen curve meets another curve: the first keeps
+  the corner out (G1), the second moves the handles once until the curvature matches (G2).
 
 ## Sheets
 
@@ -92,7 +100,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
   on it.
 - **Preset styles** for dimensions, notes and view templates, to start from.
-- **Seven fonts come with Drift**, two of them hand-drawn. Three are in the browser version.
+- **Seven fonts come with Drift**, two of them hand-drawn, in the browser version too.
 
 ## Panels and settings
 
@@ -251,6 +259,24 @@ update together. Keep a copy of anything you may need in an older version.
   block of a few arcs and curves with closed areas that can be filled, says what is still
   open, and returns a picture of what it changed. `import_file` with `simplify` and the
   `simplify` tool do the same to plain curves.
+- **Lopsided blocks come in symmetric.** A manufacturer's block that was meant to be the same
+  on both sides and was drawn a little differently on each is made exactly symmetric as it is
+  inserted over the AI link: the cleaner half is kept and mirrored.
+- **One view of a manufacturer's sheet as a block.** A DWG that holds a front, a side, a plan
+  and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
+  a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
+  repair tolerance now follows the size of what is drawn, not only the size of the sheet.
+- **Reduce to outline.** `insert_file` with `outline` over the AI link turns a fitting drawn
+  with every rib of its shade, or a chair with its mesh, into its silhouette and the few
+  lines between its large parts: a block that reads at scale and fills in a click. It throws
+  drawn detail away, so it is only done when asked for.
+- **Smoother joints.** Simplify makes curves that meet a degree or two off smoothly meet
+  smoothly: an arc is fitted to the two lines it rounds, and a curve carries on from the
+  line it leaves.
+- **Blocks filled by number over the AI link.** A block's closed areas come back numbered,
+  largest first, with the numbers on the returned picture. The assistant looks, decides which
+  is the seat and which the arm pads, and fills them by number in one call; mirror twins get
+  the same fill, and `"silhouette"` makes the block hide whatever it is placed over.
 - **Files that don't say their unit** come in at the right size more often: one set up for
   imperial drawing is read in inches, `unit` says otherwise, and the result says how big it
   came in.

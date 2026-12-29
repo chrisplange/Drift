@@ -34,7 +34,7 @@ impl ModelPaths {
 
     /// (A browser gives a file's bytes and not where it is: there it is always asked for.)
     #[cfg(not(target_arch = "wasm32"))]
-    fn of(&self, name: &str, hash: u64) -> Option<&FilePath> {
+    pub(crate) fn of(&self, name: &str, hash: u64) -> Option<&FilePath> {
         self.0.get(&(name.to_owned(), hash))
     }
 }
@@ -74,6 +74,14 @@ impl ModelUpdate {
 }
 
 impl DriftApp {
+    /// A model's file with where it is, for the drawing to keep. (A browser gives no place.)
+    pub(crate) fn located_file(&self, file: ModelFile, _path: Option<&FilePath>) -> ModelFile {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.located(file, _path);
+        #[cfg(target_arch = "wasm32")]
+        file
+    }
+
     /// The models the drawing has views of, with their files' names.
     fn drawn_models(&self) -> Vec<(ModelId, String)> {
         let doc = &self.drawing.editor.doc;
@@ -106,11 +114,17 @@ impl DriftApp {
         let what = Picking::Model {
             of: self.drawing.id,
         };
+        // The one whose file has changed, or the only one: read from where it was last read
+        // here, or where the drawing says it is.
         #[cfg(not(target_arch = "wasm32"))]
-        if let [(id, _)] = self.drawn_models()[..]
-            && let Some(m) = self.drawing.editor.doc.model(id)
-            && let Some(path) = self.model_paths.of(&m.file, m.hash).cloned()
-            && path.is_file()
+        let which = match (self.changed_model(), &self.drawn_models()[..]) {
+            (Some((id, _)), _) => Some(id),
+            (None, [(id, _)]) => Some(*id),
+            _ => None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = which
+            && let Some(path) = self.model_file(id)
         {
             self.picking = Some(what);
             self.files.open_path(&path);
@@ -130,7 +144,7 @@ impl DriftApp {
             return Err("it isn't a 3D model Drift can read (OBJ or STL)".into());
         }
         let models = self.drawn_models();
-        let file = ModelFile::new(name, contents);
+        let file = self.located_file(ModelFile::new(name, contents), path.as_ref());
         let own = models
             .iter()
             .find(|(_, n)| n.eq_ignore_ascii_case(&file.name));
@@ -192,32 +206,30 @@ impl DriftApp {
                 ui.set_width((window.x - 64.0).clamp(280.0, 460.0));
                 theme::dialog_title(ui, "Update 3D views", false);
                 let most = (window.y - 150.0).max(80.0);
-                ui.spacing_mut().scroll.floating = false;
-                egui::ScrollArea::vertical()
-                    .max_height(most)
-                    .show(ui, |ui| {
-                        ui.label(format!("From {}.", ask.file.name));
-                        if models.len() > 1 {
-                            ui.horizontal(|ui| {
-                                ui.label("Views of");
-                                model_menu(ui, &models, &mut which);
-                            });
-                        } else if !was_file.eq_ignore_ascii_case(&ask.file.name) {
-                            theme::hint(ui, &format!("The views were drawn from {was_file}."));
-                        }
+                let area = egui::ScrollArea::vertical().max_height(most);
+                theme::scroll(ui, area, |ui| {
+                    ui.label(format!("From {}.", ask.file.name));
+                    if models.len() > 1 {
                         ui.horizontal(|ui| {
-                            ui.label("File's unit");
-                            unit_menu(ui, &mut unit_mm);
+                            ui.label("Views of");
+                            model_menu(ui, &models, &mut which);
                         });
-                        match &ask.plan {
-                            Some((_, Ok(plan))) => comes_to(ui, plan, same_file),
-                            Some((_, Err(e))) => {
-                                let red = ui.visuals().error_fg_color;
-                                ui.colored_label(red, format!("The views can't be updated: {e}."));
-                            }
-                            None => {}
-                        }
+                    } else if !was_file.eq_ignore_ascii_case(&ask.file.name) {
+                        theme::hint(ui, &format!("The views were drawn from {was_file}."));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("File's unit");
+                        unit_menu(ui, &mut unit_mm);
                     });
+                    match &ask.plan {
+                        Some((_, Ok(plan))) => comes_to(ui, plan, same_file),
+                        Some((_, Err(e))) => {
+                            let red = ui.visuals().error_fg_color;
+                            ui.colored_label(red, format!("The views can't be updated: {e}."));
+                        }
+                        None => {}
+                    }
+                });
                 let report = match &ask.plan {
                     Some((_, Ok(plan))) => Some(&plan.report),
                     _ => None,

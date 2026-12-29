@@ -1,6 +1,6 @@
 //! Where views drawn from a 3D model came from ([`ModelSource`]): enough to draw them
 //! again from a changed file, in the same place, and to tell which curve is which. The model
-//! itself isn't kept, only its file's name and a sum of its bytes. The curves are the
+//! itself isn't kept, only its file's name, where it was from the drawing, and a sum of its bytes. The curves are the
 //! drawing's own: they can be edited, deleted and copied like any others, and a record that no
 //! longer fits what became of them is only of less use.
 
@@ -42,6 +42,12 @@ pub struct ModelSource {
     pub file: String,
     /// A sum of its bytes (FNV-1a, 64 bits); 0 if it isn't known.
     pub hash: u64,
+    /// Where the file was when the views were last drawn from it, from the folder of the drawing
+    /// as it was then, with `/` between folders ([`crate::BlockLink::relative`]); "" where there
+    /// is no such way (a drawing never saved, another disk, a file a browser gave): Drift then
+    /// asks for the file. With it a changed file is found again, and its views offered, without
+    /// being asked for. Never the whole path: see `file`.
+    pub relative: String,
     /// Millimetres to one unit of the file.
     pub unit_mm: f64,
     /// The views' X, Y and Z, in the file's axes.

@@ -270,23 +270,21 @@ impl DriftApp {
                         put = sheets.iter().map(|(s, _)| (*s, true)).collect();
                     }
                     ui.separator();
-                    egui::ScrollArea::vertical()
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            for (s, label) in &sheets {
-                                let there = on.contains(s);
-                                let cloud = clouded.contains(s);
-                                let row = ui.add_enabled_ui(!cloud, |ui| {
-                                    theme::menu_check(ui, there, label, "")
-                                });
-                                let row = row
-                                    .inner
-                                    .on_disabled_hover_text("It has a cloud of this revision");
-                                if row.clicked() {
-                                    put.push((*s, !there));
-                                }
+                    theme::scroll(ui, egui::ScrollArea::vertical().max_height(260.0), |ui| {
+                        for (s, label) in &sheets {
+                            let there = on.contains(s);
+                            let cloud = clouded.contains(s);
+                            let row = ui.add_enabled_ui(!cloud, |ui| {
+                                theme::menu_check(ui, there, label, "")
+                            });
+                            let row = row
+                                .inner
+                                .on_disabled_hover_text("It has a cloud of this revision");
+                            if row.clicked() {
+                                put.push((*s, !there));
                             }
-                        });
+                        }
+                    });
                 });
         });
         if !put.is_empty() {

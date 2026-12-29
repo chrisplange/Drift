@@ -108,8 +108,10 @@ to end)
 is highlighted, as in Revit. Click to pick the chain; Shift+click adds it, Ctrl+click takes
 it away. Press Tab again to go back to the single curve.
 
-To have every click take the whole chain, set **Preferences → Editing → Click picks** to **Whole
-chain**. The chain lights up as you point at any curve of it, and a click, Shift+click, Ctrl+click or
+To have every click take the whole chain, set the **Curve | Chain** switch to **Chain**. With
+**Select** in hand it is on the top bar, just left of the **Selection filter** (in a narrow window with
+something picked, it is one button). **Shift+Alt+C** switches it too, as do **Edit → Click picks whole
+chain** and **Preferences → Editing → Click picks**. The chain lights up as you point at any curve of it, and a click, Shift+click, Ctrl+click or
 right-click there takes all of it. A corner, or the middle of a line, is still picked on its own.
 For the one curve, press Tab and click, or double-click it. Dragging a side then moves the whole
 shape: to stretch the shape by a side, or to re-size a fillet by its arc, take that one curve
@@ -156,11 +158,13 @@ too, as long as it isn't part of what is moving. It works when dragging with the
 To keep a faint outline where things started while you move, rotate or scale them, turn on
 **Preferences → Editing → Show where a move, rotate or scale began**.
 
-To follow another line instead, let go, rest on that one and press the key twice.
+To follow another line instead, let go, rest on that one and press the key twice. A base point
+picked on a line (B, then a click on it or on its end) counts as resting on it, whether it is
+part of what is moving or not.
 
 For several moves the same way, set a coordinate base. Pick a straight line, a wall or a block
 copy, then right-click it and choose **Set as coordinate base** (also in the **Object** menu).
-Shift+B does the same. Or Shift+right-click the line, wall or block without picking it: what
+Shift+B does the same. If a click picked a whole chain, the side you clicked is the base. Or Shift+right-click the line, wall or block without picking it: what
 you have picked stays picked, and the same on empty canvas clears the base. (**Preferences →
 Input** turns the click off.)
 Moves then follow it with nothing to rest on, until you click **Base at 36.87°** in the status
@@ -168,11 +172,17 @@ bar, or choose **Clear coordinate base**. Its axes stay on what you picked, with
 Y follow something else. A block copy gives its own turn, so a turned chair can slide along its
 own side: pick it, **Set as coordinate base**, G, X. Without a lock, type the distance **Along**
 the base, Tab, then the distance **Across** it. With a base set, X pressed again goes along a line
-you rest on, for that one move. It isn't saved with the drawing, and the arrow keys and drawing tools keep to
-global coordinates.
+you rest on, for that one move. It isn't saved with the drawing, and the arrow
+keys keep to global coordinates.
+
+The Line, Wall, Section, Elevation and Grid tools follow the base too: after the first click, X
+goes along it and Y square to it, a typed length goes exactly that way, and the same key again
+lets go. With automatic relations on, a line is also held parallel or square to the line you
+picked. Until you press X or Y, drawing is as ever, and a typed angle is always measured from the
+global X axis.
 
 A line's axes last for that move only, and nothing ties what moved to the line. With smart guides
-off, only a coordinate base changes X and Y.
+off, only a coordinate base or a base point picked on a line changes X and Y.
 
 The move starts from the point of the selection nearest the pointer: an end, a middle or, with
 several things picked or a group, their **Centroid**. While you choose a base point with B, the
@@ -550,6 +560,11 @@ part the original is at; if you delete all of it, they stay as ordinary geometry
 The copies follow the original: edit it, round its corners, change its fill or its color, and
 every copy changes. Pick any copy to pick the array. The **Inspector** shows its settings, and
 each change is one step to undo. Picking the original shows them too.
+
+**Linear**, **Circular** and **Path** at the top change the kind. Go back to a kind the array was
+before and it is as you left it: its count, spacing and direction, its center, its expressions,
+ties and dimensions. Drift remembers this until you close the drawing. A circular array that was
+never a row starts as a level one.
 
 A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
 square at the last's (drag it for the length), or a cross at a circular array's center. A grid

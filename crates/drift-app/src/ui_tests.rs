@@ -57,6 +57,8 @@ mod heights;
 mod hostile_values;
 /// One way in for drawings: Import…, its presets and dropped files.
 mod import;
+/// The import dialog's choice of a view or a block, and of what it comes in as.
+mod import_parts;
 /// The Inspector's first row is the Layer, for every kind of pick (#300).
 mod inspector_layer;
 /// Exporting a set of sheets (#805).
@@ -133,6 +135,8 @@ mod relations_shown;
 mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;
+/// Scroll bars that come and go without moving anything.
+mod scroll_bars;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.
 mod selection_move;
 /// A filled shape as one object in the Inspector: Stroke and Fill.
@@ -537,7 +541,7 @@ fn canvas_keys_wait_while_a_dialog_is_open_and_esc_closes_it() {
         ),
         (
             "Drop dialog",
-            |a| a.dropped = Some("elsewhere.dxf".into()),
+            |a| a.dropped = Some("elsewhere.drift".into()),
             |a| a.dropped.is_some(),
         ),
     ];
@@ -2409,7 +2413,9 @@ fn a_tab_dropped_on_another_docks_tabs_goes_there() {
     h.run();
     // The Layers tab from the right dock onto the left dock's tab bar, just before Sheets.
     let from = h.get_by_label("Layers").rect().center();
-    let sheets = h.get_by_label("Sheets").rect();
+    // (The tab is over the list's heading of the same name.)
+    let named = h.get_all_by_label("Sheets").map(|n| n.rect());
+    let sheets = named.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let to = egui::pos2(sheets.left() + 4.0, sheets.center().y);
     drag_steps(&mut h, from, to, 12, Some("drift_ui_tab_to_dock.png"));
     assert_eq!(
@@ -5458,6 +5464,15 @@ fn group_and_rotate_on_the_canvas() {
     h.key_press(Key::Escape);
     h.run();
     assert!(!h.state().tool.is_modal());
+}
+
+/// Pick a type from the menu of a tile of the Blocks panel, which starts placing it.
+fn place_type(h: &mut Harness<'_, DriftApp>, tile: &str, ty: &str) {
+    h.get_by_label_contains(&format!("Type of {tile}: "))
+        .click();
+    h.run();
+    h.get_by_label(ty).click();
+    h.run();
 }
 
 #[test]
@@ -11825,17 +11840,21 @@ fn saved_preferences_read_back_unchanged() {
     // (And what sheets' paper looks like on screen since: white, its default.)
     // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
+    // (And its line weights since: as drawn, their default. Overshoot is kept as a share.)
     let written = h
         .state()
         .view_prefs()
         .replace("rels=all;", "")
-        .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
+        .replace(
+            "pnglook=0;pngsketch=felt,wash,1,0.100,40%;pngweights=1,1;",
+            "",
+        )
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         // (And the panel a dock keeps over its tabs since #425: a layout saved as it came
-        // gets the Inspector kept over the Layers.)
+        // gets the Inspector kept over the Layers, open.)
         .replace(
-            "dock_top=,inspector;dock_low=,layers;dock_share=0.52,0.52;",
+            "dock_top=,inspector;dock_low=,layers;dock_share=0.42,0.42;dock_shut=00;",
             "",
         )
         .replace("snapoff=0;", "")

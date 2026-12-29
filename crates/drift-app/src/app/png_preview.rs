@@ -7,7 +7,7 @@
 
 use drift_draft::page::Drawing;
 
-use crate::agent::raster::{self, Ground, PngSize, Preview};
+use crate::agent::raster::{self, Ground, LineWeights, Lines, PngSize, Preview};
 use crate::agent::sketch::SketchStyle;
 use crate::zoom_ease::{Ease, Place as View};
 use crate::*;
@@ -27,6 +27,11 @@ pub(crate) struct PngPrompt {
     pub whole: Option<Drawing>,
     pub selection: Option<Drawing>,
     pub n: f64,
+    /// The selection's own scale, where it isn't the drawing's: 1 for views picked on a
+    /// sheet, which are on its paper.
+    pub selection_n: f64,
+    /// The selection is the views picked on a sheet.
+    pub views: bool,
     pub whole_drawing: bool,
     pub preview: PngPreview,
 }
@@ -37,8 +42,19 @@ pub(crate) struct PngPrompt {
 pub(crate) struct PngLook {
     pub ground: Ground,
     pub sketch: Option<SketchStyle>,
+    pub weights: LineWeights,
     pub pen_k: f64,
     pub exact: Option<PngSize>,
+}
+
+impl PngLook {
+    /// How its lines are drawn.
+    fn lines(&self) -> Lines {
+        Lines {
+            sketch: self.sketch,
+            weights: self.weights,
+        }
+    }
 }
 
 /// The picture as it is looked at.
@@ -124,7 +140,8 @@ impl Shown {
     /// Whether it must be drawn again now to be `look`: finer or coarser can wait, unless it
     /// is finer than the exported picture's own `finest`.
     fn differs(&self, look: &PngLook, finest: f64) -> bool {
-        (self.look.ground, self.look.sketch) != (look.ground, look.sketch)
+        (self.look.ground, self.look.sketch, self.look.weights)
+            != (look.ground, look.sketch, look.weights)
             || self.look.pen_k > finest
     }
 
@@ -156,6 +173,15 @@ impl Shown {
 }
 
 impl PngPrompt {
+    /// The page it exports, and the scale it is for.
+    pub fn page(&self) -> (Option<&Drawing>, f64) {
+        if self.whole_drawing {
+            (self.whole.as_ref(), self.n)
+        } else {
+            (self.selection.as_ref(), self.selection_n)
+        }
+    }
+
     /// The picture as it will be made, `height` tall with the row under it: all of it, or
     /// the part zoomed in to.
     pub fn show_preview(
@@ -166,13 +192,14 @@ impl PngPrompt {
         animate: bool,
         wheel: &mut app::view::Wheel,
     ) {
-        let page = if self.whole_drawing {
-            self.whole.as_ref()
+        let whole_drawing = self.whole_drawing;
+        let (page, n) = if whole_drawing {
+            (self.whole.as_ref(), self.n)
         } else {
-            self.selection.as_ref()
+            (self.selection.as_ref(), self.selection_n)
         };
         let preview = &mut self.preview;
-        if (preview.all.as_ref()).is_some_and(|a| a.whole_drawing != self.whole_drawing) {
+        if (preview.all.as_ref()).is_some_and(|a| a.whole_drawing != whole_drawing) {
             *preview = PngPreview::default();
         }
         let size = egui::vec2(ui.available_width(), height - ROW);
@@ -181,7 +208,7 @@ impl PngPrompt {
             egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), "Preview")
         });
         if let Some(page) = page {
-            let of = (page, self.n, self.whole_drawing);
+            let of = (page, n, whole_drawing);
             preview.draw_all(ui, rect, &response, of, look);
             look.pen_k = preview.pen_k(&look);
             preview.moved_by(ui, rect, &response, (look.pen_k, animate), wheel);
@@ -244,7 +271,7 @@ impl PngPreview {
         });
         if stale {
             let white_ink = look.ground == Ground::WhiteInk;
-            let draw = |pen_k| raster::preview(page, n, pen_k, white_ink, look.sketch).ok();
+            let draw = |pen_k| raster::preview(page, n, pen_k, white_ink, look.lines()).ok();
             let mut p = None;
             if look.exact.is_some() {
                 // (Always measured as big as fits, whatever size is asked for: so a size
@@ -485,7 +512,7 @@ impl PngPreview {
             self.parts_drawn += 1;
         }
         let white_ink = look.ground == Ground::WhiteInk;
-        self.part = raster::preview_part(page, n, pen_k, area, white_ink, look.sketch).map(|p| {
+        self.part = raster::preview_part(page, n, pen_k, area, white_ink, look.lines()).map(|p| {
             let look = PngLook { pen_k, ..look };
             Shown {
                 area,
@@ -554,6 +581,12 @@ impl PngPreview {
     pub fn looked_at(&self) -> Option<(DVec2, f64, Option<f64>)> {
         let part = self.part.as_ref().map(|p| p.look.pen_k);
         self.view.map(|v| (v.center, v.scale, part))
+    }
+
+    /// The line weights all of the picture is shown with.
+    #[cfg(test)]
+    pub fn weights_shown(&self) -> Option<LineWeights> {
+        self.all.as_ref().map(|a| a.look.weights)
     }
 
     /// Under the picture: Fit and 100%, and how big it is shown.

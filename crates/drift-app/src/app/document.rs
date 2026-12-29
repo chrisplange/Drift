@@ -327,6 +327,7 @@ impl DriftApp {
         }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
+        prefs.push(format!("pngweights={}", self.png_weights.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
         prefs.push(format!("paper={}", self.sheet_paper.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
@@ -404,6 +405,11 @@ impl DriftApp {
                 "pngsketch" => {
                     if let Some(style) = crate::agent::sketch::SketchStyle::from_pref(value) {
                         self.png_sketch_style = style;
+                    }
+                }
+                "pngweights" => {
+                    if let Some(weights) = crate::agent::raster::LineWeights::from_pref(value) {
+                        self.png_weights = weights;
                     }
                 }
                 "rels" => {
@@ -809,12 +815,15 @@ impl DriftApp {
     }
 
     /// A file was dropped on the window: opened as [`Self::open_file`] does, but a sketch
-    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775).
+    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775),
+    /// and a drawing Import takes, dropped on a drawing, starts on geometry in it.
     pub(crate) fn drop_file(&mut self, path: FilePath) {
         if is_sketch_file(&path) && !self.untouched() {
             self.dropped = Some(path);
-        } else {
+        } else if self.blank() {
             self.open_file(path);
+        } else {
+            self.open_as(path, app::import_ui::ImportAs::Geometry);
         }
     }
 
@@ -831,10 +840,15 @@ impl DriftApp {
         }
     }
 
-    /// Open a sketch by its path (the command line, or a file dropped on the window). A
-    /// drawing Import takes asks first whether to open it as a new drawing or import it
-    /// into this one. A sketch joins the recent files once it has been read.
+    /// Open a file by its path (the command line, the system, a library folder). A drawing
+    /// Import takes asks how it comes in, starting on a new drawing, as File → Open does. A
+    /// sketch joins the recent files once it has been read.
     pub fn open_file(&mut self, path: FilePath) {
+        self.open_as(path, app::import_ui::ImportAs::NewDrawing);
+    }
+
+    /// [`Self::open_file`], a drawing Import takes starting on `import_as`.
+    fn open_as(&mut self, path: FilePath, import_as: app::import_ui::ImportAs) {
         // The window was opened for this file and took over its unsaved session instead.
         #[cfg(not(target_arch = "wasm32"))]
         if self.session_files.take_over_opening(&path) {
@@ -862,7 +876,14 @@ impl DriftApp {
                 self.status_next = Some(app::model_ui::OFF.into());
                 return;
             }
-            self.dropped = Some(path);
+            // (What a picker open now gives is for something else.)
+            if self.picking.is_some() || self.files.picker_open() {
+                self.status_error_next =
+                    Some("Close the file dialog first, then drop the file again".into());
+                return;
+            }
+            self.import_as = Some(import_as);
+            self.files.open_path(&path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.
             self.files.open_path(&path);
@@ -1145,7 +1166,7 @@ impl DriftApp {
             Picking::Picture => self.begin_picture(name, &contents),
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
-                match self.use_block_file(name, &contents, now) {
+                match self.use_block_file(name, path, &contents, now) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1265,7 +1286,13 @@ impl DriftApp {
                             self.set_status(status, warn, now);
                             self.show_opened(opened);
                         }
-                        Err(e) => self.set_status(format!("Could not open {name}: {e}"), true, now),
+                        Err(e) => {
+                            // (Another kind of file altogether: what is wrong with it as a
+                            // drawing says nothing.)
+                            let said = app::other_cad::unknown(&name)
+                                .unwrap_or_else(|| format!("Could not open {name}: {e}"));
+                            self.set_status(said, true, now);
+                        }
                     }
                 }
                 FileEvent::Saved { name, path } => {

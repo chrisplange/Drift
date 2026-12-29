@@ -6,6 +6,7 @@ use crate::app::view::ShowRelations;
 use crate::commands::{self, Category};
 use crate::icons::{self, Glyph};
 use crate::*;
+use drift_edit::continuity::{Continuity, Joint, Meeting};
 
 /// What the Inspector shows for the picks that depends only on what is picked and on the
 /// drawing's make-up apart from its fills ([`Document::make_up`](drift_core::Document::make_up):
@@ -29,6 +30,8 @@ pub(crate) struct PickMemo {
     by_layer: Option<Option<crate::colour::Follows>>,
     unmarked: Option<std::rc::Rc<[drift_core::EntityId]>>,
     combed: Option<std::rc::Rc<[drift_core::EntityId]>>,
+    meetings: Option<std::rc::Rc<[Meeting]>>,
+    evenable: Option<bool>,
     curves_shown: Option<Option<drift_edit::parametric::PickedShown>>,
     /// How many times it was emptied (tests).
     made: usize,
@@ -211,6 +214,25 @@ impl PickMemo {
             .clone();
         debug_assert_eq!(*combed, *ed.combed_curves(), "the combed curves, kept");
         combed
+    }
+
+    /// Where the combed curves meet another ([`Editor::meetings`]).
+    pub(crate) fn meetings(&mut self, ed: &Editor) -> std::rc::Rc<[Meeting]> {
+        let combed = self.combed(ed);
+        let meetings = self
+            .meetings
+            .get_or_insert_with(|| ed.meetings(&combed).into())
+            .clone();
+        debug_assert_eq!(*meetings, *ed.meetings(&combed), "the joints, kept");
+        meetings
+    }
+
+    /// Whether Even curvature has a joint among the picks ([`Editor::joints_picked`]).
+    pub(crate) fn evenable(&mut self, ed: &Editor) -> bool {
+        *self
+            .for_picks(ed)
+            .evenable
+            .get_or_insert_with(|| !ed.joints_picked().is_empty())
     }
 
     /// When a block shows what is picked ([`Editor::picked_shown_when`]): the curves' part is
@@ -616,7 +638,12 @@ fn size_rows(ui: &mut egui::Ui, ed: &Editor, id: drift_core::EntityId) -> Option
             }
             position(ui, "Center", center);
         }
-        K::Point(_) => position(ui, "Position", id),
+        K::Point(_) => {
+            position(ui, "Position", id);
+            if let Some(joint) = ed.joint_at(id) {
+                joint_row(ui, &joint, units);
+            }
+        }
         K::Ellipse { center, .. } | K::EllipseArc { center, .. } => position(ui, "Center", center),
         K::Bezier { a, b, .. } => {
             position(ui, "Start", a);
@@ -624,6 +651,43 @@ fn size_rows(ui: &mut egui::Ui, ed: &Editor, id: drift_core::EntityId) -> Option
         }
     }
     out.into_inner()
+}
+
+/// How smoothly two curves run on where they meet, in the Inspector: G0 to G3, and the
+/// radius they bend with on either side.
+fn joint_row(ui: &mut egui::Ui, joint: &Joint, units: drift_core::Units) {
+    let bend = |k: f64| {
+        let radius = 1.0 / k.abs();
+        // (Past a kilometre, no drawing shows the bend.)
+        if radius < 1e6 {
+            format!("R {}", units.format_length(radius))
+        } else {
+            "straight".to_owned()
+        }
+    };
+    let grade = joint.grade.label();
+    let [a, b] = joint.bends.map(bend);
+    let shown = match joint.grade {
+        Continuity::G0 => format!("{grade} · corner"),
+        Continuity::G1 => format!("{grade} · {a} to {b}"),
+        _ => format!("{grade} · {a}"),
+    };
+    let about = match joint.grade {
+        Continuity::G0 => "The curves meet at a corner.",
+        Continuity::G1 => "The curves run on in one direction, and the curvature jumps.",
+        Continuity::G2 => "The curves run on in one direction with one curvature.",
+        Continuity::G3 => {
+            "The curves run on as one: the curvature matches, and so does how fast it changes."
+        }
+    };
+    theme::row(ui, "Joint", |ui| {
+        ui.add(
+            egui::Label::new(&shown)
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(format!("{shown}\n{about}"));
+    });
 }
 
 /// The window width from which the top bar has a search field; under it, a search button
@@ -661,7 +725,7 @@ impl DriftApp {
         self.command_item_in(ui, command, false)
     }
 
-    /// Where X and Y go in moves, if the coordinate base is still there.
+    /// Where X and Y go, moving and drawing, if the coordinate base is still there.
     pub(crate) fn base_axes(&self) -> Option<[DVec2; 2]> {
         let ed = &self.drawing.editor;
         self.drawing.coordinate_base.and_then(|d| d.axes(ed))
@@ -674,7 +738,7 @@ impl DriftApp {
         picked.filter(|d| self.drawing.coordinate_base != Some(*d))
     }
 
-    /// Set as coordinate base: moves follow the picked line or block copy, or global coordinates again.
+    /// Set as coordinate base: X and Y follow the picked line or block copy, or global coordinates again.
     pub(crate) fn set_coordinate_base(&mut self, now: f64) {
         let to = self.base_to_set();
         if to.is_none() && self.base_axes().is_none() {
@@ -1225,6 +1289,7 @@ impl DriftApp {
                     None,
                     Some(C::SelectAll),
                     Some(C::SelectSimilar),
+                    Some(C::Toggle(ViewFlag::PickChains)),
                     None,
                     Some(C::FindReplace),
                     Some(C::MatchProperties),
@@ -1436,7 +1501,7 @@ impl DriftApp {
         }
         let n = conflicts.len();
         self.drawing.picked_relations = Some((conflicts, self.drawing.editor.selection.clone()));
-        self.show_panel(crate::dock::Panel::Inspector);
+        self.open_panel(crate::dock::Panel::Inspector);
         self.set_status(
             format!(
                 "Picked {n} conflicting relation{}: delete or change one in the Relations list",
@@ -2071,8 +2136,10 @@ impl DriftApp {
     /// Whether combs show, and how tall they stand (the Inspector and the Pen tool's bar).
     pub(crate) fn comb_controls(&mut self, ui: &mut egui::Ui) {
         theme::checkbox(ui, &mut self.show_combs, "Curvature combs").on_hover_text(
-            "On picked curves: quills as long as the curve is tight. Arcs and circles \
-             picked with a pen curve or an ellipse are combed too.",
+            "On picked curves: quills on the outside of the bend, as long as the curve is \
+             tight. They cross over where it bends the other way (ring). Where curves meet: \
+             G0 a corner, G1 one direction, G2 one curvature, G3 as one curve. Arcs and \
+             circles picked with a pen curve or an ellipse are combed too.",
         );
         if self.show_combs {
             ui.add(
@@ -2630,6 +2697,8 @@ impl DriftApp {
                     self.annotation_scale_readout(ui);
                     #[cfg(not(target_arch = "wasm32"))]
                     self.link_pill(ui);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.blender_pill(ui);
                     if !self.drawing.editor.doc.is_empty() {
                         let analysis = self.drawing.editor.analysis();
                         let dark = ui.visuals().dark_mode;
@@ -2691,14 +2760,14 @@ impl DriftApp {
                             self.select_overlapping(_now);
                         }
                     }
-                    // Moves follow the coordinate base until this is clicked.
+                    // X and Y follow the coordinate base until this is clicked.
                     if let Some([x, _]) = self.base_axes() {
                         let angle = x.to_angle().to_degrees();
                         let units = self.drawing.editor.doc.units();
                         let text = format!("Base at {}", units.format_angle(angle));
                         let color = ui.visuals().weak_text_color();
-                        let hover = "Coordinate base: moves go along it with X and square to \
-                                     it with Y. Click to go back to global coordinates";
+                        let hover = "Coordinate base: moving or drawing, X goes along it and Y \
+                                     square to it. Click to go back to global coordinates";
                         if pill_button(ui, "coordinate_base", &text, color, hover) {
                             self.drawing.coordinate_base = None;
                         }
@@ -3072,7 +3141,14 @@ mod pick_memo_tests {
         );
         assert_eq!(memo.line_kind(ed), picked_line_kind(ed), "{step}: {what}");
         assert_eq!(*memo.unmarked(ed), *picked_unmarked(ed), "{step}: {what}");
-        assert_eq!(*memo.combed(ed), *ed.combed_curves(), "{step}: {what}");
+        let combed = ed.combed_curves();
+        assert_eq!(*memo.combed(ed), *combed, "{step}: {what}");
+        assert_eq!(*memo.meetings(ed), *ed.meetings(&combed), "{step}: {what}");
+        assert_eq!(
+            memo.evenable(ed),
+            !ed.joints_picked().is_empty(),
+            "{step}: {what}"
+        );
         assert_eq!(
             memo.shown_when(ed),
             ed.picked_shown_when(),

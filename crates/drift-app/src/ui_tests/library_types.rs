@@ -1,5 +1,5 @@
-//! The library's parametric families in the app (#610): a size's tile places a copy of the
-//! family's block showing that type, Space steps through the block's types while placing,
+//! The library in the Blocks panel, and its parametric families in the app (#610): a size
+//! picked on a block's tile places a copy of the block showing that type, Space steps through the block's types while placing,
 //! and the Inspector shows a copy's type and switches it.
 
 use drift_core::blocks::AS_DRAWN;
@@ -26,9 +26,8 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     h.state_mut().show_panel(Panel::Blocks);
     h.state_mut().library_category = Some(Category::Furniture);
     h.run();
-    // The queen's tile: the family's block is added, and the tool places queens.
-    h.get_by_label("Bed – Queen").click();
-    h.run();
+    // The queen, from the bed's tile: the family's block is added, and the tool places queens.
+    place_type(&mut h, "Bed – Two Pillows", "Queen");
     assert_eq!(h.state().tool.kind(), ToolKind::Block);
     let ed = &h.state().drawing.editor;
     let block = ed.place_block.expect("a block to place");
@@ -516,4 +515,148 @@ fn an_appliances_door_opens_by_its_box() {
         h.run();
         save_png(open, &mut h);
     }
+}
+
+/// The search and the library's picker stay put over the blocks, scrolled or not, and with
+/// something picked.
+#[test]
+fn the_blocks_search_and_categories_stay_put() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().show_panel(Panel::Blocks);
+    h.state_mut().library_category = None;
+    h.run();
+    let pinned = |h: &Harness<'_, DriftApp>| {
+        [
+            h.get_by_label("Blocks options").rect(),
+            h.get_by_value("All categories").rect(),
+        ]
+    };
+    let first = "Door – Single Swing";
+    let (at, top) = (pinned(&h), h.get_by_label(first).rect().top());
+    assert!(at[1].bottom() < top, "the picker is over the blocks");
+    let last = &library::all().last().unwrap().name;
+    h.get_by_label(last).scroll_to_me();
+    for _ in 0..4 {
+        h.run();
+    }
+    assert!(h.get_by_label(first).rect().top() < top - 200.0, "scrolled");
+    assert_eq!(pinned(&h), at);
+    // Something picked offers New block, under them.
+    let ed = &mut h.state_mut().drawing.editor;
+    let (a, b) = (
+        ed.doc.add_point(DVec2::ZERO),
+        ed.doc.add_point(DVec2::new(100.0, 0.0)),
+    );
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.selection = [line].into();
+    h.run();
+    h.run();
+    h.get_by_label("Make");
+    assert_eq!(pinned(&h), at);
+    // Another category is read from its first block.
+    h.state_mut().library_category = Some(Category::Doors);
+    h.run();
+    h.run();
+    let make = h.get_by_label("Make").rect();
+    assert!(make.top() > at[1].bottom(), "{make:?}");
+}
+
+/// Doors have a tile each, their sizes on its menu. The size picked is placed, and the tile
+/// then places it again at a click, in any size of thumbnail.
+#[test]
+fn a_doors_size_is_picked_on_its_tile() {
+    use crate::app::blocks_ui::BlockTiles;
+    for (tiles, _) in BlockTiles::ALL {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().block_tiles = tiles;
+        h.state_mut().show_panel(Panel::Blocks);
+        h.run();
+        assert!(h.query_by_label("Door – Single Swing – 32\"").is_none());
+        let placing = |h: &Harness<'_, DriftApp>| {
+            let ed = &h.state().drawing.editor;
+            let block = ed.doc.block(ed.place_block?)?;
+            Some(block.name.clone())
+        };
+        place_type(&mut h, "Door – Single Swing", "32\"");
+        assert_eq!(h.state().tool.kind(), ToolKind::Block);
+        let door = Some("Door – Single Swing – 32\"".to_owned());
+        assert_eq!(placing(&h), door);
+        h.key_press(Key::Escape);
+        h.run();
+        h.state_mut().drawing.editor.place_block = None;
+        h.get_by_label("Type of Door – Single Swing: 32\"");
+        h.get_by_label("Door – Single Swing").click();
+        h.run();
+        assert_eq!(placing(&h), door, "{tiles:?}");
+        assert_eq!(h.state().panel_overflow(Panel::Blocks), 0.0, "{tiles:?}");
+        // One size found is one click away, by its whole name.
+        h.state_mut().block_search = "door single 30".into();
+        h.run();
+        h.get_by_label("Door – Single Swing – 30\"").click();
+        h.run();
+        assert_eq!(placing(&h).as_deref(), Some("Door – Single Swing – 30\""));
+    }
+}
+
+/// A picked door's Inspector has the library's other sizes of it.
+#[test]
+fn a_doors_size_is_changed_in_the_inspector() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let door = library::entry("Door – Single Swing – 36\"").unwrap();
+    ed.place_library(door, DVec2::new(10.0, 20.0), 90.0, true);
+    let (id, before) = ed.doc.instances().map(|(id, i)| (id, *i)).next().unwrap();
+    ed.selected_instances = [id].into();
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.get_by_label("Size");
+    h.get_by_value("36\"").click();
+    h.run();
+    h.get_by_label("32\"").click();
+    h.run();
+    let ed = &h.state().drawing.editor;
+    let after = *ed.doc.instance(id).unwrap();
+    let name = &ed.doc.block(after.block).unwrap().name;
+    assert_eq!(name, "Door – Single Swing – 32\"");
+    let kept = drift_core::Instance {
+        block: before.block,
+        ..after
+    };
+    assert_eq!(kept, before);
+    h.get_by_value("32\"");
+    // A bed's sizes are its types, on the Type row.
+    let ed = &mut h.state_mut().drawing.editor;
+    let bed = library::entry("Bed – Queen").unwrap();
+    ed.place_library(bed, DVec2::new(3000.0, 0.0), 0.0, false);
+    let bed = ed.doc.instances().map(|(id, _)| id).last().unwrap();
+    ed.selected_instances = [bed].into();
+    h.run();
+    h.run();
+    h.get_by_label("Type");
+    assert!(h.query_by_label("Size").is_none());
+}
+
+/// The thumbnails' size is picked in the Blocks panel's menu and kept across restarts: small
+/// to start with, and where what is kept says nothing Drift knows.
+#[test]
+fn the_size_of_thumbnails_is_kept() {
+    use crate::app::blocks_ui::BlockTiles;
+    let Some(mut h) = harness() else { return };
+    assert_eq!(h.state().block_tiles, BlockTiles::Small);
+    h.state_mut().show_panel(Panel::Blocks);
+    h.run();
+    h.get_by_label("Blocks options").click();
+    h.run();
+    h.get_by_label("Large").click();
+    h.run();
+    assert_eq!(h.state().block_tiles, BlockTiles::Large);
+    let mut storage = MemoryStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let Some(mut fresh) = harness() else { return };
+    fresh.state_mut().load_motion_pref(&storage);
+    assert_eq!(fresh.state().block_tiles, BlockTiles::Large);
+    let Some(mut fresh) = harness() else { return };
+    storage.set_string(crate::KEY_BLOCK_TILES, "huge".into());
+    fresh.state_mut().load_motion_pref(&storage);
+    assert_eq!(fresh.state().block_tiles, BlockTiles::Small);
 }

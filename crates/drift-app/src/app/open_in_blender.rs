@@ -1,9 +1,24 @@
-//! File → Export → Open in Blender: starts Blender with the drawing's link file imported.
+//! File → Export → Open in Blender: starts Blender with the drawing's link file imported, or with
+//! the .blend that follows the drawing already.
 //!
 //! What is started, and with what, is kept narrow. The program is only ever a Blender found where
 //! Blender is installed, or the one chosen in Preferences. The code it runs is [`SCRIPT`], the
-//! same for every drawing. The link file is an argument of its own after `--`, which Blender
-//! leaves alone, and there is no shell to read either. Nothing from in a drawing is passed.
+//! same for every drawing. What it is told is in arguments of their own after `--`, which Blender
+//! leaves alone, and there is no shell to read any of it. Nothing from in a drawing is passed.
+//!
+//! Two things besides the link file are. Drift's own add-on ([`ADDON`], the files Drift was built
+//! with) as a .zip in Drift's own folder, which Blender installs only after asking, or over an
+//! older one of its own installing. And the .blend that the add-on said follows the drawing, in a
+//! file beside the drawing: a whole path to a file that is there and is named `.blend`, given to
+//! Blender as the file to open. Opening it is what double-clicking it would be: whether scripts in
+//! it run is Blender's own setting, as it is then.
+//!
+//! No Blender is started on a .blend that one has open. Drift can't see Blender's windows, so the
+//! add-on says so: every two seconds it makes a small file of its own new again, among the
+//! system's temporary ones, that names the .blend it has open, and the file beside the drawing
+//! says where that is. Drift only reads it: one that is new, and names that .blend, is a Blender
+//! that is there. One that has crashed, or is busy for longer, stops saying so, and Open in Blender
+//! starts another as before.
 
 use crate::app::document::is_sketch_file;
 use crate::*;
@@ -12,6 +27,44 @@ use std::path::{Path, PathBuf};
 
 /// What Blender runs. (The add-on's headless test runs this same file.)
 const SCRIPT: &str = include_str!("open_in_blender.py");
+
+/// Drift's own add-on for Blender: every file of `integrations/blender/drift_profiles`, by name.
+macro_rules! addon {
+    ($($name:literal),* $(,)?) => {
+        &[$((
+            $name,
+            include_str!(concat!("../../../../integrations/blender/drift_profiles/", $name)),
+        )),*]
+    };
+}
+const ADDON: &[(&str, &str)] = addon![
+    "LICENSE",
+    "__init__.py",
+    "blender_manifest.toml",
+    "convert.py",
+    "curves.py",
+    "fittings.py",
+    "materials.py",
+    "model.py",
+    "obj.py",
+    "openings.py",
+    "plan.py",
+    "rooms.py",
+    "solids.py",
+    "source.py",
+    "storeys.py",
+    "ui.py",
+];
+
+/// What the add-on calls the file beside a drawing that says which .blend follows it
+/// (`Plan.drift-blend.json`), and what that file says it is.
+const BLEND_END: &str = "-blend.json";
+const BLEND_FORMAT: &str = "drift-blend";
+/// A Blender that said it had the .blend open less than this long ago still has (seconds): three
+/// of the add-on's beats (`source.BEAT`).
+const OPEN_S: f64 = 6.0;
+/// What says so is no longer than a path: more isn't read (bytes).
+const LONGEST_SAID: u64 = 64 * 1024;
 
 /// The oldest Blender the add-on runs in (its manifest's `blender_version_min`).
 const OLDEST: u32 = 5;
@@ -40,9 +93,11 @@ pub(crate) struct BlenderApp {
     pub(crate) places: Places,
     /// What Preferences last found, and when.
     seen: Option<(f64, Option<PathBuf>)>,
+    /// Where Drift keeps its add-on as a file for Blender to install: its own folder.
+    pub(crate) addon_dir: Option<PathBuf>,
     /// Tests: what was started, in place of starting it.
     #[cfg(test)]
-    pub(crate) started: Vec<(PathBuf, PathBuf)>,
+    pub(crate) started: Vec<(PathBuf, Launch)>,
     /// Tests: the system won't start it.
     #[cfg(test)]
     pub(crate) refused: bool,
@@ -222,23 +277,118 @@ fn program_in(picked: &Path) -> Result<PathBuf, String> {
     Ok(program)
 }
 
-/// What Blender is started with to import `link`.
-fn arguments(link: &Path) -> [OsString; 4] {
-    [
+/// What Blender is started for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Launch {
+    /// The drawing's link file, to import or go on following.
+    pub(crate) link: PathBuf,
+    /// The .blend that follows the drawing, to open first.
+    pub(crate) blend: Option<PathBuf>,
+    /// Drift's own add-on, as a file to install.
+    pub(crate) addon: Option<PathBuf>,
+    /// Drift draws views from the model Blender sends back.
+    pub(crate) wants_model: bool,
+    /// This Drift's own program, for the add-on's Open in Drift to start.
+    pub(crate) drift: Option<PathBuf>,
+}
+
+/// `key=path` as one argument, the path as it is.
+fn keyed(key: &str, path: &Path) -> OsString {
+    let mut said = OsString::from(key);
+    said.push(path);
+    said
+}
+
+/// What Blender is started with.
+fn arguments(launch: &Launch) -> Vec<OsString> {
+    // (A whole path: it can't be read as an option.)
+    let mut args: Vec<OsString> = launch.blend.iter().map(Into::into).collect();
+    args.extend([
         "--python-expr".into(),
         SCRIPT.into(),
         // Nothing after this is an option to Blender, or a file for it to open.
         "--".into(),
-        link.into(),
-    ]
+        (&launch.link).into(),
+    ]);
+    args.extend(launch.addon.as_deref().map(|a| keyed("addon=", a)));
+    args.extend(launch.wants_model.then(|| "wants-model".into()));
+    args.extend(launch.drift.as_deref().map(|d| keyed("drift=", d)));
+    args
 }
 
-/// The command that starts `program` importing `link`.
-fn command(program: &Path, link: &Path) -> std::process::Command {
+/// Drift's add-on as a .zip in `dir`, for Blender to install: written when it isn't there as this
+/// Drift has it. None where it can't be kept.
+fn addon_file(dir: &Path) -> Option<PathBuf> {
+    let files: Vec<(String, Vec<u8>)> = ADDON
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))
+        .collect();
+    let zip = drift_io::zip::write(&files)?;
+    let path = dir.join("drift_profiles.zip");
+    if std::fs::read(&path).is_ok_and(|there| there == zip) {
+        return Some(path);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::write(&path, zip).ok()?;
+    Some(path)
+}
+
+/// The .blend that follows a drawing, and whether a Blender has it open just now.
+#[derive(Debug, PartialEq)]
+struct Followed {
+    blend: PathBuf,
+    open: bool,
+}
+
+/// The .blend that follows the drawing at `path`, as the add-on said beside it when that was last
+/// saved or opened: where it is from the drawing (the two may have been moved together), or else
+/// where it was. Only a whole path to a file that is there and is a .blend.
+fn blend_beside(path: &Path) -> Option<Followed> {
+    let mut said = path.as_os_str().to_owned();
+    said.push(BLEND_END);
+    let said = std::fs::read_to_string(said).ok()?;
+    let said: serde_json::Value = serde_json::from_str(&said).ok()?;
+    if said.get("format")?.as_str()? != BLEND_FORMAT {
+        return None;
+    }
+    let folder = std::path::absolute(path).ok()?.parent()?.to_owned();
+    let text = |key: &str| said.get(key)?.as_str().filter(|t| !t.is_empty());
+    let relative = text("relative").map(|r| folder.join(r));
+    let whole = text("blend").map(PathBuf::from);
+    let blend = relative.into_iter().chain(whole).find(|blend| {
+        let named = blend
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("blend"));
+        named && blend.is_absolute() && blend.is_file()
+    })?;
+    let open = text("open")
+        .zip(text("blend"))
+        .is_some_and(|(marker, named)| says_open(Path::new(marker), named));
+    Some(Followed { blend, open })
+}
+
+/// Whether the file at `marker` is a Blender's word that it has the .blend it calls `named` open:
+/// said within [`OPEN_S`], and of that .blend (it may have opened another since).
+fn says_open(marker: &Path, named: &str) -> bool {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(marker) else {
+        return false;
+    };
+    let said_at = file.metadata().and_then(|m| m.modified()).ok();
+    // (One from a time to come is a clock that was set back: not to be believed for ever.)
+    let new = said_at
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|ago| ago.as_secs_f64() < OPEN_S);
+    let mut said = String::new();
+    new && file.take(LONGEST_SAID).read_to_string(&mut said).is_ok() && said.trim() == named
+}
+
+/// The command that starts `program` for `launch`.
+fn command(program: &Path, launch: &Launch) -> std::process::Command {
     use std::process::Stdio;
     let mut command = std::process::Command::new(program);
     command
-        .args(arguments(link))
+        .args(arguments(launch))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -256,10 +406,10 @@ fn command(program: &Path, link: &Path) -> std::process::Command {
     command
 }
 
-/// Start `program` importing `link`, and leave it be.
+/// Start `program` for `launch`, and leave it be.
 #[cfg_attr(test, allow(dead_code))]
-fn start(program: &Path, link: &Path) -> std::io::Result<()> {
-    let mut child = command(program, link).spawn()?;
+fn start(program: &Path, launch: &Launch) -> std::io::Result<()> {
+    let mut child = command(program, launch).spawn()?;
     // (Waited for on the side: a program that has ended lingers until it is.)
     let _ = std::thread::Builder::new()
         .name("blender".into())
@@ -276,6 +426,10 @@ impl BlenderApp {
             } else {
                 Places::here()
             },
+            // (Nor is Drift's own folder a test's to write in.)
+            addon_dir: drift_platform::crash::data_dir()
+                .filter(|_| !cfg!(test))
+                .map(|d| d.join("blender")),
             ..Self::default()
         }
     }
@@ -307,17 +461,17 @@ impl BlenderApp {
         }
     }
 
-    fn start(&mut self, program: &Path, link: &Path) -> std::io::Result<()> {
+    fn start(&mut self, program: &Path, launch: &Launch) -> std::io::Result<()> {
         #[cfg(test)]
         {
             if self.refused {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            self.started.push((program.to_owned(), link.to_owned()));
+            self.started.push((program.to_owned(), launch.clone()));
             Ok(())
         }
         #[cfg(not(test))]
-        start(program, link)
+        start(program, launch)
     }
 }
 
@@ -342,16 +496,40 @@ impl DriftApp {
         let linked_now = self
             .link_to_blender(&path)
             .map_err(|e| format!("Could not write {name}: {e}"))?;
-        if let Err(e) = self.blender_app.start(&program, &link) {
+        let followed = blend_beside(&path);
+        let drawing = drift_platform::file_name(&path);
+        if let Some(open) = followed.as_ref().filter(|f| f.open) {
+            // A Blender has it open: it follows the drawing there, and another one on the same
+            // .blend would only be in its way.
+            self.status_next = Some(format!(
+                "{} is open in Blender already, and follows {drawing} as you work",
+                drift_platform::file_name(&open.blend)
+            ));
+            return Ok(());
+        }
+        let launch = Launch {
+            link,
+            blend: followed.map(|f| f.blend),
+            addon: (self.blender_app.addon_dir.as_deref()).and_then(addon_file),
+            wants_model: self.model_views,
+            // (A test is no Drift to start.)
+            drift: std::env::current_exe().ok().filter(|_| !cfg!(test)),
+        };
+        if let Err(e) = self.blender_app.start(&program, &launch) {
             // (Linked only for that, it isn't left so.)
             if linked_now && let Err(e) = self.unlink_from_blender(&path) {
                 log::warn!("{name} could not be deleted again: {e}");
             }
             return Err(format!("Could not start {}: {e}", program.display()));
         }
-        self.status_next = Some(format!(
-            "Opening {name} in Blender. It follows the drawing as you work"
-        ));
+        self.status_next = Some(match &launch.blend {
+            Some(blend) => format!(
+                "Opening {} in Blender, where {drawing} was left. It follows the drawing as you \
+                 work",
+                drift_platform::file_name(blend)
+            ),
+            None => format!("Opening {drawing} in Blender. It follows the drawing as you work"),
+        });
         Ok(())
     }
 
@@ -483,13 +661,148 @@ mod tests {
             "Büro 平面図 🏠\nline two.drift-link.json",
         ] {
             let link = Path::new("/home/an architect/plans").join(name);
-            let command = command(Path::new("/opt/blender-5.3/blender"), &link);
+            let mut launch = Launch {
+                link: link.clone(),
+                ..Launch::default()
+            };
+            let command = command(Path::new("/opt/blender-5.3/blender"), &launch);
             assert_eq!(command.get_program(), "/opt/blender-5.3/blender");
             let args: Vec<_> = command.get_args().collect();
             // The code is the same whatever the drawing is called.
             assert_eq!(args[..3], ["--python-expr", SCRIPT, "--"]);
             assert_eq!(args[3..], [link.as_os_str()]);
+            // Nor is what else Drift says: the .blend goes before, as the file to open, and the
+            // rest after the link file, each an argument of its own.
+            let blend = Path::new("/home/an architect/plans").join(name.replace(".json", ".blend"));
+            let addon = Path::new("/home/an architect/.drift/blender/drift_profiles.zip");
+            launch.blend = Some(blend.clone());
+            launch.addon = Some(addon.to_owned());
+            launch.wants_model = true;
+            let args = arguments(&launch);
+            assert_eq!(args[0], blend.as_os_str());
+            assert_eq!(args[1..4], ["--python-expr", SCRIPT, "--"]);
+            assert_eq!(args[4], link.as_os_str());
+            assert_eq!(args[5], keyed("addon=", addon));
+            assert_eq!(args[6..], ["wants-model"]);
+            let drift = Path::new("/opt/Drift/drift");
+            launch.drift = Some(drift.to_owned());
+            assert_eq!(arguments(&launch)[7..], [keyed("drift=", drift)]);
         }
+    }
+
+    /// The add-on Drift installs is all of the one it was built beside, as a .zip Blender reads.
+    #[test]
+    fn drifts_own_add_on_is_whole_and_kept_as_a_file() {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/blender/drift_profiles");
+        let mut there: Vec<String> = std::fs::read_dir(&source)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        there.sort();
+        let ours: Vec<&str> = ADDON.iter().map(|(name, _)| *name).collect();
+        assert_eq!(ours, there, "a file of the add-on isn't in ADDON");
+        let dir = Folder::new("blender-addon");
+        let kept = dir.0.join("blender");
+        let file = addon_file(&kept).unwrap();
+        assert_eq!(file, kept.join("drift_profiles.zip"));
+        let zip = std::fs::read(&file).unwrap();
+        assert!(zip.starts_with(b"PK") && zip.len() > 100_000);
+        // Written once: the same Drift leaves it alone, and one it isn't as is put right.
+        let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(addon_file(&kept), Some(file.clone()));
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            written
+        );
+        std::fs::write(&file, "an older one").unwrap();
+        assert_eq!(addon_file(&kept), Some(file.clone()));
+        assert_eq!(std::fs::read(&file).unwrap(), zip);
+    }
+
+    #[test]
+    fn the_blend_that_follows_a_drawing_is_found_beside_it() {
+        let dir = Folder::new("blender-blend");
+        let drawing = dir.file("plans/Plan.drift");
+        let says = |text: &str| std::fs::write(dir.0.join("plans/Plan.drift-blend.json"), text);
+        assert_eq!(blend_beside(&drawing), None);
+        let blend = dir.file("plans/models/House.blend");
+        let whole = serde_json::json!({
+            "format": "drift-blend", "version": 1, "blend": blend, "relative": "",
+        });
+        says(&whole.to_string()).unwrap();
+        let closed = Some(Followed {
+            blend: blend.clone(),
+            open: false,
+        });
+        assert_eq!(blend_beside(&drawing), closed);
+        // Moved with the drawing, it is the one that is where it was from there.
+        let was = serde_json::json!({
+            "format": "drift-blend", "version": 1,
+            "blend": dir.0.join("elsewhere/House.blend"), "relative": "models/House.blend",
+        });
+        says(&was.to_string()).unwrap();
+        assert_eq!(blend_beside(&drawing), closed);
+        // Gone, not a .blend, not that kind of file, or not a file that can be read: none.
+        let other = dir.file("plans/models/run.py");
+        for said in [
+            serde_json::json!({"format": "drift-blend", "blend": dir.0.join("gone.blend")}),
+            serde_json::json!({"format": "drift-blend", "blend": other}),
+            serde_json::json!({"format": "drift-blend", "relative": "models/run.py"}),
+            serde_json::json!({"format": "drift-blend", "blend": "House.blend"}),
+            serde_json::json!({"format": "other", "blend": blend}),
+            serde_json::json!({"format": "drift-blend", "blend": 7}),
+            serde_json::json!([]),
+        ] {
+            says(&said.to_string()).unwrap();
+            assert_eq!(blend_beside(&drawing), None, "{said}");
+        }
+        says("not json").unwrap();
+        assert_eq!(blend_beside(&drawing), None);
+    }
+
+    #[test]
+    fn a_blend_that_blender_has_open_is_known_by_its_word() {
+        let dir = Folder::new("blender-open");
+        let drawing = dir.file("Plan.drift");
+        let blend = dir.file("House.blend");
+        let marker = dir.0.join("drift-blender-1234.open");
+        let named = blend.to_string_lossy().into_owned();
+        let said = serde_json::json!({
+            "format": "drift-blend", "blend": named, "relative": "House.blend", "open": marker,
+        });
+        std::fs::write(dir.0.join("Plan.drift-blend.json"), said.to_string()).unwrap();
+        let open = || blend_beside(&drawing).unwrap().open;
+        // Nothing says so: Blender has quit, which takes its word away.
+        assert!(!open());
+        // Said just now, of this .blend.
+        std::fs::write(&marker, &named).unwrap();
+        assert!(open());
+        // Of another one, which that Blender has opened since.
+        std::fs::write(
+            &marker,
+            dir.0.join("Other.blend").to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        assert!(!open());
+        // Long ago: it crashed, or is too busy to say. And never from a time to come.
+        std::fs::write(&marker, &named).unwrap();
+        let file = std::fs::File::options().write(true).open(&marker).unwrap();
+        let now = std::time::SystemTime::now();
+        let s = std::time::Duration::from_secs;
+        file.set_modified(now - s(60)).unwrap();
+        assert!(!open());
+        file.set_modified(now + s(3600)).unwrap();
+        assert!(!open());
+        file.set_modified(now - s(3)).unwrap();
+        assert!(open());
+        // A folder there is nobody's word.
+        drop(file);
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(!open());
     }
 
     /// The arguments as a program gets them, by way of the system.
@@ -507,9 +820,13 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let link = dir.0.join("-it's \"my\" $(plan)\n; & 図.drift-link.json");
+        let launch = Launch {
+            link: link.clone(),
+            ..Launch::default()
+        };
         // (Another test starting a program just then can hold the script open for a moment.)
         let status = loop {
-            match command(&program, &link).status() {
+            match command(&program, &launch).status() {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                     std::thread::yield_now();
                 }

@@ -24,6 +24,8 @@ const CONSTRUCTION: Rgb = Rgb([150, 150, 150]);
 const TAG: Rgb = Rgb([0, 130, 70]);
 const LABEL: Rgb = Rgb([150, 60, 160]);
 const GHOST: Rgb = Rgb([225, 140, 0]);
+const MARK: Rgb = Rgb([190, 30, 45]);
+const TINT: Rgb = Rgb([226, 230, 235]);
 const GHOST_BAND: Rgb = Rgb([255, 214, 140]);
 
 /// The short tag drawn for a relation.
@@ -176,6 +178,15 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         show_dims,
     );
     let mut canvas = Canvas::new(w, h, page).ok_or("the picture is too big")?;
+    if s.tinted {
+        let sheet = vec![
+            DVec2::ZERO,
+            DVec2::new(page.x, 0.0),
+            page,
+            DVec2::new(0.0, page.y),
+        ];
+        canvas.fill(&[sheet], TINT, 1.0, tiny_skia::FillRule::Winding);
+    }
     // World millimetres onto the page.
     let to_page = |p: DVec2| page / 2.0 + (p - center) / scale;
     // What a Simplify changed, as it was, under the drawing as it is now: a wide amber
@@ -341,6 +352,20 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
                 }
             }
         }
+    }
+    // The numbers of the closed areas, each in its area.
+    for (at, label) in &s.marks {
+        let spot = to_page(*at) + DVec2::new(0.0, text_h * 0.9);
+        canvas.text(
+            label,
+            &TextFont::Sans,
+            spot,
+            text_h * 1.8,
+            0.0,
+            Align::Center,
+            MARK,
+            3.5,
+        );
     }
     *image = Some(canvas.png()?);
     Ok(json!({

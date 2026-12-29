@@ -265,6 +265,11 @@ impl DriftApp {
         cuts
     }
 
+    /// Whether the model Blender sent has views to draw or redraw (whatever was answered).
+    pub(crate) fn model_waits(&mut self) -> bool {
+        self.model_behind().is_some()
+    }
+
     /// The same, if it wasn't answered already.
     fn model_offer(&mut self) -> Option<Offer> {
         let cuts = self.model_behind()?;
@@ -425,9 +430,8 @@ impl DriftApp {
                             true => "The views are up to date",
                             false => "The views are updated",
                         });
-                        egui::ScrollArea::vertical()
-                            .max_height(most)
-                            .show(ui, |ui| show_lists(ui, report));
+                        let area = egui::ScrollArea::vertical().max_height(most);
+                        theme::scroll(ui, area, |ui| show_lists(ui, report));
                     }
                     theme::dialog_buttons(ui, |ui| close = ui.button("Close").clicked());
                     return;
@@ -456,9 +460,8 @@ impl DriftApp {
                 if !follow.held.is_empty() {
                     ui.add_space(4.0);
                     ui.label("Not done by itself, as these can\u{2019}t be kept:");
-                    egui::ScrollArea::vertical()
-                        .max_height(most)
-                        .show(ui, |ui| {
+                    let area = egui::ScrollArea::vertical().max_height(most);
+                    theme::scroll(ui, area, |ui| {
                             for line in &follow.held {
                                 ui.label(format!("\u{2022} {line}"));
                             }

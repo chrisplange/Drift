@@ -107,6 +107,8 @@ pub(crate) enum Command {
     SelectDimensionChain,
     /// A whole grid at once, from the spaces between its lines.
     GridSystem,
+    /// The picked lines made grid lines, named on from those there are.
+    MakeGridLines,
     /// On a sheet: the next clicks add a point to the picked dimension's chain.
     AddChainPoint,
     /// On a sheet: the next clicks take a point out of it.
@@ -119,6 +121,8 @@ pub(crate) enum Command {
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
     DistributeGap,
+    /// The handles at the picked joints moved until the curvature matches, once.
+    EvenCurvature,
     /// On a sheet: the picked views' and notes' edges or middles put in line.
     AlignOnSheet(AlignTo),
     /// On a sheet: the picked views and notes spaced evenly, across or down the page.
@@ -181,7 +185,7 @@ pub(crate) enum Command {
     DetachOffset,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
-    /// Moves follow the picked line or block copy, or global coordinates.
+    /// X and Y follow the picked line or block copy, or global coordinates.
     CoordinateBase,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
@@ -271,6 +275,8 @@ pub(crate) enum ViewFlag {
     SheetGuides,
     AutoRelations,
     AutoMerge,
+    /// A click picks the whole chain a curve belongs to, not the curve alone (#924).
+    PickChains,
     /// Walls' centrelines shown.
     Centrelines,
 }
@@ -480,6 +486,8 @@ pub(crate) enum When {
     Tracing,
     /// Three or more objects picked.
     Distributable,
+    /// A joint of a pen curve and another curve picked.
+    EvenJoint,
     /// Two or more views and notes picked on the sheet shown.
     AlignableOnSheet,
     /// Three or more of them.
@@ -502,6 +510,8 @@ pub(crate) enum When {
     JoinableCorners,
     /// One straight line or block copy picked, or one set as the coordinate base.
     CoordinateBase,
+    /// A line picked that could be a grid line: not a wall's, and not one already.
+    LinesForGrid,
     /// The drawing has views of a 3D model that remember their file.
     ModelViews,
     /// Two or more closed shapes picked. (Or things that can't be combined with them: it says
@@ -575,6 +585,7 @@ impl When {
             When::OtherAngle => app.other_angle_picked(),
             When::SheetChain => app.sheet_chain_picked(),
             When::Distributable => app.can_distribute(),
+            When::EvenJoint => app.can_even_curvature(),
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
@@ -602,6 +613,9 @@ impl When {
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
             When::CoordinateBase => app.base_to_set().is_some() || app.base_axes().is_some(),
+            When::LinesForGrid => {
+                !app.drawing.view.sheet_preview && !ed.lines_for_grid().is_empty()
+            }
             When::ModelViews => app.has_model_views(),
             When::ClosedShapes => app.can_combine() != Err(drift_edit::combine::NoCombine::Few),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
@@ -649,6 +663,7 @@ impl When {
             When::OtherAngle => "Pick one angle by three points that no formula sets",
             When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
+            When::EvenJoint => "Pick a point where a pen curve meets another curve",
             When::AlignableOnSheet => "Pick two or more views, notes or tables on a sheet",
             When::SpaceableOnSheet => "Pick three or more views, notes or tables on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
@@ -660,6 +675,7 @@ impl When {
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
             When::CoordinateBase => "Pick one straight line or block copy",
+            When::LinesForGrid => "Pick some lines first",
             When::ModelViews => {
                 "The drawing has no views of a 3D model (they are in Preferences \u{2192} \
                  Experimental)"
@@ -1372,7 +1388,8 @@ fn table() -> Vec<Spec> {
             K::OpenInBlender,
             "Open in Blender",
             "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
-             work. It needs the Drift Profiles add-on",
+             work: the .blend you left it in, once there is one. Drift's add-on for Blender is \
+             installed from here, after asking",
         )
         .when(When::Desktop)
         .words("start launch blender 3d walls add-on"),
@@ -1382,7 +1399,7 @@ fn table() -> Vec<Spec> {
             K::BlenderLink,
             "Link to Blender",
             "Keep a file of the drawing beside it, with its curves, blocks and walls, for the \
-             Drift Profiles add-on: Blender follows the drawing as you work. Again to stop",
+             Drift add-on: Blender follows the drawing as you work. Again to stop",
         )
         .when(When::Desktop)
         .words("live link blender 3d walls add-on"),
@@ -1391,7 +1408,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportProfiles,
             "Export Blender profiles…",
-            "The blocks marked as Blender profiles, for the Drift Profiles add-on (they are kept \
+            "The blocks marked as Blender profiles, for the Drift add-on (they are kept \
              beside the drawing too)",
         )
         .menu("Blender profiles…"),
@@ -1968,8 +1985,8 @@ fn table() -> Vec<Spec> {
             C::Edit,
             K::CoordinateBase,
             "Set as coordinate base",
-            "Moves follow the picked line or block copy until this is cleared: X goes along it, \
-             Y square to it.",
+            "Moves and drawing follow the picked line or block copy until this is cleared: X goes \
+             along it, Y square to it.",
         )
         .keys(const { &[shift(Key::B)] })
         .guard(Guard::Idle)
@@ -1986,6 +2003,18 @@ fn table() -> Vec<Spec> {
         .keys(const { &[cmd(Key::A)] })
         .in_grab()
         .aliases(&["ALL"]),
+        Spec::new(
+            "edit.pick_chains",
+            C::Edit,
+            K::Toggle(ViewFlag::PickChains),
+            "Click picks whole chain",
+            "A click takes all the curves joined end to end with the one under the pointer, not \
+             that curve alone. Tab takes the other for one click",
+        )
+        .keys(const { &[shift_alt(Key::C)] })
+        .guard(Guard::Idle)
+        .when(When::Model)
+        .words("single curve select joined connected direct selection group loop"),
         Spec::new(
             "edit.select_overlapping",
             C::Edit,
@@ -2397,7 +2426,8 @@ fn table() -> Vec<Spec> {
             C::View,
             K::Toggle(ViewFlag::Combs),
             "Curvature combs",
-            "Curvature combs on curves",
+            "Quills on the outside of picked curves' bends, as long as the curve is tight, a \
+             ring where it bends the other way, and how smoothly curves meet (G0 to G3)",
         ),
         Spec::new(
             "view.crops",
@@ -2939,6 +2969,17 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::WeldPoints)
         .words("merge join points vertices collapse average centre center"),
+        Spec::new(
+            "modify.even_curvature",
+            C::Modify,
+            K::EvenCurvature,
+            "Even curvature",
+            "Move the handles where the picked curves meet until the curvature matches (G2). \
+             Nothing is stored.",
+        )
+        .guard(Guard::Idle)
+        .when(When::EvenJoint)
+        .words("continuity g2 smooth pen curve comb handle fair"),
         // Annotate.
         tool("annotate.dimension", C::Annotate, ToolKind::Dimension)
             .keys(const { &[plain(Key::D)] })
@@ -2974,6 +3015,15 @@ fn table() -> Vec<Spec> {
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        Spec::new(
+            "annotate.make_grid_lines",
+            C::Annotate,
+            K::MakeGridLines,
+            "Make grid lines",
+            "Name the picked lines: each becomes a center line with its name in a bubble",
+        )
+        .when(When::LinesForGrid)
+        .words("grid line convert picked column axis bubble name"),
         Spec::new(
             "annotate.grid_system",
             C::Annotate,
@@ -3325,7 +3375,8 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "X / Y",
-                "Lock the segment to the X or Y axis (press again to unlock)",
+                "Lock the segment to the X or Y axis, or along or square to the coordinate base (press \
+                 again to unlock)",
             ),
             ("0–9 . - (", "Start typing a value"),
             (
@@ -3369,13 +3420,13 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Tab",
-                "Highlight the chain under the pointer (click to pick it), or with Click picks \
-                 on Whole chain, the one curve; with nothing under the pointer, widen the \
+                "Highlight the chain under the pointer (click to pick it), or with clicks \
+                 picking the whole chain, the one curve; with nothing under the pointer, widen the \
                  selection to whole chains",
             ),
             (
                 "Double-click a curve",
-                "With Click picks on Whole chain (Preferences → Editing): pick that curve alone",
+                "With clicks picking the whole chain: pick that curve alone",
             ),
             ("Click near a line's middle", "Pick its midpoint"),
             ("Arrow keys", "Nudge one grid step; Shift+arrow, ten"),

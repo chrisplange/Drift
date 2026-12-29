@@ -321,6 +321,7 @@ fn outside(s: &Session, c: &Constraint) -> Option<DVec2> {
 pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
     let list = args::array(a, "dimensions")?;
     let mut added = Vec::new();
+    let mut held = Vec::new();
     for (i, d) in list.iter().enumerate() {
         let at = |e: String| format!("dimensions[{i}]: {e}");
         let c = dimension(&s.editor, d).map_err(at)?;
@@ -344,6 +345,10 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
                 Ok(id) => id,
                 Err(e @ (EditError::Redundant | EditError::Conflict)) => {
                     s.editor.out.pending_driven = None;
+                    if args::opt_bool(d, "if_free").map_err(at)?.unwrap_or(false) {
+                        held.push(i);
+                        continue;
+                    }
                     return Err(at(format!(
                         "{e}: the sketch is already defined there (add it with \"driven\": true to show it as a reference)"
                     )));
@@ -357,9 +362,65 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
         if let Some(hidden) = hidden {
             show(s, id, !hidden);
         }
+        draw_as(s, id, d).map_err(at)?;
         added.push(super::inspect::describe_constraint(&s.editor.doc, id));
     }
-    Ok(json!({ "added": added }))
+    let mut v = json!({ "added": added });
+    if !held.is_empty() {
+        v["already_held"] = json!(held);
+    }
+    Ok(v)
+}
+
+/// How a dimension is drawn, where `a` says: its ends, where its number goes, where its
+/// extension lines start, and its label off its line.
+fn draw_as(s: &mut Session, id: ConstraintId, a: &Value) -> Result<(), String> {
+    use drift_core::{ArrowStyle, DimTextAt};
+    let arrows = match args::opt_str(a, "arrows")? {
+        None => None,
+        Some(k) => Some(
+            (ArrowStyle::ALL.into_iter())
+                .find(|x| x.key() == k)
+                .ok_or(format!("unknown `arrows` {k}"))?,
+        ),
+    };
+    let text_at = match args::opt_str(a, "text_at")? {
+        None => None,
+        Some("above") => Some(DimTextAt::Above),
+        Some("below") => Some(DimTextAt::Below),
+        Some("in_line") => Some(DimTextAt::InLine),
+        Some("horizontal") => Some(DimTextAt::Horizontal),
+        Some(other) => return Err(format!("unknown `text_at` {other}")),
+    };
+    let starts: Option<Vec<Option<f64>>> = match a.get("extension_starts") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(v)) if v.len() == 2 && v.iter().all(|x| x.is_null() || x.is_number()) => {
+            Some(v.iter().map(Value::as_f64).collect())
+        }
+        _ => return Err("`extension_starts` is two distances in mm, or null for either".into()),
+    };
+    let spot = args::opt_vec2(a, "label_spot")?;
+    if arrows.is_none() && text_at.is_none() && starts.is_none() && spot.is_none() {
+        return Ok(());
+    }
+    let doc = &mut s.editor.doc;
+    doc.begin();
+    let r = drift_core::AnnotationRef::Dimension(id);
+    let mut style = doc.style_override(r);
+    style.arrow = arrows.or(style.arrow);
+    style.text_at = text_at.or(style.text_at);
+    doc.set_style_override(r, style);
+    for (end, start) in starts.into_iter().flatten().enumerate() {
+        doc.set_extension_start(id, end, start)
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(at) = spot {
+        let spot = drift_core::LabelSpot { at, leader: false };
+        doc.set_label_spot(id, Some(spot))
+            .map_err(|e| e.to_string())?;
+    }
+    s.editor.commit("Dimension style");
+    Ok(())
 }
 
 /// Show or hide a dimension, on the canvas and on sheets.
@@ -400,6 +461,15 @@ pub(super) fn set_dimension(s: &mut Session, a: &Value) -> Res {
     if let Some(hidden) = args::opt_bool(a, "hidden")? {
         show(s, id, !hidden);
     }
+    if let Some(to) = args::opt_vec2(a, "label_offset")? {
+        let doc = &mut s.editor.doc;
+        let scale = doc.draft_style().scale;
+        doc.begin();
+        doc.set_placement(id, to / scale)
+            .map_err(|e| e.to_string())?;
+        s.editor.commit("Move dimension");
+    }
+    draw_as(s, id, a)?;
     Ok(json!({ "dimension": super::inspect::describe_constraint(&s.editor.doc, id) }))
 }
 

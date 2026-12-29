@@ -444,7 +444,7 @@ fn text(dim: &Dimension) -> Option<String> {
     if !note.suffix.is_empty() {
         out += &format!(" {}", mtext(&note.suffix));
     }
-    if dim.driven {
+    if dim.driven && dim.style.brackets {
         out = format!("({out})");
     }
     // The lines over and under the value: the one across the dimension line from it, where it
@@ -531,6 +531,8 @@ impl Look {
         d.dimdli = paper(s.text_height * 2.0);
         d.dimcen = 0.0;
         d.dimtofl = true;
+        // Each end has its own head (DIMBLK1 and DIMBLK2), also where they are the same.
+        d.dimsah = true;
         // Text over its line or under it, or in a break in it, along it or level.
         d.dimtad = match s.text_at {
             DimTextAt::Above => 1,

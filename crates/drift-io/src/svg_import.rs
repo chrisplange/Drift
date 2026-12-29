@@ -23,7 +23,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use std::rc::Rc;
 
-use crate::clip::{Clip, clip_paint};
+use crate::clip::{Clip, FillRule, clip_painted};
 use crate::vector::{Artwork, Painted, Seg, Stroke, Subpath, Text};
 
 /// `<use>` copies and nested documents go at most this deep.
@@ -947,8 +947,6 @@ impl<'a, 'input> Reader<'a, 'input> {
                 if subpaths.is_empty() {
                     return;
                 }
-                let (stroke_parts, fill_parts, clipped) = clip_paint(&subpaths, &clips);
-                self.art.clipping.add(clipped);
                 let scale = ctm.determinant().abs().sqrt();
                 let stroke = self
                     .color_of(&style.stroke.clone(), &style, style.stroke_opacity)
@@ -963,6 +961,13 @@ impl<'a, 'input> Reader<'a, 'input> {
                 } else {
                     self.color_of(&style.fill.clone(), &style, 1.0)
                 };
+                let (stroke_parts, fill_parts, clipped) = clip_painted(
+                    &subpaths,
+                    &clips,
+                    stroke.is_some() || fill.is_none(),
+                    Some(FillRule::EvenOdd),
+                );
+                self.art.clipping.add_painted(clipped, fill.is_some());
                 let fill_opacity = style.fill_opacity.min(1.0);
                 if stroke.is_none() && fill.is_none() {
                     return;
@@ -975,6 +980,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                             subpaths: stroke_parts,
                             stroke,
                             fill,
+                            fill_rule: FillRule::EvenOdd,
                             fill_opacity,
                         });
                     }
@@ -987,6 +993,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: stroke_parts,
                         stroke,
                         fill: None,
+                        fill_rule: FillRule::EvenOdd,
                         fill_opacity: 1.0,
                     });
                 }
@@ -996,6 +1003,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: fill_parts,
                         stroke: None,
                         fill,
+                        fill_rule: FillRule::EvenOdd,
                         fill_opacity,
                     });
                 }
@@ -1513,6 +1521,29 @@ mod tests {
         assert_eq!(art.paths.len(), 3);
         assert_eq!(art.clipping.hidden, 2);
         assert!(art.notes.iter().any(|n| n.contains("Clipping is applied")));
+    }
+
+    #[test]
+    fn only_a_filled_path_is_said_to_cross_a_clip_whole() {
+        // An L-shaped clip, which fills can't be cut to, and a shape painted across it.
+        let whole = |paint: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <defs><clipPath id="l"><path d="M0 0 H50 V20 H20 V50 H0 Z"/></clipPath></defs>
+  <path clip-path="url(#l)" d="M10 10 H40 V40" {paint}/>
+</svg>"#
+            );
+            let art = read(&svg, "plan").unwrap();
+            // (A fill that comes in whole isn't trimmed.)
+            let stroked = paint.contains("stroke");
+            assert_eq!(art.clipping.trimmed, usize::from(stroked), "{paint}");
+            let noted = art.notes.iter().any(|n| n.contains("too intricate"));
+            assert_eq!(noted, art.clipping.whole > 0, "{paint}");
+            art.clipping.whole
+        };
+        assert_eq!(whole(r#"stroke="black" fill="none""#), 0);
+        assert_eq!(whole(r#"fill="red""#), 1);
+        assert_eq!(whole(r#"stroke="black" fill="red""#), 1);
     }
 
     /// #755: a picture kept in the file comes in where it is drawn, keeping its shape in

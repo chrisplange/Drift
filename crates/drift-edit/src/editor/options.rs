@@ -216,6 +216,23 @@ impl Editor {
                 out.push(opt("Tangent", vec![tangent]));
             }
         }
+        // Smooth, at the point two pen curves meet or between the two; where a pen curve runs
+        // into a line or an arc, the tangency that does the same.
+        if let (points, open, [], []) = (
+            sel.points.as_slice(),
+            sel.open_curves.as_slice(),
+            sel.lines.as_slice(),
+            sel.circulars.as_slice(),
+        ) {
+            let smooth = match (points, open) {
+                ([point], []) => self.smooth_relation(*point).into_iter().collect(),
+                ([], [a, b]) => self.smooth_between(*a, *b),
+                _ => Vec::new(),
+            };
+            if let Some(c) = smooth.first() {
+                out.push(opt(c.type_name(), smooth));
+            }
+        }
         // A relation that already holds across the whole selection isn't offered again.
         out.retain(|o| !o.constraints.is_empty());
         out
@@ -346,7 +363,7 @@ impl Editor {
             return Some("They all move");
         }
         Some(match label {
-            "Perpendicular" | "Parallel" | "Collinear" | "Tangent" => {
+            "Perpendicular" | "Parallel" | "Collinear" | "Tangent" | "Smooth" => {
                 "The others turn to the active one"
             }
             "Coincident" | "Midpoint" | "On curve" | "Symmetric" => {

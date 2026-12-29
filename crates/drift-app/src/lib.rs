@@ -184,6 +184,8 @@ const KEY_SHIFT_CLICK_BASE: &str = "drift.shift_click_base";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
 /// (empty: 1/16" or 1 mm) (#693).
 const KEY_NUDGE: &str = "drift.nudge";
+/// The Blocks tab's ⋯ menu → Thumbnails: "s", "m" or "l" (small, unless it says another).
+const KEY_BLOCK_TILES: &str = "drift.block_tiles";
 /// How many recent files are remembered.
 const MAX_RECENT: usize = 10;
 
@@ -390,6 +392,9 @@ struct Drawing {
     /// The model that comes back from Blender.
     #[cfg(not(target_arch = "wasm32"))]
     model_follow: app::model_follow::ModelFollow,
+    /// The files of its imported models, looked at as they change.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_watch: app::model_watch::ModelWatch,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -457,7 +462,7 @@ struct Drawing {
     typing: Option<Typing>,
     /// The points smart guides start from.
     guide_sources: drift_edit::guides::GuideSources,
-    /// What moves follow (Set as coordinate base), for this session; none: global coordinates.
+    /// What X and Y follow (Set as coordinate base), for this session; none: global coordinates.
     coordinate_base: Option<drift_edit::tools::CoordinateBase>,
     /// The Parameters tab's state.
     params: parameters::ParamUi,
@@ -916,6 +921,9 @@ pub struct DriftApp {
     font_filter: String,
     /// Where the screen's text renderer is with the drawing's font.
     screen_font: fonts::ScreenFont,
+    /// How many times fonts have arrived ([`drift_platform::fonts::arrivals`]), of those what
+    /// is shown has been set again for.
+    font_arrivals: usize,
     /// The relations pie (Q), while it is open.
     pie: Option<app::pie::Pie>,
     /// The Selection filter pie (Shift+Q), open.
@@ -1037,6 +1045,8 @@ pub struct DriftApp {
     /// Whether it's drawn by hand, and how.
     png_by_hand: bool,
     png_sketch_style: agent::sketch::SketchStyle,
+    /// How heavy its lines are beside the drawing's own.
+    png_weights: agent::raster::LineWeights,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
     /// Its tick for the sheets as layouts.
@@ -1085,6 +1095,11 @@ pub struct DriftApp {
     block_search: String,
     /// The library category the Blocks tab shows (`None`: all of them).
     library_category: Option<library::Category>,
+    /// How large the Blocks tab's thumbnails are.
+    block_tiles: app::blocks_ui::BlockTiles,
+    /// The type last picked on a tile of the Blocks tab, by its block: what a click there
+    /// places again.
+    block_picks: std::collections::HashMap<String, String>,
     /// Curvature combs on picked curves.
     show_combs: bool,
     /// The user's factor on the combs' automatic length (the Inspector with a combed curve
@@ -1101,7 +1116,7 @@ pub struct DriftApp {
     /// Lines are drawn at multiples of this many degrees (angle snapping), if on.
     angle_snap: Option<f64>,
     /// How the next file opened to import comes in, when that was chosen before it was
-    /// picked (the Underlays section's Import…, or a file dropped on the window).
+    /// picked (the Underlays section's Import…), or by how it came (dropped on the window).
     import_as: Option<app::import_ui::ImportAs>,
     /// A file waiting for the import dialog.
     pending_import: Option<app::import_ui::PendingImport>,
@@ -1110,8 +1125,7 @@ pub struct DriftApp {
     /// A 3D model's changed file, waiting for its dialog.
     model_update: Option<app::model_update::ModelUpdate>,
     model_paths: app::model_update::ModelPaths,
-    /// A drawing dropped on the window (or passed on the command line), asking whether to
-    /// open it as a new drawing, import it or trace over it.
+    /// A sketch dropped on a drawing, asking whether to open it or put it in as a block.
     dropped: Option<FilePath>,
     /// A dropped sketch to open once unsaved changes are dealt with.
     open_path: Option<FilePath>,
@@ -1134,8 +1148,7 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
-    /// Where the file being imported is, when it is known: the files it references (XREFs)
-    /// are looked for from there.
+    /// Where the file about to be imported is, when it is known: the import takes it.
     import_path: Option<FilePath>,
     /// File → Linked files… is open.
     show_linked_files: bool,
@@ -1241,6 +1254,11 @@ impl DriftApp {
         let files = Files::new(move || ctx.request_repaint());
         #[cfg(not(target_arch = "wasm32"))]
         let files = files.owned_by(cc);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ctx = cc.egui_ctx.clone();
+            drift_platform::fonts::web::on_arrival(move || ctx.request_repaint());
+        }
 
         let mut app = Self {
             parked: Vec::new(),
@@ -1284,6 +1302,7 @@ impl DriftApp {
             font_families: None,
             font_filter: String::new(),
             screen_font: Default::default(),
+            font_arrivals: drift_platform::fonts::arrivals(),
             pie: None,
             select_pie: None,
             snap_pie: None,
@@ -1352,6 +1371,7 @@ impl DriftApp {
             png_ground: Default::default(),
             png_by_hand: false,
             png_sketch_style: Default::default(),
+            png_weights: Default::default(),
             cad_dialog: false,
             cad_sheets: true,
             export_note: None,
@@ -1374,6 +1394,8 @@ impl DriftApp {
             new_block_name: String::new(),
             block_search: String::new(),
             library_category: Some(library::Category::Doors),
+            block_tiles: Default::default(),
+            block_picks: Default::default(),
             show_combs: true,
             comb_gain: 1.0,
             show_wall_centrelines: false,
@@ -1699,6 +1721,8 @@ impl eframe::App for DriftApp {
         self.follow_linked_files(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_model(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.watch_models(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1761,6 +1785,11 @@ impl eframe::App for DriftApp {
         }
         self.handle_file_events(now);
         self.keep_note_font(now);
+        let arrivals = drift_platform::fonts::arrivals();
+        if self.font_arrivals != arrivals {
+            self.font_arrivals = arrivals;
+            self.drawing.fonts_arrived();
+        }
         if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
             // (A page set while they were on their way was set in another.)
             self.drawing.preview_cache = None;
@@ -2059,6 +2088,12 @@ impl DriftApp {
         if let Some(nudge) = storage.get_string(KEY_NUDGE) {
             self.set_nudge_pref(&nudge);
         }
+        if let Some(size) = storage
+            .get_string(KEY_BLOCK_TILES)
+            .and_then(|key| app::blocks_ui::BlockTiles::from_key(&key))
+        {
+            self.block_tiles = size;
+        }
     }
 
     fn save_motion_pref(&self, storage: &mut dyn eframe::Storage) {
@@ -2083,6 +2118,7 @@ impl DriftApp {
             if self.shift_click_base { "1" } else { "0" }.into(),
         );
         storage.set_string(KEY_NUDGE, self.nudge_pref());
+        storage.set_string(KEY_BLOCK_TILES, self.block_tiles.key().into());
     }
 }
 

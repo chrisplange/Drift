@@ -355,3 +355,139 @@ fn the_png_preview_zooms_in_a_narrow_window_and_by_key() {
     settle(&mut h);
     assert!(looked_at(&h).is_some());
 }
+
+#[test]
+fn line_weights_are_set_in_the_export_dialog_and_kept() {
+    use crate::agent::raster::LineWeights;
+    let Some(mut h) = exporting() else { return };
+    assert!(h.query_by_label("Line weight").is_some() && h.query_by_label("Contrast").is_some());
+    assert_eq!(h.state().png_weights, LineWeights::default());
+    assert!(h.query_by_label("Reset line weights").is_none());
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let shown = |h: &Harness<'_, DriftApp>| {
+        let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+        prompt.preview.weights_shown()
+    };
+    let inked = |h: &mut Harness<'_, DriftApp>| {
+        let bytes = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
+        let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+        p.pixels().iter().filter(|px| px.alpha() > 127).count()
+    };
+    let as_drawn = inked(&mut h);
+    assert_eq!(shown(&h), Some(LineWeights::default()));
+    // Heavier: the preview is drawn again with it, and the file has more ink.
+    let heavy = LineWeights {
+        weight: 2.5,
+        contrast: 1.0,
+    };
+    h.state_mut().png_weights = heavy;
+    settle(&mut h);
+    assert_eq!(shown(&h), Some(heavy));
+    let heavier = inked(&mut h);
+    assert!(
+        heavier as f64 > 1.5 * as_drawn as f64,
+        "{as_drawn} {heavier}"
+    );
+    save_png("drift_ui_export_png_weights.png", &mut h);
+    // By hand as well.
+    h.state_mut().png_by_hand = true;
+    let hand_heavy = inked(&mut h);
+    h.state_mut().png_weights = LineWeights::default();
+    let hand = inked(&mut h);
+    assert!(hand_heavy as f64 > 1.3 * hand as f64, "{hand} {hand_heavy}");
+    h.state_mut().png_by_hand = false;
+    h.state_mut().png_weights = heavy;
+    settle(&mut h);
+    // Kept with the settings; Reset puts the drawing's own back.
+    let kept = h.state().view_prefs();
+    h.get_by_label("Reset line weights").click();
+    settle(&mut h);
+    assert_eq!(h.state().png_weights, LineWeights::default());
+    assert_eq!(inked(&mut h), as_drawn);
+    h.state_mut().apply_view_prefs(&kept);
+    assert_eq!(h.state().png_weights, heavy);
+}
+
+#[test]
+fn a_view_picked_on_a_sheet_exports_as_a_png_by_itself() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Open example").click();
+    h.run();
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.get_by_label("New sheet").click();
+    h.run();
+    h.state_mut().show_newest_sheet();
+    whole_view(&mut h);
+    h.run();
+    h.run();
+    let id = h.state().current_sheet().expect("a sheet");
+    h.state_mut().drawing.view.sheet_preview = true;
+    h.state_mut().drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
+    h.run();
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let view = placed(&h, id)[0].clone();
+    // The picked view, on the sheet's paper: no bigger than its frame, and not the model
+    // at its full size.
+    let (page, n) = h.state_mut().png_page(&painter, false).expect("the view");
+    assert_eq!(n, 1.0);
+    let frame = view.frame.size + DVec2::splat(2.0 * crate::output::MODEL_MARGIN + 0.5);
+    assert!(page.size.cmple(frame).all(), "{} {frame}", page.size);
+    let (_, n) = h.state_mut().png_page(&painter, true).expect("the model");
+    assert_eq!(n, h.state().drawing.editor.doc.draft_style().scale);
+    // The dialog offers it by name, picked to start with.
+    h.state_mut().export_png(&painter);
+    settle(&mut h);
+    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    assert!(prompt.views && !prompt.whole_drawing && prompt.selection_n == 1.0);
+    assert!(h.query_by_label("Selected view").is_some());
+    assert!(h.query_by_label("Selection").is_none());
+    save_png("drift_ui_export_png_view.png", &mut h);
+    let bytes = h.state_mut().png_bytes(&painter, false).unwrap().unwrap();
+    let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+    assert!(p.width().max(p.height()) >= 2800);
+    assert!(p.pixels().iter().any(|px| px.alpha() == 255));
+    h.get_by_label("Cancel").click();
+    h.run();
+    // With the paper picked there is no view to export: the model, as before.
+    h.state_mut().drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
+    assert!(h.state_mut().picked_views_page(&painter).is_none());
+    // On the model canvas, the view whose crop is picked (and nothing else) is the same
+    // picture; with none picked there is no view to export.
+    h.state_mut().drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
+    h.state_mut().drawing.view.sheet_preview = false;
+    h.state_mut().drawing.picked_view = Some(view.id);
+    h.state_mut().drawing.editor.selection.clear();
+    h.run();
+    let (on_canvas, n) = h.state_mut().png_page(&painter, false).expect("the view");
+    assert_eq!(n, 1.0);
+    assert!((on_canvas.size - page.size).abs().max_element() < 0.5);
+    // Right-click on the canvas: straight to the dialog, on the view.
+    // (Where nothing is drawn.)
+    let at = h.state().drawing.view.canvas_rect.min + egui::vec2(25.0, 25.0);
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run();
+    }
+    assert_eq!(h.state().drawing.picked_view, Some(view.id), "still picked");
+    h.run();
+    save_png("drift_ui_view_menu.png", &mut h);
+    h.get_by_label("Export view as PNG…").click();
+    settle(&mut h);
+    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    assert!(prompt.views && !prompt.whole_drawing);
+    assert!(h.query_by_label("Selected view").is_some());
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.state_mut().drawing.picked_view = None;
+    assert!(h.state_mut().picked_views_page(&painter).is_none());
+}

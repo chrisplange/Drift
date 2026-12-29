@@ -108,10 +108,11 @@ session, so the next start is fresh.
   opens as a new drawing through the import dialog.
 - **File → Open recent**: the last ten.
 - Pass a `.drift` file on the command line, or drop it on the window, to open it. Dropping
-  a DWG, DXF, SVG, PDF or `.ai` file asks where it should go: **Open as new drawing** or
-  **Import into this drawing…**; the import dialog follows either way. A `.drift`, DWG or DXF
-  file can also go in with **Insert as a block**. If several files
-  are dropped, only the first is opened. A file that can't be read leaves the drawing open
+  a DWG, DXF, SVG, PDF or `.ai` file opens the import dialog, which asks what to bring it in
+  as: a new drawing, geometry or an underlay in this one, or (a DWG or DXF) a block. A `.drift`
+  file dropped on a drawing can also go in with **Insert as a block**. If several files
+  are dropped, only the first is opened. A PNG or JPEG
+  picture is placed on the drawing in front by two clicks. A file that can't be read leaves the drawing open
   now as it is.
   See [Dropping a file on the window](../tutorials/11-underlays-and-dxf.md#dropping-a-file-on-the-window).
 - On Windows, the installer can make `.drift` files open in Drift. On macOS, Drift opens
@@ -130,26 +131,28 @@ session, so the next start is fresh.
 | Import | DXF (ASCII), DWG | As geometry or an underlay, at a drawing scale or calibrated: **File → Import…**. DWG files saved in the AutoCAD 2000 to 2018 formats are read, and come in the same way as DXF. A DWG the reader can't
 handle gives an error and leaves the drawing as it was. See [Underlays and DXF import](../tutorials/11-underlays-and-dxf.md). Binary DXF isn't read. |
 | Import | `.drift`, DWG, DXF as a block | The whole drawing as one block, or a block in it: **File → Insert block from file…**. See [Blocks as files](../tutorials/07-blocks.md#blocks-as-files). |
-| Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
+| Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. For a DWG or DXF, **File → Import…** offers them too, to bring in as geometry, an underlay or a new drawing. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
 | Import | OBJ, STL as views on a sheet (experimental) | Turn it on in **Preferences → Experimental**. **File → Import…** asks which views and sections to draw. When the model has changed, **File → Update 3D views…** changes those views in place: dimensions and notes stay on the lines that are still there, and what can't be kept is listed before anything changes. Lines are told by where they are, so check the dimensions that matter. |
 | Import | `.drift`, DWG, DXF as a linked file (XREF) | A block that follows its file, and is drawn again when the file is saved again: **File → Link a file…**; **File → Linked files…** lists them. Desktop. See [Link a file](../tutorials/07-blocks.md#link-a-file-so-the-block-follows-it). |
 | Import | A newer version of a file already in the drawing | In the place of the old one: **Replace file…** on an underlay in the **Layers** panel ([Underlays](../tutorials/11-underlays-and-dxf.md#when-a-revised-plan-arrives)), **Replace from file…** on a block ([Blocks](../tutorials/07-blocks.md#replace-a-block-with-a-newer-version)). |
-| Import | SVG, PDF, Illustrator (`.ai`) | As geometry or an underlay, at a drawing scale (found from its dimensions where it can be) or calibrated: **File → Import…**. See [Part 3](../tutorials/11-underlays-and-dxf.md#part-3-import-svg-pdf-and-illustrator-artwork). A PDF's vector drawing comes in as curves; a scanned PDF, which has none, comes in as its picture (an underlay). |
+| Import | SVG, PDF, Illustrator (`.ai`) | As geometry or an underlay, at a drawing scale (found from its dimensions where it can be) or calibrated: **File → Import…**. See [Part 3](../tutorials/11-underlays-and-dxf.md#part-3-import-svg-pdf-and-illustrator-artwork). A PDF's vector drawing comes in as curves; a scanned PDF, which has none, comes in as its picture (an underlay). An Illustrator file is read whether or not it was saved with **Create PDF Compatible File** on; without it, images (a placed EPS among them) and symbols are left out, and the dialog says so. |
 | Import | `.pat` | Hatch patterns: **Parameters → Hatch patterns → Import .pat…**. |
 | Import | `.ttf`, `.otf` | Fonts: **Add a font file…** in any font menu. |
 | Import | SVG | A title-block logo: **Logo → Choose SVG…** in **File → Drawing settings… → Project**. |
 | Export | PDF | The sheets you choose, true scale, in one file with a bookmark for each sheet, or in a file each. With no sheets, Drift asks how to place the drawing (Print asks the same): 1:1 (true scale) on a page sized to it with a 5 mm margin, its dimensions and notes at paper size (the choice shows the page size), or fitted to A3 (the choice shows the scale that gives). 1:1 is chosen to start with unless its page would be bigger than A0. Each view holds only what shows through its window. |
 | Export | SVG | The sheets you choose, a file each, true scale: a named group per layer (Inkscape layers; Illustrator groups, which **Release to Layers** turns into layers) and joined paths. Each view holds only what shows through its window. |
-| Export | Illustrator (`.ai`) | The sheets you choose, a file each (with no sheets, the drawing at 1 : 1), or the model or selection with **Model as Illustrator…**: a native Illustrator document with the drawing's layers as Illustrator layers, joined paths, fills as compound paths, each layer's hatching on a layer of its own under it (`Walls - HATCH`), views as clipping masks and text as text, at true size. When it says the file has text from a previous version, choose **Update**: the text can then be edited. |
+| Export | Illustrator (`.ai`) | The sheets you choose, a file each (with no sheets, the drawing at 1 : 1), or the model or selection with **Model as Illustrator…**: a native Illustrator document with the drawing's layers as Illustrator layers, joined paths, fills as compound paths, each layer's hatching on a layer of its own under it (`Walls - HATCH`), copies of blocks and groups as groups with their names, views as clipping masks and text as text, at true size. A drawing over 10 ft (3.048 m) across needs Illustrator 2020 or later, whose large canvas it is drawn on; over 100 ft (30.48 m) it reaches past the artboard, and over 189 ft (57.7 m) Illustrator has no room for it: export a selection or a sheet. When it says the file has text from a previous version, choose **Update**: the text can then be edited. |
 | Export | DWG, DXF (AutoCAD 2018) | The model at full size, and the sheets as layouts with viewports: true curves, layers in true colour with line types and weights, blocks, fills and hatches (with their patterns), dimensions that can be edited, text in any script. **File → Export → DWG / DXF…**. See [About DWG and DXF](../tutorials/10-sheets-and-output.md#about-dwg-and-dxf). |
 | Export | DXF (R12) | The same dialog: the model at full size in R12's own entities (lines, circles, arcs and polylines; curves as fine polylines, fills as solid triangles, hatches as lines; text), with layers, line types and blocks but no line weights, for laser cutters, CNC and older software. |
 | Export | SVG, PDF (model) | The model, or the selection, at 1 : 1 on a page fitted to it with a 5 mm margin: no sheet, title block or border. A named group per layer and joined paths (SVG). Points, construction and hidden or non-printing layers are left out; **Dimensions and notes** includes them. **File → Export → Model as SVG… / Model as PDF…**. |
 | Export | PNG | The selection, or everything that prints, as a picture for slides, Canva and the like: cropped tight on a clear (transparent) background, drawn as it prints at the annotation scale. **File → Export → PNG…** asks how big: **Auto** (3000 to 6000 pixels on its longer side), a **PPI** (pixels per inch of paper), or an exact **Width** or **Height** in pixels (the other side follows); and **White background**. It shows the size in pixels it makes, and reduces anything over 64 megapixels. Click its preview to zoom in there (or scroll) and drag it about to check fine detail; another click goes back out: at 100% it shows the picture's own pixels, as the file will have them. The PNG records its PPI. **Copy** in the same dialog, or **Edit → Copy as PNG** (Ctrl+Shift+C), puts the picture on the clipboard instead, transparent, to paste straight in. **Dimensions and notes** works as for the model exports. |
 | Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
-| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
+| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for Drift's add-on for Blender: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
 | Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
-| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the Drift Profiles add-on. See below. |
+| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the add-on. See below. |
+| From Blender | Model of a scene (`.drift-model.obj`) | Any Blender scene or one collection of it, written beside the .blend by **Send Scene to Drift**. Import it as any 3D model; the drawing keeps where it is, and Drift offers to update its views when it has changed. |
+| From Blender | Which .blend follows (`.drift-blend.json`) | Written beside the drawing by the add-on when a .blend with its plan is saved: **Open in Blender** opens that .blend again, unless Blender still has it open. Delete it to start from a new Blender. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).
@@ -158,9 +161,9 @@ Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 
 When any block is marked as a **Blender profile**, Drift keeps `Trim.drift-profiles.json` beside
 `Trim.drift`: written on saving, and as the drawing changes, up to ten times a second, without saving
-the drawing. Blender's Auto-reload uses this to follow your edits as you work. When no block is
+the drawing. Blender uses this to follow your edits as you work. When no block is
 marked, saving deletes the file.
-Blender's Drift Profiles add-on reads it; see
+Drift's add-on for Blender reads it; see
 [Profiles in Blender](../tutorials/13-profiles-in-blender.md).
 
 The file has its own format, versioned separately from `.drift`
@@ -223,7 +226,8 @@ elevations drawn from the model that comes back.
 
 ## The model file from Blender
 
-With **Send Model to Drift** ticked for a plan in Blender, the add-on writes `Plan.drift-model.obj` beside the
+With **Send Model to Drift** on for a plan in Blender (ticked, or by itself for a plan opened from a Drift
+that draws views from models, once the drawing has a section or an elevation mark), the add-on writes `Plan.drift-model.obj` beside the
 link file on each save of the .blend; see
 [Send the model from Blender](../tutorials/16-plans-in-blender.md#send-the-model-from-blender). It is an
 ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't, so

@@ -440,7 +440,9 @@ impl DriftApp {
                 .desired_width(120.0),
         )
         .changed();
-        self.scale_menu(ui, "bar_view_scale", &mut view.scale);
+        // (A width of its own: with the bar's whole length it left no room for what follows.)
+        let imperial = self.imperial();
+        super::scale_menu::scale_menu(ui, "bar_view_scale", &mut view.scale, imperial, 130.0);
         crate::theme::checkbox(ui, &mut view.crop_visible, "Crop")
             .on_hover_text("Show its crop and name on the canvas (they never print)");
         let sheets = self.drawing.editor.doc.sheets_showing(id).len();
@@ -455,7 +457,7 @@ impl DriftApp {
             .on_hover_text("Place it on a sheet, from the Sheets tab")
             .clicked()
         {
-            self.show_panel(crate::dock::Panel::Sheets);
+            self.show_views_list();
         }
         self.update_view(id, view, typing);
     }

@@ -28,7 +28,9 @@ mod lettering;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
+mod plan_dims;
 pub(crate) mod raster;
+mod regions;
 mod render;
 mod schema;
 mod script;
@@ -83,6 +85,11 @@ pub struct Session {
     /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
     /// changed, as it was.
     ghost: Vec<drift_core::Shape>,
+    /// Labels the next picture shows over the drawing: the numbers of its closed areas.
+    marks: Vec<(drift_core::DVec2, String)>,
+    /// The next picture is on tinted paper, so that a paper fill (opaque, in the paper's
+    /// colour) shows white against it and can be told from an area with no fill.
+    tinted: bool,
 }
 
 /// A drawing open in Drift, lent to the tools for one call through the live link.
@@ -149,6 +156,8 @@ pub fn call_live(
         to_write: None,
         plain_arrays: false,
         ghost: Vec::new(),
+        marks: Vec::new(),
+        tinted: false,
     };
     if let Some(root) = root {
         s = s.with_root(root);
@@ -193,6 +202,8 @@ impl Session {
             to_write: None,
             plain_arrays: false,
             ghost: Vec::new(),
+            marks: Vec::new(),
+            tinted: false,
         }
     }
 

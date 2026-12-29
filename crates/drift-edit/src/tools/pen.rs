@@ -293,7 +293,9 @@ impl Tool for PenTool {
                     })
                 {
                     match ed.toggle_smooth(id) {
-                        Ok(true) => ed.out.inform("Smooth point"),
+                        Ok(true) => ed
+                            .out
+                            .inform("Smooth point. Modify › Even curvature matches the bend too"),
                         Ok(false) => ed.out.inform("Corner point"),
                         Err(e) => ed.out.notice = Some(e),
                     }

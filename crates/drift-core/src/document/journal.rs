@@ -852,6 +852,16 @@ impl Document {
         }
     }
 
+    /// The shape entity `id` had when the open transaction began (see
+    /// [`entity_before_transaction`](Self::entity_before_transaction)).
+    pub fn shape_before_transaction(&self, id: EntityId) -> Option<Shape> {
+        let before = |id| self.entity_before_transaction(id).map(|e| e.kind);
+        super::shape_by(before(id)?, |p| match before(p)? {
+            EntityKind::Point(at) => Some(at),
+            _ => None,
+        })
+    }
+
     /// Fill `id` as it was when the open transaction began (see
     /// [`entity_before_transaction`](Self::entity_before_transaction)).
     pub fn fill_before_transaction(&self, id: FillId) -> Option<Fill> {

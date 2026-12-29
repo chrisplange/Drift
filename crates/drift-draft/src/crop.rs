@@ -636,6 +636,7 @@ mod tests {
                 pen,
                 prim,
                 clip: Some(W),
+                hatch: false,
             });
         }
         d.crop_to_windows();

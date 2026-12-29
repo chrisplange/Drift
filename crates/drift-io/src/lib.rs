@@ -58,6 +58,7 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod ai;
 pub mod blender_link;
 mod blocks;
 mod carry;

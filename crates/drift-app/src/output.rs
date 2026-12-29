@@ -281,6 +281,7 @@ fn item(layer: &str, pen: Pen, prim: Prim, clip: Option<Bounds>) -> Item {
         pen,
         prim,
         clip,
+        hatch: false,
     }
 }
 
@@ -1015,6 +1016,25 @@ fn fill(
 /// grey for a solid, the ink for a hatch), as it prints on `layer`. A hatch is drawn within
 /// `window` alone.
 fn paint_area(
+    patterns: &PatternLibrary,
+    style: &drift_core::FillStyle,
+    region: &drift_geom::regions::Region,
+    space: (&Space, Option<Bounds>),
+    layer: &str,
+    d: &mut Drawing,
+) {
+    let from = d.items.len();
+    paint_area_items(patterns, style, region, space, layer, d);
+    // What a hatch is drawn with is marked as its hatching.
+    if matches!(style.kind, FillKind::Hatch(_)) {
+        for it in d.items.iter_mut().skip(from) {
+            it.hatch = true;
+        }
+    }
+}
+
+/// [`paint_area`]'s items.
+fn paint_area_items(
     patterns: &PatternLibrary,
     style: &drift_core::FillStyle,
     region: &drift_geom::regions::Region,

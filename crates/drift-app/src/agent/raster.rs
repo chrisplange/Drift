@@ -1248,6 +1248,7 @@ mod tests {
             pen: Pen::new(0.35),
             prim,
             clip: None,
+            hatch: false,
         }
     }
 

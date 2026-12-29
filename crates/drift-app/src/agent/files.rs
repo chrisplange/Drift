@@ -308,6 +308,11 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
                 let art = drift_io::svg_import::read(&text(), &stem)?;
                 ed.import_svg_underlay(&name, &art, scale)?
             }
+            // (An Illustrator file from before it saved PDF, or as other programs write it.)
+            "ai" if drift_io::ai::is_postscript(&bytes) => {
+                let art = drift_io::ai::read(&bytes, &stem)?;
+                ed.import_svg_underlay(&name, &art, scale)?
+            }
             "pdf" | "ai" => ed.import_pdf_underlay(&name, &bytes, page, scale, true)?,
             // Read at full size, then drawn at 1 : scale, as the import dialog does it.
             "dxf" => {
@@ -337,6 +342,8 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         "svg" | "pdf" | "ai" => {
             let art = if ext == "svg" {
                 drift_io::svg_import::read(&text(), &stem)?
+            } else if ext == "ai" && drift_io::ai::is_postscript(&bytes) {
+                drift_io::ai::read(&bytes, &stem)?
             } else {
                 drift_io::pdf_import::read_artwork(&bytes, page, &stem)?
             };
@@ -489,7 +496,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             extension_of(&format)
         ));
     }
-    const FORMATS: [&str; 6] = ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"];
+    const FORMATS: [&str; 7] = ["pdf", "svg", "ai", "dwg", "dxf", "dxf-r12", "png"];
     if !FORMATS.contains(&format.as_str()) {
         return Err(format!("can't export .{format} ({})", FORMATS.join(", ")));
     }
@@ -531,16 +538,25 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             });
             drift_io::pdf::write(&pages, &title)
         }
-        "svg" => {
+        "svg" | "ai" => {
             let pages = crate::output::as_finished(&mut s.editor, |ed| {
-                let fit = crate::output::PdfPlacement::Fit;
-                crate::output::sheet_pages(ed, &mut s.patterns, &painter, &title, fit)
+                // An Illustrator file of a drawing with no sheets is at true size.
+                let placement = if format == "ai" {
+                    crate::output::PdfPlacement::TrueScale
+                } else {
+                    crate::output::PdfPlacement::Fit
+                };
+                crate::output::sheet_pages(ed, &mut s.patterns, &painter, &title, placement)
             });
             let index = args::opt_f64(a, "sheet")?.unwrap_or(1.0).max(1.0) as usize - 1;
             let page = pages
                 .get(index)
                 .ok_or(format!("there are {} sheet(s)", pages.len()))?;
-            drift_io::svg::write(page).into_bytes()
+            if format == "ai" {
+                drift_io::ai::write(page)
+            } else {
+                drift_io::svg::write(page).into_bytes()
+            }
         }
         "dwg" | "dxf" | "dxf-r12" => {
             use crate::output::CadFormat;
@@ -568,7 +584,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
         }
         other => {
             return Err(format!(
-                "can't export .{other} (pdf, svg, dwg, dxf, dxf-r12 or png)"
+                "can't export .{other} (pdf, svg, ai, dwg, dxf, dxf-r12 or png)"
             ));
         }
     };

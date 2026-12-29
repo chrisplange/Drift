@@ -136,6 +136,7 @@ fn everything() -> Drawing {
                 ],
             },
             clip: None,
+            hatch: false,
         }],
     });
     d.push(

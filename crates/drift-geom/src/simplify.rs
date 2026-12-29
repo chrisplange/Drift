@@ -68,18 +68,21 @@ pub enum Pass {
     Arcs,
     /// Runs of short segments along a smooth curve.
     Curves,
+    /// Curves that meet a hair off smoothly.
+    Smooth,
     /// Ends that miss each other by a hair.
     Gaps,
 }
 
 impl Pass {
-    pub const ALL: [Pass; 7] = [
+    pub const ALL: [Pass; 8] = [
         Pass::Degenerate,
         Pass::Duplicates,
         Pass::Overlaps,
         Pass::Join,
         Pass::Arcs,
         Pass::Curves,
+        Pass::Smooth,
         Pass::Gaps,
     ];
 }
@@ -95,6 +98,11 @@ pub const MIN_SWEEP: f64 = TAU / 16.0;
 
 /// The fewest segments taken for an arc.
 pub const MIN_SEGMENTS: usize = 4;
+
+/// Two curves that meet turning by no more than this (radians, 15°) were meant to meet
+/// smoothly: an arc drawn a degree off the line it runs out of, a curve that leaves a line
+/// at a slight angle. They are made to, where that moves nothing farther than the tolerance.
+pub const SMOOTH_MOST: f64 = 0.2618;
 
 /// The fewest segments taken for a smooth curve.
 pub const MIN_CURVE_SEGMENTS: usize = 4;
@@ -124,6 +132,8 @@ pub struct Options {
     pub join: bool,
     pub arcs: bool,
     pub curves: bool,
+    /// Joints that are nearly smooth are made smooth (see [`SMOOTH_MOST`]).
+    pub smooth: bool,
     pub gaps: bool,
     /// Points nothing uses go too. (They are no curves: [`plan`] knows nothing of them, and
     /// whoever carries the plan out sees to it.) Off unless asked for: a point on its own
@@ -154,6 +164,7 @@ impl Options {
             join: true,
             arcs: true,
             curves: true,
+            smooth: true,
             gaps: true,
             strays: false,
             stretch: 1.0,
@@ -172,6 +183,7 @@ impl Options {
             join: false,
             arcs: false,
             curves: false,
+            smooth: false,
             gaps: false,
             ..Self::new(tolerance)
         }
@@ -185,6 +197,7 @@ impl Options {
             Pass::Join => self.join = on,
             Pass::Arcs => self.arcs = on,
             Pass::Curves => self.curves = on,
+            Pass::Smooth => self.smooth = on,
             Pass::Gaps => self.gaps = on,
         }
         self
@@ -289,12 +302,52 @@ impl Mirror {
         Mirror::find(&places, tolerance)
     }
 
+    /// The line `shapes` are *nearly* the same on both sides of: nine in ten of their ends
+    /// have a twin within `loose` of where they are seen in it. For a shape that was meant
+    /// to be the same on both sides and was drawn a little differently on each (a chair
+    /// whose two halves were drawn apart). The line is put where the twins' middles are.
+    pub fn nearly(shapes: &[Shape], loose: f64) -> Option<Mirror> {
+        let places: Vec<DVec2> = shapes
+            .iter()
+            .filter(|s| finite(s))
+            .filter_map(end_points)
+            .flatten()
+            .collect();
+        let rough = Mirror::find(&places, loose)?;
+        let mut grid = Grid::new(loose);
+        for (i, p) in places.iter().enumerate() {
+            grid.add(*p, i);
+        }
+        // Half way between each end and its twin, the nearest end to where it is seen.
+        let mut middles: Vec<f64> = places
+            .iter()
+            .filter_map(|p| {
+                let seen = rough.of(*p);
+                let twin = grid
+                    .near(seen)
+                    .map(|j| places[j])
+                    .filter(|q| q.distance(seen) <= loose)
+                    .min_by(|a, b| a.distance(seen).total_cmp(&b.distance(seen)))?;
+                Some(rough.at + (rough.off(*p) + rough.off(twin)) / 2.0)
+            })
+            .collect();
+        if middles.is_empty() {
+            return Some(rough);
+        }
+        middles.sort_by(f64::total_cmp);
+        Some(Mirror {
+            at: middles[middles.len() / 2],
+            ..rough
+        })
+    }
+
     /// `p` put on the line.
-    fn onto(&self, p: DVec2) -> DVec2 {
+    pub fn onto(&self, p: DVec2) -> DVec2 {
         (p + self.of(p)) / 2.0
     }
 
-    fn off(&self, p: DVec2) -> f64 {
+    /// How far `p` is off the line: above it (or right of it) positive.
+    pub fn off(&self, p: DVec2) -> f64 {
         if self.level {
             p.y - self.at
         } else {
@@ -1607,7 +1660,17 @@ impl<'a> State<'a> {
                 } else {
                     sharp[k + 1]
                 };
-                before.max(after) > LONG_SIDE * before.min(after) && !left_over
+                // (One short side between long ones is a curve drawn unevenly, not a
+                // curve's fine segments: the side beyond the short one is short too where
+                // a straight line runs into a curve.)
+                let long = before.max(after);
+                let beyond = if before < after {
+                    k.checked_sub(2).map(|j| len[j])
+                } else {
+                    len.get(k + 1).copied()
+                };
+                let fine = beyond.is_none_or(|l| long > LONG_SIDE * l);
+                long > LONG_SIDE * before.min(after) && !left_over && fine
             })
             .collect();
         let mut found: Vec<(usize, usize, Piece)> = Vec::new();
@@ -1852,6 +1915,226 @@ impl<'a> State<'a> {
                 _ => None,
             };
         }
+    }
+
+    // ----- Joints nearly smooth --------------------------------------------------------------
+
+    /// Where two curves meet (and nothing else ends) turning by no more than
+    /// [`SMOOTH_MOST`], make them meet smoothly, if that moves nothing farther than the
+    /// tolerance:
+    /// - an arc between two lines becomes the arc that touches both (a fillet), its ends
+    ///   moved along the lines to where it does;
+    /// - an arc that meets a line at one end only is made to leave along that line, round
+    ///   a new centre, through the same two ends;
+    /// - a Bézier's handle is turned to carry on from the line, arc or Bézier it meets.
+    ///
+    /// Lines are never turned. The ends moved along a line are given back as snaps.
+    fn smooth(&mut self) -> Vec<Snap> {
+        let tol = self.tol;
+        // The ends at each node: the curve, and which of its ends.
+        let mut at_node: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.nodes.len()];
+        for (i, w) in self.work.iter().enumerate().filter(|(_, w)| w.alive) {
+            for (e, n) in w.nodes.into_iter().flatten().enumerate() {
+                at_node[n].push((i, e));
+            }
+        }
+        // The other curve at the node end `e` of curve `i` is at, where just the two meet,
+        // alike, and both may be changed; with the turn between them there.
+        let partner = |work: &[Work], i: usize, e: usize| -> Option<(usize, usize, f64)> {
+            let n = work[i].nodes?[e];
+            let [x, y] = at_node[n][..] else { return None };
+            let (j, f) = if x == (i, e) { y } else { x };
+            let (a, b) = (&work[i], &work[j]);
+            if j == i || !a.alive || !b.alive || a.held || b.held || a.class != b.class {
+                return None;
+            }
+            let (da, db) = (leaving(&a.shape, e)?, leaving(&b.shape, f)?);
+            let turn = da.dot(-db).clamp(-1.0, 1.0).acos();
+            Some((j, f, turn))
+        };
+        let gentle = |turn: f64| turn > 1e-6 && turn <= SMOOTH_MOST;
+        let mut snaps: Vec<Snap> = Vec::new();
+        let mut done: HashSet<usize> = HashSet::new();
+        // Arcs first: the Béziers then carry on from them as they have become.
+        for i in 0..self.work.len() {
+            let Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } = self.work[i].shape
+            else {
+                continue;
+            };
+            if !self.free(i) {
+                continue;
+            }
+            let Some(ends) = self.work[i].ends else {
+                continue;
+            };
+            let on = |a: f64| center + DVec2::from_angle(a) * radius;
+            let (s, e) = (on(start), on(start + sweep));
+            let middle = on(start + sweep / 2.0);
+            // The line at each end, where the arc is to carry on from one: the way it
+            // runs into the arc.
+            let line_at = |end: usize| -> Option<DVec2> {
+                let (j, f, turn) = partner(&self.work, i, end)?;
+                (gentle(turn) && matches!(self.work[j].shape, Shape::Line { .. }))
+                    .then(|| leaving(&self.work[j].shape, f))
+                    .flatten()
+            };
+            let (into_s, into_e) = (line_at(0), line_at(1));
+            let made = match (into_s, into_e) {
+                // Between two lines: the arc that touches both, as far from their corner
+                // on each as the two ends were between them.
+                (Some(a), Some(b)) => (|| {
+                    let det = a.perp_dot(b);
+                    if det.abs() <= drift_core::tolerance::PARALLEL_SINE {
+                        return None;
+                    }
+                    // (s + a·u = e + b·w: the corner the lines would make.)
+                    let u = (e - s).perp_dot(b) / det;
+                    let w = (e - s).perp_dot(a) / det;
+                    if !(u > 0.0 && w > 0.0) {
+                        return None;
+                    }
+                    let corner = s + a * u;
+                    let t = (u + w) / 2.0;
+                    let half = ((-a).dot(-b)).clamp(-1.0, 1.0).acos() / 2.0;
+                    let r = t * half.tan();
+                    let c = corner + (-a - b).normalize_or_zero() * (r / half.sin());
+                    Some((c, r, corner - a * t, corner - b * t))
+                })(),
+                // From one line: round the centre that is square to it at that end and as
+                // far from the other end.
+                (Some(a), None) | (None, Some(a)) => (|| {
+                    let (p, q) = if into_s.is_some() { (s, e) } else { (e, s) };
+                    let n = a.perp();
+                    let across = (q - p).dot(n);
+                    if across.abs() <= 1e-12 * (q - p).length_squared().max(1.0) {
+                        return None;
+                    }
+                    let side = (q - p).length_squared() / (2.0 * across);
+                    // (Counter-clockwise from its start: the centre is on the left there.)
+                    if (side > 0.0) != into_s.is_some() {
+                        return None;
+                    }
+                    Some((p + n * side, side.abs(), s, e))
+                })(),
+                (None, None) => None,
+            };
+            let Some((c, r, s2, e2)) = made else { continue };
+            let from = (s2 - c).to_angle();
+            let round = ((e2 - c).to_angle() - from).rem_euclid(TAU);
+            let now_middle = c + DVec2::from_angle(from + round / 2.0) * r;
+            let moved = now_middle
+                .distance(middle)
+                .max(s2.distance(s))
+                .max(e2.distance(e));
+            if !(moved <= tol && more(r, tol) && (round - sweep).abs() < 0.5) {
+                continue;
+            }
+            let shape = Shape::Arc {
+                center: c,
+                radius: r,
+                start: from,
+                sweep: round,
+            };
+            // The ends moved along their lines: the points, and the lines with them.
+            for (end, (was, to)) in [(s, s2), (e, e2)].into_iter().enumerate() {
+                if to.distance(was) <= drift_core::tolerance::same(was.abs().max_element()) {
+                    continue;
+                }
+                let Some((j, f, _)) = partner(&self.work, i, end) else {
+                    continue;
+                };
+                self.at.insert(ends[end], to);
+                if let Shape::Line { a, b } = &mut self.work[j].shape {
+                    *(if f == 0 { a } else { b }) = to;
+                }
+                snaps.push(Snap {
+                    point: ends[end],
+                    at: to,
+                    onto: Some(self.work[j].id),
+                    moved: to.distance(was),
+                });
+            }
+            self.changes.push(Change {
+                pass: Pass::Smooth,
+                removed: Vec::new(),
+                keep: Some(self.work[i].id),
+                becomes: Some(Becomes {
+                    shape,
+                    ends: Some(ends),
+                }),
+                moved,
+                sag: 0.0,
+            });
+            self.work[i].shape = shape;
+            done.insert(i);
+        }
+        // Béziers: each end's handle turned to carry on from what it meets.
+        for i in 0..self.work.len() {
+            let Shape::Bezier { p } = self.work[i].shape else {
+                continue;
+            };
+            if !self.free(i) {
+                continue;
+            }
+            let mut q = p;
+            for end in 0..2 {
+                let Some((j, f, turn)) = partner(&self.work, i, end) else {
+                    continue;
+                };
+                if !gentle(turn) {
+                    continue;
+                }
+                let Some(theirs) = leaving(&self.work[j].shape, f) else {
+                    continue;
+                };
+                // (Two Béziers meet half way; from a line or an arc, all the way.)
+                let own = leaving(&self.work[i].shape, end).unwrap_or(-theirs);
+                let other = matches!(self.work[j].shape, Shape::Bezier { .. });
+                let out = if other {
+                    (own - theirs).normalize_or_zero()
+                } else {
+                    -theirs
+                };
+                if out == DVec2::ZERO {
+                    continue;
+                }
+                let (tip, handle) = if end == 0 { (0, 1) } else { (3, 2) };
+                q[handle] = q[tip] - out * p[tip].distance(p[handle]);
+            }
+            if q == p {
+                continue;
+            }
+            // (How far the curve moves: at most, about where its handles pull it.)
+            let moved = (1..32)
+                .map(|k| {
+                    let t = f64::from(k) / 32.0;
+                    let was = drift_core::shape::bezier_point(&p, t);
+                    was.distance(drift_core::shape::bezier_point(&q, t))
+                })
+                .fold(0.0, f64::max);
+            if more(moved, tol) || moved.is_nan() {
+                continue;
+            }
+            let shape = Shape::Bezier { p: q };
+            self.changes.push(Change {
+                pass: Pass::Smooth,
+                removed: Vec::new(),
+                keep: Some(self.work[i].id),
+                becomes: Some(Becomes {
+                    shape,
+                    ends: self.work[i].ends,
+                }),
+                moved,
+                sag: 0.0,
+            });
+            self.work[i].shape = shape;
+        }
+        snaps
     }
 
     // ----- Arcs of one circle ----------------------------------------------------------------
@@ -2721,6 +3004,38 @@ fn node_at(work: &[Work], i: usize, end: usize) -> Option<usize> {
     work[i].nodes.map(|n| n[end])
 }
 
+/// The way a curve is going as it leaves its end `end` (0 its start, 1 its end), away
+/// from itself: a line's own direction there, an arc's or a Bézier's tangent.
+fn leaving(shape: &Shape, end: usize) -> Option<DVec2> {
+    let d = match *shape {
+        Shape::Line { a, b } => {
+            if end == 0 {
+                a - b
+            } else {
+                b - a
+            }
+        }
+        Shape::Arc { start, sweep, .. } => {
+            if end == 0 {
+                -DVec2::from_angle(start).perp()
+            } else {
+                DVec2::from_angle(start + sweep).perp()
+            }
+        }
+        Shape::Bezier { p } => {
+            let (tip, by, far) = if end == 0 { (0, 1, 2) } else { (3, 2, 1) };
+            if p[tip] == p[by] {
+                p[tip] - p[far]
+            } else {
+                p[tip] - p[by]
+            }
+        }
+        _ => return None,
+    };
+    let d = d.normalize_or_zero();
+    (d != DVec2::ZERO).then_some(d)
+}
+
 /// The node at the other end of line `i` from node `n`.
 fn other_node(work: &[Work], i: usize, n: usize) -> Option<usize> {
     work[i].nodes.map(|[a, b]| if a == n { b } else { a })
@@ -2909,6 +3224,9 @@ pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> P
         Vec::new()
     };
     let mut snaps = std::mem::take(&mut state.onto_mirror);
+    if options.smooth {
+        snaps.extend(state.smooth());
+    }
     let mut stretched = 0;
     if options.gaps {
         let (onto, far) = state.snaps(&welds, options.stretch);

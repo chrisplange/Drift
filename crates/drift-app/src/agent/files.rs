@@ -799,9 +799,14 @@ pub(super) fn read_blocks_mended(s: &mut Session, raw: &str, a: &Value) -> Resul
             None => drift_edit::editor::Editor::repair_tolerance(&curves),
         };
         let before = super::simplify::counts(&mut ed);
+        let mirror = super::simplify::near_mirror(&ed, None, a, true)?;
         let done = ed.simplify(None, &super::simplify::options(tolerance))?;
         let mut v = super::simplify::report(&mut ed, &done, tolerance);
         v["before"] = before;
+        // Nearly the same on both sides of a line: made exactly so, unless told not to.
+        if let Some(made) = super::simplify::symmetric(&mut ed, None, a, mirror, tolerance)? {
+            v["made_symmetric"] = made;
+        }
         v["after"] = super::simplify::state(&mut ed);
         if let Some(flattened) = flattened {
             v["flattened"] = flattened;

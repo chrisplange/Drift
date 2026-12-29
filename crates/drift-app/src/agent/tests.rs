@@ -4139,3 +4139,119 @@ fn a_hatched_part_of_a_block_can_be_opaque() {
     assert_eq!(v["fills"], 1, "{v}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A block that was meant to be symmetric and was drawn a little differently on each side
+/// comes in exactly symmetric, unless told to leave it.
+#[test]
+fn a_nearly_symmetric_file_becomes_an_exactly_symmetric_block() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-sym-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // An outline about y = 0: its upper half's left edge in two lines, its lower half's in
+    // three, corners a millimetre or so from their twins; a rail in each half.
+    let upper = [
+        (100.0, 50.0),
+        (60.0, 52.0),
+        (0.0, 51.0),
+        (-6.0, 20.0),
+        (0.0, 0.3),
+    ];
+    let lower = [
+        (100.4, -50.2),
+        (61.0, -52.2),
+        (0.0, -51.2),
+        (-5.0, -21.0),
+        (-6.5, -14.0),
+        (0.0, 0.3),
+    ];
+    let mut entities = String::new();
+    let mut line = |a: (f64, f64), b: (f64, f64)| {
+        entities += &format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        );
+    };
+    for half in [&upper[..], &lower[..]] {
+        for pair in half.windows(2) {
+            line(pair[0], pair[1]);
+        }
+    }
+    line(upper[0], lower[0]);
+    line((20.0, 30.0), (40.0, 30.0));
+    line((20.0, -30.1), (40.6, -30.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("part.dxf"), dxf).unwrap();
+    let insert = |extra: Value| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "op": "insert_file", "path": "part.dxf", "simplify": true,
+                            "picture": false });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = s.call("blocks", &a);
+        let shapes: Vec<drift_core::Shape> = s
+            .editor
+            .doc
+            .blocks()
+            .next()
+            .map(|(_, b)| b.items.iter().map(|i| i.shape).collect())
+            .unwrap_or_default();
+        (out, shapes)
+    };
+    // The same above and below, to the last place: every line's twin is there.
+    let ends = |s: &drift_core::Shape| match *s {
+        drift_core::Shape::Line { a, b } => [a, b],
+        _ => panic!("a line: {s:?}"),
+    };
+    let twinned = |shapes: &[drift_core::Shape]| {
+        shapes.iter().all(|s| {
+            let [a, b] = ends(s).map(|p| drift_core::DVec2::new(p.x, -p.y));
+            shapes.iter().any(|t| {
+                let [c, d] = ends(t);
+                (a.distance(c) < 1e-9 && b.distance(d) < 1e-9)
+                    || (a.distance(d) < 1e-9 && b.distance(c) < 1e-9)
+            })
+        })
+    };
+    let (out, shapes) = insert(json!({}));
+    assert!(!out.is_error, "{}", out.json);
+    let made = &out.json["simplified"]["made_symmetric"];
+    assert_eq!(
+        (&made["about"]["y"], &made["kept"]),
+        (&json!(0.0), &json!("top")),
+        "{made}"
+    );
+    assert!(made["differed"].as_f64().unwrap() > 0.5, "{made}");
+    assert_eq!(shapes.len(), 11, "{shapes:?}");
+    assert!(twinned(&shapes), "{shapes:?}");
+    assert_eq!(out.json["simplified"]["after"]["regions"], 1);
+    // Told which half: the lower one, drawn in more lines.
+    let (out, shapes) = insert(json!({ "keep": "bottom" }));
+    assert_eq!(
+        out.json["simplified"]["made_symmetric"]["kept"], "bottom",
+        "{}",
+        out.json
+    );
+    assert_eq!(shapes.len(), 13);
+    assert!(twinned(&shapes));
+    // Told to leave it: as drawn.
+    let (out, shapes) = insert(json!({ "symmetric": false }));
+    assert!(
+        out.json["simplified"]["made_symmetric"].is_null(),
+        "{}",
+        out.json
+    );
+    assert_eq!(shapes.len(), 12);
+    assert!(!twinned(&shapes));
+    // A half it hasn't.
+    let (out, _) = insert(json!({ "keep": "left" }));
+    assert!(out.is_error, "{}", out.json);
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("top or bottom"),
+        "{}",
+        out.json
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

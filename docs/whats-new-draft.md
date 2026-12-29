@@ -251,6 +251,12 @@ update together. Keep a copy of anything you may need in an older version.
   block of a few arcs and curves with closed areas that can be filled, says what is still
   open, and returns a picture of what it changed. `import_file` with `simplify` and the
   `simplify` tool do the same to plain curves.
+- **Lopsided blocks come in symmetric.** A manufacturer's block that was meant to be the same
+  on both sides and was drawn a little differently on each is made exactly symmetric as it is
+  inserted over the AI link: the cleaner half is kept and mirrored.
+- **Smoother joints.** Simplify makes curves that meet a degree or two off smoothly meet
+  smoothly: an arc is fitted to the two lines it rounds, and a curve carries on from the
+  line it leaves.
 - **Blocks filled by number over the AI link.** A block's closed areas come back numbered,
   largest first, with the numbers on the returned picture. The assistant looks, decides which
   is the seat and which the arm pads, and fills them by number in one call; mirror twins get

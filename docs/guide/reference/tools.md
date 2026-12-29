@@ -128,7 +128,9 @@ is picked, in one undo step: a curve with no length or drawn twice goes; lines a
 other, lines that carry straight on end to end, and arcs of one circle become one; a run of
 even segments round a circle becomes an arc or a circle; a run of segments along any other
 smooth curve becomes a few Bézier curves through its corners; ends that miss each other by a
-hair meet, and an end that stops just short of a curve is put on it. A drawing that is the same
+hair meet, an end that stops just short of a curve is put on it, and curves that meet a
+degree or two off smoothly (an arc drawn a little off the lines it rounds) are made to meet
+smoothly. A drawing that is the same
 on both sides of a horizontal or vertical line is kept so: both halves get the same curves and
 meet on that line. A panel at the top right of the canvas then says what each of these did, with a switch
 for each and a **Tolerance** slider (how far apart is the same place): change one and the

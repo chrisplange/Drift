@@ -138,6 +138,76 @@ pub(super) fn counts(ed: &mut Editor) -> Value {
     v
 }
 
+/// The line the curves of `only` (all, if none) are nearly the same on both sides of, if
+/// `a.symmetric` says to look (`unless_told`: it does unless it is false). To be asked of
+/// the curves as they came: mended, a curve's pieces end in other places on each side.
+pub(super) fn near_mirror(
+    ed: &Editor,
+    only: Option<&BTreeSet<EntityId>>,
+    a: &Value,
+    unless_told: bool,
+) -> Result<Option<drift_geom::simplify::Mirror>, String> {
+    if !args::opt_bool(a, "symmetric")?.unwrap_or(unless_told) {
+        return Ok(None);
+    }
+    Ok(ed.near_mirror(only))
+}
+
+/// Make the curves of `only` (all, if none) exactly the same on both sides of `mirror`, if
+/// there is one, and say what was done. `a.keep` says which half is kept (top, bottom, left
+/// or right).
+pub(super) fn symmetric(
+    ed: &mut Editor,
+    only: Option<&BTreeSet<EntityId>>,
+    a: &Value,
+    mirror: Option<drift_geom::simplify::Mirror>,
+    near: f64,
+) -> Result<Option<Value>, String> {
+    let keep = args::opt_str(a, "keep")?;
+    let Some(mirror) = mirror else {
+        return match keep {
+            Some(_) => Err(
+                "`keep` is for a drawing that is nearly the same on both sides of a \
+                            line, and this one isn't"
+                    .into(),
+            ),
+            None => Ok(None),
+        };
+    };
+    let positive = match (keep, mirror.level) {
+        (None, _) => None,
+        (Some("top"), true) | (Some("right"), false) => Some(true),
+        (Some("bottom"), true) | (Some("left"), false) => Some(false),
+        (Some(other), level) => {
+            let halves = if level {
+                "top or bottom"
+            } else {
+                "left or right"
+            };
+            return Err(format!(
+                "`keep` is {halves} here (the drawing is the same on both sides of a {} line), \
+                 not \"{other}\"",
+                if level { "level" } else { "upright" }
+            ));
+        }
+    };
+    let done = ed.make_symmetric(only, mirror, positive, near)?;
+    let kept = match (mirror.level, done.positive) {
+        (true, true) => "top",
+        (true, false) => "bottom",
+        (false, true) => "right",
+        (false, false) => "left",
+    };
+    Ok(Some(json!({
+        "about": { if mirror.level { "y" } else { "x" }: num(mirror.at) },
+        "kept": kept,
+        "curves_removed": done.removed,
+        "curves_cut": done.cut,
+        "curves_mirrored": done.mirrored,
+        "differed": num(done.differed),
+    })))
+}
+
 /// The options a tool simplifies with: every pass, stray points too, within `tolerance`.
 pub(super) fn options(tolerance: f64) -> Options {
     drift_edit::simplify::repair_options(tolerance)

@@ -263,6 +263,9 @@ impl DriftApp {
                 .editor
                 .update_underlay(id, "Edit picture", |x| *x = edited);
         }
+        if !self.drawing.view.sheet_preview {
+            self.trace_section(ui, id);
+        }
     }
 
     /// Placement, scale and actions for the picked underlay.

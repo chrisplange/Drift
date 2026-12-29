@@ -1388,7 +1388,8 @@ fn table() -> Vec<Spec> {
             K::OpenInBlender,
             "Open in Blender",
             "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
-             work. It needs the Drift Profiles add-on",
+             work: the .blend you left it in, once there is one. Drift's add-on for Blender is \
+             installed from here, after asking",
         )
         .when(When::Desktop)
         .words("start launch blender 3d walls add-on"),
@@ -1398,7 +1399,7 @@ fn table() -> Vec<Spec> {
             K::BlenderLink,
             "Link to Blender",
             "Keep a file of the drawing beside it, with its curves, blocks and walls, for the \
-             Drift Profiles add-on: Blender follows the drawing as you work. Again to stop",
+             Drift add-on: Blender follows the drawing as you work. Again to stop",
         )
         .when(When::Desktop)
         .words("live link blender 3d walls add-on"),
@@ -1407,7 +1408,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportProfiles,
             "Export Blender profiles…",
-            "The blocks marked as Blender profiles, for the Drift Profiles add-on (they are kept \
+            "The blocks marked as Blender profiles, for the Drift add-on (they are kept \
              beside the drawing too)",
         )
         .menu("Blender profiles…"),

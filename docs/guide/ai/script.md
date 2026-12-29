@@ -270,6 +270,39 @@ dim angle p to q at o = 60°                # about o, counterclockwise from p t
 dim bed.north ref                          # shows the size; doesn't drive it
 ```
 
+### Dimensioning a plan
+
+```
+dim plan                   # rows on every side; or `dim plan south west`
+dim bed                    # bed's clear width and depth, inside it
+```
+
+`dim plan` puts up to three rows outside the building on each side: its doors, windows and openings, then
+its walls, then the whole. A row that would say what another does is left out.
+
+- Openings are measured from jamb to jamb. That is the cut in the wall, which is wider than the door by its frame.
+- Walls inside are measured to their faces. Their thickness, and a step where a thin wall goes on from a thick
+  one, are given only where there is room.
+- The rows go beyond doors that open out and window sills. They only measure, and follow the walls.
+- The sizes this script's `room` and `wall` lines were given are hidden where there are rows that way. They still
+  drive. Sizes from before stay, and the result lists them. For a room the rows don't reach, use `dim`.
+- Grid lines aren't measured, and rows don't keep clear of them, nor of another building close by.
+- It dimensions the buildings the script's walls are part of, or all of them in a script that draws no walls.
+- Outside walls that are curved or at an angle aren't measured along, and the result says so. A side that ends in a
+  curve has no overall size.
+- Said again, it adds nothing. If the plan has changed since, the old rows stay and the result lists their ids:
+  delete those first.
+
+`dim bed` takes a room of the same script. Its two dimensions go where they cross as little as they can. Where the room was drawn
+with that size, it is that dimension that shows, so typing into it changes the room.
+A room too small for a number at the drawing's scale goes without it, and the result says so.
+
+A script with `dim plan` that starts a new drawing has it drawn by architectural practice: ticks, smaller
+text and no brackets. A drawing with anything in it keeps its own style, and the result says so if that puts
+the numbers in brackets.
+
+Both go in after the rest of the script, before the labels, which keep clear of `dim bed`'s.
+
 ### Text, fills and hatches
 
 ```
@@ -284,7 +317,7 @@ fill bed #f0f0f0 opacity 0.5
 A room's label goes as near the middle of the room as it can without covering furniture, door swings,
 walls, lines, closed shapes or other text. Labels go in after the rest of the script, so a `label` line can be
 anywhere in it. In a room that walls divide, it goes in the largest part. If nowhere is clear, it goes
-where it covers least, and the result warns. A name too long for one line is set on two, or a word to a line. Dimensions aren't kept clear of, and the label stays where
+where it covers least, and the result warns. A name too long for one line is set on two, or a word to a line. Of dimensions, only those of `dim bed` are kept clear of. The label stays where
 it is if the room or its furniture changes later. A `label` on any other shape is in its middle.
 
 ### Trimming one shape by another

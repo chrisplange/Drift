@@ -241,7 +241,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.22 a drawing drawn by architectural practice (`practice` in `drafting`);
 /// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`);
 /// 54.24 how high walls are (`wall_height`, and `height` on a wall) and an opening's `sill`;
-/// 54.25 where views of 3D models came from (`models`).
+/// 54.25 where views of 3D models came from (`models`);
+/// 54.26 whether driven dimensions are in brackets (`brackets` in `drafting`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

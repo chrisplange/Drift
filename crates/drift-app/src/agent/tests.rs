@@ -3874,3 +3874,27 @@ fn a_file_is_flattened_before_it_is_mended() {
     assert!(e.contains("goes with `simplify`"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `set_scale` takes what the drawing is drawn by too, and keeps the drawing's own settings.
+#[test]
+fn set_scale_takes_a_style() {
+    use drift_core::Standard;
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "set_scale",
+        json!({ "scale": "1:50", "style": "architectural" }),
+    );
+    let style = s.editor.doc.draft_style();
+    assert_eq!(
+        (style.standard, style.scale),
+        (Standard::Architectural, 50.0)
+    );
+    assert!(!style.brackets);
+    ok(&mut s, "set_scale", json!({ "scale": 100 }));
+    assert_eq!(s.editor.doc.draft_style().standard, Standard::Architectural);
+    ok(&mut s, "set_scale", json!({ "scale": 100, "style": "iso" }));
+    assert!(s.editor.doc.draft_style().brackets);
+    let e = err(&mut s, "set_scale", json!({ "scale": 1, "style": "din" }));
+    assert!(e.contains("architectural"), "{e}");
+}

@@ -670,15 +670,31 @@ pub(super) fn set_scale(s: &mut Session, a: &Value) -> Res {
     } else {
         n
     };
+    use drift_core::Standard;
+    let standard = match args::opt_str(a, "style")? {
+        None => None,
+        Some("iso") => Some(Standard::Iso),
+        Some("asme") => Some(Standard::Asme),
+        Some("architectural") => Some(Standard::Architectural),
+        Some(other) => {
+            return Err(format!(
+                "unknown `style` {other} (iso, asme or architectural)"
+            ));
+        }
+    };
     let ed = &mut s.editor;
-    let mut style = ed.doc.draft_style();
-    if style.scale != n {
-        style.scale = n;
+    let was = ed.doc.draft_style();
+    let imperial = !ed.doc.units().length.is_metric();
+    let mut style = match standard.filter(|x| *x != was.standard) {
+        Some(x) => crate::app::drafting_ui::restandard_in(was, x, imperial),
+        None => was,
+    };
+    style.scale = n;
+    if style != was {
         ed.doc.begin();
         ed.doc.set_draft_style(style);
         ed.commit("Drawing scale");
     }
-    let imperial = !ed.doc.units().length.is_metric();
     Ok(
         json!({ "scale": drift_core::sheets::scale_label(n, imperial), "text_height": args::num(style.text_world_height()) }),
     )

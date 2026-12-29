@@ -217,6 +217,7 @@ impl Editor {
                 }
                 Some(TaggedItem {
                     under: None,
+                    copy: None,
                     entity: Some(id),
                     layer: e.layer,
                     item,

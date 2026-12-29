@@ -350,7 +350,7 @@ fn geometry(ed: &Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) 
         curve(ed, s, &edges, id, d);
     }
     texts(ed, s, None, d);
-    copies(ed, patterns, s, None, &mut BTreeSet::new(), d);
+    copies(ed, patterns, s, None, &|_| true, &mut BTreeSet::new(), d);
 }
 
 /// Sketch text (all of it, or `on` one layer): as text, line by line in its own font, each
@@ -413,13 +413,14 @@ fn copies(
     patterns: &PatternLibrary,
     s: &Space,
     on: Option<LayerId>,
+    which: &dyn Fn(drift_core::InstanceId) -> bool,
     defined: &mut BTreeSet<(drift_core::BlockId, u32)>,
     d: &mut Drawing,
 ) {
     let doc = &ed.doc;
     for (id, copy) in doc
         .instances()
-        .filter(|(_, c)| on.is_none_or(|l| c.layer == l))
+        .filter(|(id, c)| on.is_none_or(|l| c.layer == l) && which(*id))
     {
         let Some(layer) = doc.layer(copy.layer) else {
             continue;
@@ -797,7 +798,15 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
             && stack.tops.get(&layer) == Some(&k)
         {
             texts(ed, s, Some(layer), d);
-            copies(ed, patterns, s, Some(layer), &mut defined, d);
+            // (Copies in a category slot draw at their slot's top, not here.)
+            let own = |id| !stack.copy_slot.contains_key(&id);
+            copies(ed, patterns, s, Some(layer), &own, &mut defined, d);
+        }
+        if let (Some(layer), Some(slot)) = (g.layer, g.slot)
+            && stack.is_slot_top(k, layer, slot)
+        {
+            let of = |id| stack.copy_slot.get(&id) == Some(&slot);
+            copies(ed, patterns, s, Some(layer), &of, &mut defined, d);
         }
     }
 }
@@ -3494,6 +3503,139 @@ mod tests {
     }
 
     /// A painter for laying out text, on a context that never draws.
+    /// Prototype (#1022): a rug and a bed on one layer, the rug placed last. With a
+    /// category rank on each block the lower one prints wholly under the other, in the
+    /// page's items (SVG, PDF) and in the order of the inserts (DXF); without ranks the
+    /// rug's border and text are over the bed.
+    #[test]
+    fn a_copy_of_a_lower_category_prints_wholly_under_one_of_a_higher() {
+        use drift_core::{Block, BlockItem, FillKind, Instance, LineKind, Shape};
+        let line = |a: (f64, f64), b: (f64, f64)| BlockItem {
+            shape: Shape::Line {
+                a: DVec2::new(a.0, a.1),
+                b: DVec2::new(b.0, b.1),
+            },
+            style: LineKind::Solid,
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        };
+        let square = |x: f64, w: f64| {
+            let c = [(x, x), (x + w, x), (x + w, x + w), (x, x + w)];
+            (0..4)
+                .map(|k| line(c[k], c[(k + 1) % 4]))
+                .collect::<Vec<_>>()
+        };
+        let mut doc = Document::new();
+        doc.begin();
+        let mut items = square(0.0, 100.0);
+        items.push(line((0.0, 110.0), (100.0, 110.0)));
+        let rug = doc.add_block(Block {
+            name: "Rug".into(),
+            items,
+            fills: vec![Fill::new(
+                Vec::new(),
+                DVec2::new(50.0, 50.0),
+                FillKind::Solid,
+            )],
+            texts: vec![SketchText::new("RUG", DVec2::new(30.0, 30.0), 5.0)],
+            ..Default::default()
+        });
+        let mut items = square(20.0, 40.0);
+        items.push(line((20.0, 50.0), (60.0, 50.0)));
+        let bed = doc.add_block(Block {
+            name: "Bed".into(),
+            items,
+            fills: vec![Fill::new(
+                Vec::new(),
+                DVec2::new(40.0, 30.0),
+                FillKind::Paper,
+            )],
+            ..Default::default()
+        });
+        doc.add_instance(Instance::new(bed, DVec2::ZERO)).unwrap();
+        doc.add_instance(Instance::new(rug, DVec2::ZERO)).unwrap();
+        let mut ed = Editor::new(doc);
+        ed.commit("Copies");
+
+        // What the page draws, in order: each fill by its size, lines, and the text.
+        #[derive(Debug, PartialEq, Clone, Copy)]
+        enum Is {
+            RugFill,
+            BedFill,
+            Line,
+            Text,
+        }
+        let page = |ed: &mut Editor| -> Vec<Is> {
+            let d = model_page(ed, &PatternLibrary::default(), &painter(), None, false);
+            d.items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Fill { .. } | Prim::Hatch(_) => {
+                        let b = i.bounds();
+                        Some(if b.max.x - b.min.x > 70.0 {
+                            Is::RugFill
+                        } else {
+                            Is::BedFill
+                        })
+                    }
+                    Prim::Line(..) => Some(Is::Line),
+                    Prim::Text { .. } => Some(Is::Text),
+                    _ => None,
+                })
+                .collect()
+        };
+        let inserts = |ed: &mut Editor| -> Vec<String> {
+            let d = model_drawing(ed, &PatternLibrary::default(), &painter());
+            d.items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Insert { block, .. } => Some(block.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let lines = |n| vec![Is::Line; n];
+
+        // Today: both fills, then every copy's curves and text at the top of the layer.
+        let unranked = page(&mut ed);
+        assert_eq!(unranked[..2], [Is::BedFill, Is::RugFill], "{unranked:?}");
+        assert_eq!(unranked.len(), 13);
+        assert!(
+            unranked[2..]
+                .iter()
+                .all(|i| matches!(i, Is::Line | Is::Text))
+        );
+        assert_eq!(inserts(&mut ed), ["Bed", "Rug"]);
+
+        // The rug's category under the bed's: the rug whole, then the bed whole.
+        ed.set_block_rank(rug, Some(0));
+        ed.set_block_rank(bed, Some(1));
+        let under = [
+            vec![Is::RugFill],
+            lines(5),
+            vec![Is::Text, Is::BedFill],
+            lines(5),
+        ]
+        .concat();
+        assert_eq!(page(&mut ed), under);
+        assert_eq!(inserts(&mut ed), ["Rug", "Bed"]);
+
+        // And the other way about.
+        ed.set_block_rank(rug, Some(1));
+        ed.set_block_rank(bed, Some(0));
+        let over = [
+            vec![Is::BedFill],
+            lines(5),
+            vec![Is::RugFill],
+            lines(5),
+            vec![Is::Text],
+        ]
+        .concat();
+        assert_eq!(page(&mut ed), over);
+        assert_eq!(inserts(&mut ed), ["Bed", "Rug"]);
+    }
+
     fn painter() -> egui::Painter {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);

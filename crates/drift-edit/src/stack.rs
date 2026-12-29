@@ -41,6 +41,10 @@ pub enum FillRef {
 pub struct StackGroup {
     /// The layer it stacks on (`None`: beneath the drawing).
     pub layer: Option<LayerId>,
+    /// The category slot it stacks in on its layer (prototype, #1022): `None` for the
+    /// layer's own things, else the rank of the copies' category. A layer's slots stack
+    /// over its own things, lower ranks first.
+    pub slot: Option<i32>,
     pub fill: Option<FillRef>,
     pub pictures: Vec<UnderlayId>,
     pub curves: Vec<EntityId>,
@@ -65,6 +69,11 @@ pub struct Stack {
     pub tops: HashMap<LayerId, usize>,
     /// The group each copy's curves under its block's fills draw in.
     pub under: HashMap<InstanceId, usize>,
+    /// Each category slot's top group on a layer: where the curves and text of the copies
+    /// in it draw (prototype, #1022).
+    pub slot_tops: HashMap<(LayerId, i32), usize>,
+    /// The slot of each copy that is in one.
+    pub copy_slot: HashMap<InstanceId, i32>,
 }
 
 impl Stack {
@@ -75,6 +84,35 @@ impl Stack {
             .and_then(|e| self.curve_group.get(&e))
             .or_else(|| self.tops.get(&layer))
             .copied()
+    }
+
+    /// The group a copy's curves and text draw in: the top of its category slot on its
+    /// layer, else the top of the layer.
+    pub fn copy_top(&self, copy: InstanceId, layer: LayerId) -> Option<usize> {
+        self.copy_slot
+            .get(&copy)
+            .and_then(|slot| self.slot_tops.get(&(layer, *slot)))
+            .or_else(|| self.tops.get(&layer))
+            .copied()
+    }
+
+    /// The group an item draws in: a copy's (see [`copy_top`](Self::copy_top)), else as
+    /// [`group_of`](Self::group_of).
+    pub fn group_of_item(
+        &self,
+        entity: Option<EntityId>,
+        copy: Option<InstanceId>,
+        layer: LayerId,
+    ) -> Option<usize> {
+        match copy {
+            Some(copy) if entity.is_none() => self.copy_top(copy, layer),
+            _ => self.group_of(entity, layer),
+        }
+    }
+
+    /// Whether group `k` is where the copies in `slot` on `layer` draw their curves.
+    pub fn is_slot_top(&self, k: usize, layer: LayerId, slot: i32) -> bool {
+        self.slot_tops.get(&(layer, slot)) == Some(&k)
     }
 }
 
@@ -140,6 +178,17 @@ impl Editor {
         tucked
     }
 
+    /// Prototype (#1022): give a block a category rank (or take it away). Its copies then
+    /// stack in that rank's slot on their layer: over the layer's own things, and over
+    /// every copy of a lower rank, curves and text as well as fills.
+    pub fn set_block_rank(&mut self, block: drift_core::BlockId, rank: Option<i32>) {
+        match rank {
+            Some(rank) => self.block_ranks.insert(block, rank),
+            None => self.block_ranks.remove(&block),
+        };
+        self.stack = None;
+    }
+
     /// The drawing's stacking order (see the [module](self)), kept while the drawing
     /// doesn't change.
     pub fn stack(&mut self) -> Rc<Stack> {
@@ -169,11 +218,25 @@ impl Editor {
             let fills = a.made.fills.iter();
             copied.extend(fills.map(|((_, of), f)| (Unit::Fill(*f), Unit::Fill(*of))));
         }
-        let mut units: HashMap<LayerId, Vec<Keyed>> = HashMap::new();
+        // (Prototype, #1022: a copy of a block with a category rank stacks in that rank's
+        // slot on its layer, over the layer's own things.)
+        let ranks = &self.block_ranks;
+        let copy_slot: HashMap<InstanceId, i32> = if ranks.is_empty() {
+            HashMap::new()
+        } else {
+            doc.instances()
+                .filter_map(|(id, c)| Some((id, *ranks.get(&c.block)?)))
+                .collect()
+        };
+        let slot_of = |unit: Unit| match unit {
+            Unit::Copy(i, _) | Unit::UnderFill(i, _) | Unit::Under(i) => copy_slot.get(&i).copied(),
+            _ => None,
+        };
+        let mut units: HashMap<(LayerId, Option<i32>), Vec<Keyed>> = HashMap::new();
         let mut put = |layer: LayerId, order: i64, unit: Unit| {
             let place = copied.get(&unit).copied().unwrap_or(unit);
             units
-                .entry(layer)
+                .entry((layer, slot_of(unit)))
                 .or_default()
                 .push((place.key(order), unit));
         };
@@ -244,34 +307,51 @@ impl Editor {
         order.extend(
             units
                 .keys()
+                .map(|(l, _)| l)
                 .filter(|l| !layers.contains(l))
                 .copied()
                 .collect::<std::collections::BTreeSet<_>>(),
         );
-        for layer in order {
-            let mut list = units.remove(&layer).unwrap_or_default();
+        // Each layer's slots: its own things, then a slot for each rank a copy on it has
+        // (whether or not the copy has fills: its curves need the slot's top).
+        let mut slots: HashMap<LayerId, BTreeSet<i32>> = HashMap::new();
+        for (id, slot) in &copy_slot {
+            if let Some(copy) = doc.instance(*id) {
+                slots.entry(copy.layer).or_default().insert(*slot);
+            }
+        }
+        let order: Vec<(LayerId, Option<i32>)> = order
+            .into_iter()
+            .flat_map(|layer| {
+                let of = slots.remove(&layer).unwrap_or_default();
+                std::iter::once((layer, None)).chain(of.into_iter().map(move |s| (layer, Some(s))))
+            })
+            .collect();
+        for (layer, slot) in order {
+            let mut list = units.remove(&(layer, slot)).unwrap_or_default();
             list.sort_unstable();
             for (_, unit) in list {
                 match unit {
                     Unit::Fill(id) => stack.groups.push(StackGroup {
                         layer: Some(layer),
+                        slot,
                         fill: Some(FillRef::Fill(id)),
                         ..StackGroup::default()
                     }),
                     Unit::Copy(i, k) | Unit::UnderFill(i, k) => stack.groups.push(StackGroup {
                         layer: Some(layer),
+                        slot,
                         fill: Some(FillRef::Copy(i, k)),
                         ..StackGroup::default()
                     }),
                     Unit::Under(id) => {
                         // (Those at the same order share a step.)
-                        if !stack
-                            .groups
-                            .last()
-                            .is_some_and(|g| g.layer == Some(layer) && !g.under.is_empty())
-                        {
+                        if !stack.groups.last().is_some_and(|g| {
+                            g.layer == Some(layer) && g.slot == slot && !g.under.is_empty()
+                        }) {
                             stack.groups.push(StackGroup {
                                 layer: Some(layer),
+                                slot,
                                 ..StackGroup::default()
                             });
                         }
@@ -282,6 +362,7 @@ impl Editor {
                     }
                     Unit::Picture(id) => stack.groups.push(StackGroup {
                         layer: Some(layer),
+                        slot,
                         pictures: vec![id],
                         ..StackGroup::default()
                     }),
@@ -289,10 +370,11 @@ impl Editor {
                         if !stack
                             .groups
                             .last()
-                            .is_some_and(|g| g.layer == Some(layer) && g.loose())
+                            .is_some_and(|g| g.layer == Some(layer) && g.slot == slot && g.loose())
                         {
                             stack.groups.push(StackGroup {
                                 layer: Some(layer),
+                                slot,
                                 ..StackGroup::default()
                             });
                         }
@@ -307,14 +389,20 @@ impl Editor {
             if !stack
                 .groups
                 .last()
-                .is_some_and(|g| g.layer == Some(layer) && g.loose())
+                .is_some_and(|g| g.layer == Some(layer) && g.slot == slot && g.loose())
             {
                 stack.groups.push(StackGroup {
                     layer: Some(layer),
+                    slot,
                     ..StackGroup::default()
                 });
             }
-            stack.tops.insert(layer, stack.groups.len() - 1);
+            match slot {
+                None => stack.tops.insert(layer, stack.groups.len() - 1),
+                Some(slot) => stack
+                    .slot_tops
+                    .insert((layer, slot), stack.groups.len() - 1),
+            };
         }
         // Each outline curve draws with the topmost fill it outlines.
         for (k, g) in stack.groups.iter().enumerate() {
@@ -337,6 +425,7 @@ impl Editor {
         for (c, k) in owned {
             stack.groups[k].curves.push(c);
         }
+        stack.copy_slot = copy_slot;
         stack
     }
 }
@@ -751,5 +840,152 @@ mod tests {
         ed.undo();
         ed.undo();
         assert_eq!(order(&mut ed)[2], (None, vec![across]));
+    }
+
+    /// A rug (a fill, its border, a loose line and a text) and a bed (a paper fill, its
+    /// outline and a loose line) over part of it, both on the one layer, the rug placed
+    /// last. The editor, the layer, and the two copies.
+    fn rug_and_bed() -> (Editor, LayerId, InstanceId, InstanceId) {
+        use drift_core::{Block, BlockItem, Instance, LineKind, Shape, SketchText};
+        let line = |a: (f64, f64), b: (f64, f64)| BlockItem {
+            shape: Shape::Line {
+                a: DVec2::new(a.0, a.1),
+                b: DVec2::new(b.0, b.1),
+            },
+            style: LineKind::Solid,
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        };
+        let square = |x: f64, w: f64| {
+            let c = [(x, x), (x + w, x), (x + w, x + w), (x, x + w)];
+            (0..4)
+                .map(|k| line(c[k], c[(k + 1) % 4]))
+                .collect::<Vec<_>>()
+        };
+        let mut doc = Document::new();
+        doc.begin();
+        let mut items = square(0.0, 100.0);
+        items.push(line((0.0, 110.0), (100.0, 110.0)));
+        let rug = doc.add_block(Block {
+            name: "Rug".into(),
+            items,
+            fills: vec![Fill::new(
+                Vec::new(),
+                DVec2::new(50.0, 50.0),
+                FillKind::Solid,
+            )],
+            texts: vec![SketchText::new("RUG", DVec2::new(30.0, 30.0), 5.0)],
+            ..Default::default()
+        });
+        let mut items = square(20.0, 40.0);
+        items.push(line((20.0, 50.0), (60.0, 50.0)));
+        let bed = doc.add_block(Block {
+            name: "Bed".into(),
+            items,
+            fills: vec![Fill::new(
+                Vec::new(),
+                DVec2::new(40.0, 30.0),
+                FillKind::Paper,
+            )],
+            ..Default::default()
+        });
+        let bed = doc.add_instance(Instance::new(bed, DVec2::ZERO)).unwrap();
+        let rug = doc.add_instance(Instance::new(rug, DVec2::ZERO)).unwrap();
+        let layer = doc.current_layer();
+        let mut ed = Editor::new(doc);
+        ed.commit("Copies");
+        (ed, layer, rug, bed)
+    }
+
+    /// Prototype (#1022): with a category rank on each block, the lower rank's copy is
+    /// under the other's whole: its curves and text as well as its fills, whichever was
+    /// placed last. Without ranks every copy's curves draw at the top of the layer.
+    #[test]
+    fn a_copy_of_a_lower_category_is_wholly_under_one_of_a_higher() {
+        let (mut ed, layer, rug, bed) = rug_and_bed();
+        let block = |ed: &Editor, copy| ed.doc.instance(copy).unwrap().block;
+        let fill = |stack: &Stack, copy| {
+            let of = |g: &StackGroup| matches!(g.fill, Some(FillRef::Copy(c, _)) if c == copy);
+            stack.groups.iter().position(of).expect("the copy's fill")
+        };
+        // Where each of a copy's items draws on the canvas.
+        let drawn = |ed: &Editor, stack: &Stack, copy| -> BTreeSet<usize> {
+            ed.items_tagged(true, false)
+                .iter()
+                .filter(|t| t.copy == Some(copy))
+                .map(|t| stack.group_of_item(t.entity, t.copy, t.layer).unwrap())
+                .collect()
+        };
+
+        // As it is today: both copies' curves at the layer's top, over both fills, so the
+        // rug's border and text are over the bed.
+        let stack = ed.stack();
+        let top = stack.tops[&layer];
+        assert_eq!(stack.copy_top(rug, layer), Some(top));
+        assert_eq!(drawn(&ed, &stack, rug), [top].into());
+        assert!(fill(&stack, bed) < top);
+
+        for (low, high) in [(rug, bed), (bed, rug)] {
+            ed.set_block_rank(block(&ed, low), Some(0));
+            ed.set_block_rank(block(&ed, high), Some(1));
+            let stack = ed.stack();
+            let (low_top, high_top) = (
+                stack.copy_top(low, layer).unwrap(),
+                stack.copy_top(high, layer).unwrap(),
+            );
+            // The layer's own things, then the lower copy whole, then the higher.
+            assert!(stack.tops[&layer] < fill(&stack, low));
+            assert!(fill(&stack, low) < low_top);
+            assert!(low_top < fill(&stack, high));
+            assert!(fill(&stack, high) < high_top);
+            // Every curve and letter of each copy draws at its slot's top.
+            assert_eq!(drawn(&ed, &stack, low), [low_top].into());
+            assert_eq!(drawn(&ed, &stack, high), [high_top].into());
+        }
+
+        // A copy without a rank stays with its layer, under every slot.
+        ed.set_block_rank(block(&ed, rug), None);
+        let stack = ed.stack();
+        assert_eq!(stack.copy_top(rug, layer), Some(stack.tops[&layer]));
+        assert!(fill(&stack, rug) < stack.tops[&layer]);
+        assert!(stack.tops[&layer] < fill(&stack, bed));
+    }
+
+    /// Prototype (#1022): what category slots cost. 4000 copies (half rugs, half beds) on
+    /// one layer; the stack built without ranks, then with.
+    #[test]
+    #[ignore = "perf probe: run with --release --ignored --nocapture"]
+    fn perf_stack_slots() {
+        let (mut ed, _, rug, bed) = rug_and_bed();
+        let (rug, bed) = (
+            ed.doc.instance(rug).unwrap().block,
+            ed.doc.instance(bed).unwrap().block,
+        );
+        ed.doc.begin();
+        for k in 0..1999 {
+            let at = DVec2::new(f64::from(k % 50) * 150.0, f64::from(k / 50 + 1) * 150.0);
+            for block in [bed, rug] {
+                let copy = drift_core::Instance::new(block, at);
+                ed.doc.add_instance(copy).unwrap();
+            }
+        }
+        ed.commit("Copies");
+        let _ = ed.copy_fills();
+        let mut time = |ed: &mut Editor, what: &str| {
+            let mut best = f64::MAX;
+            let mut groups = 0;
+            for _ in 0..20 {
+                ed.stack = None;
+                let t = std::time::Instant::now();
+                groups = ed.stack().groups.len();
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            println!("{what}: {best:.2} ms, {groups} groups");
+        };
+        time(&mut ed, "no ranks");
+        ed.set_block_rank(rug, Some(0));
+        ed.set_block_rank(bed, Some(1));
+        time(&mut ed, "two ranks");
     }
 }

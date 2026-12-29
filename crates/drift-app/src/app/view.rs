@@ -1487,7 +1487,7 @@ impl DriftApp {
             // (Text isn't kept: it goes over the sketch's items in its group, as they would.)
             for t in text {
                 let at = (t.item.emphasis == drift_core::Emphasis::Normal)
-                    .then(|| stack.group_of(t.entity, t.layer))
+                    .then(|| stack.group_of_item(t.entity, t.copy, t.layer))
                     .flatten()
                     .filter(|k| *k < groups.len());
                 match at {

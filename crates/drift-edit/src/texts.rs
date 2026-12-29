@@ -207,6 +207,7 @@ impl Editor {
                     entity: None,
                     layer: t.layer,
                     under: None,
+                    copy: None,
                     item: SketchItem::new(*s)
                         .with_look(color, 0, LineType::Continuous)
                         .with_emphasis(emphasis),

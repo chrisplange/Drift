@@ -437,6 +437,9 @@ pub struct Editor {
     pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
     pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
+    /// Prototype (#1022): the category rank of blocks that have one. Their copies stack in
+    /// that rank's slot. Not saved; set with [`Editor::set_block_rank`].
+    pub(crate) block_ranks: std::collections::HashMap<drift_core::BlockId, i32>,
     /// The copies with curves under their block's fills (by document revision).
     pub(crate) tucked:
         std::cell::RefCell<Option<(u64, std::rc::Rc<BTreeSet<drift_core::InstanceId>>)>>,

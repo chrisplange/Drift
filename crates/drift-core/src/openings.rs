@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::arrays::Amount;
 use crate::document::EntityId;
 use crate::layers::LayerId;
 use crate::walls::WallId;
@@ -319,6 +320,9 @@ pub struct Opening {
     pub leaf: f64,
     /// The opening's height (0 when not known): not drawn in plan, kept for schedules.
     pub height: f64,
+    /// How far over the floor it starts (mm), where that is set: see
+    /// [`sill_height`](Self::sill_height).
+    pub sill: Option<Amount>,
     pub symbol: Symbol,
     pub hand: Hand,
     /// The face it swings to (a door), or the room side (a window's stool).
@@ -346,6 +350,7 @@ impl Opening {
             width_expr: None,
             leaf: width,
             height: 0.0,
+            sill: None,
             symbol: Symbol::Void,
             hand: Hand::Left,
             facing: WallFace::Left,
@@ -411,6 +416,20 @@ impl Opening {
             .clamp(0.0, half);
         let depth = self.jamb_depth.filter(|d| *d > 0.0).unwrap_or(thickness);
         (face, depth)
+    }
+
+    /// How far over the floor it starts (mm). One with none set stands on the floor, but for a
+    /// window: where that starts isn't known until it is said.
+    pub fn sill_height(&self) -> Option<f64> {
+        match &self.sill {
+            Some(s) => Some(s.value),
+            None => (self.kind() != FamilyKind::Window).then_some(0.0),
+        }
+    }
+
+    /// How far over the floor its top is (mm), when its sill and its height are known.
+    pub fn head_height(&self) -> Option<f64> {
+        (self.height > 0.0).then_some(self.sill_height()? + self.height)
     }
 
     /// Where its two jambs are along a segment `len` long.

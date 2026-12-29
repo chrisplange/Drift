@@ -119,7 +119,8 @@ fill's corners that touch but aren't one point), **Edit fill** (a shape's fill o
 A DXF, DWG, PDF or SVG imported as geometry is simplified as it arrives, as an undo step of its
 own after the import's (so **Undo** gives the file as drawn): each kind of fault is mended in
 turn on the canvas, its originals fading out, and the panel described below opens. A file with
-nothing wrong shows nothing. **Preferences → Editing → Simplify files as they are imported**
+nothing wrong shows nothing. A file drawn in pieces that only a wider tolerance mends comes in
+as drawn, and the panel opens to offer **Repair**. **Preferences → Editing → Simplify files as they are imported**
 turns this off.
 
 **Simplify** (command palette) cleans up the picked curves, or the whole drawing when nothing
@@ -131,7 +132,12 @@ hair meet, and an end that stops just short of a curve is put on it. A drawing t
 on both sides of a horizontal or vertical line is kept so: both halves get the same curves and
 meet on that line. A panel at the top right of the canvas then says what each of these did, with a switch
 for each and a **Tolerance** slider (how far apart is the same place): change one and the
-drawing follows, still as one undo step. **Keep** closes the panel; **Use as drawn** undoes the
+drawing follows, still as one undo step. **Repair** is for a drawing or block made in another
+program, whose curves come as hundreds of short lines with ends that miss: it sets a tolerance
+wide enough to mend them (a thousandth of the drawing's size, at most 1 mm), removes points
+nothing uses, and looks a little farther (three tolerances) for the few ends that still meet
+nothing; **Reset** goes back. While Repair would do more than has been done, the panel
+says how many curves it would leave. **Keep** closes the panel; **Use as drawn** undoes the
 Simplify. A circle whose points were written to few decimals is only recognised with the
 tolerance raised to cover the rounding. What it changed stays on the canvas as it was, dashed
 in amber with a dot at each end, until the drawing changes again, so every difference can be

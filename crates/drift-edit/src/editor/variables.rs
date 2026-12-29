@@ -47,7 +47,8 @@ impl Editor {
         self.apply_wall_thickness()?;
         self.apply_offset_distance()?;
         self.apply_array_amounts()?;
-        self.apply_opening_sizes()
+        self.apply_opening_sizes()?;
+        self.apply_heights()
     }
 
     /// Apply parameters, solve and commit the open transaction, or roll it back.
@@ -125,6 +126,7 @@ impl Editor {
         f: impl FnOnce(&mut Document) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
+        let held_before = self.heights_held();
         self.doc.begin();
         let made = match f(&mut self.doc) {
             Ok(made) => made,
@@ -135,6 +137,7 @@ impl Editor {
             }
         };
         self.finish_parameter_edit(label, &degenerate_before)?;
+        self.say_heights_held(&held_before);
         Ok(made)
     }
 
@@ -302,6 +305,30 @@ impl Editor {
         }
     }
 
+    /// `f`, with what is picked left picked, as far as it is there after: whole arrays with the
+    /// copies they have then.
+    pub fn keeping_picks<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let (curves, blocks) = (self.selection.clone(), self.selected_instances.clone());
+        let (fills, region) = (self.selected_fills.clone(), self.selected_region);
+        let (arrays, open) = (self.selected_arrays(), self.open_array());
+        let out = f(self);
+        let doc = &self.doc;
+        self.selection = curves;
+        self.selection.retain(|c| doc.contains(*c));
+        self.selected_instances = blocks;
+        (self.selected_instances).retain(|i| doc.instance(*i).is_some());
+        self.selected_fills = fills;
+        self.selected_fills.retain(|f| doc.fill(*f).is_some());
+        self.selected_region = region;
+        self.open_array = open.filter(|id| doc.array(*id).is_some());
+        for id in arrays {
+            if self.doc.array(id).is_some() {
+                self.pick_array(id);
+            }
+        }
+        out
+    }
+
     /// Finish a slider drag as one undo step.
     pub fn end_scrub(&mut self) {
         if let Some(Scrub { id, .. }) = self.scrubbing.take() {
@@ -310,6 +337,7 @@ impl Editor {
                 .variable(id)
                 .map_or("variable".into(), |v| v.name.clone());
             self.commit(&format!("Change {name}"));
+            self.say_heights_held(&[]);
         }
     }
 
@@ -423,6 +451,7 @@ impl Editor {
         if let Some(sketch) = &variant.sketch {
             self.doc.begin();
             self.doc.restore_sketch(sketch);
+            let unlinked = self.unlink_lost_heights();
             self.selection.clear();
             self.selected_midpoints.clear();
             self.selected_instances.clear();
@@ -432,6 +461,9 @@ impl Editor {
             if !self.commit(&label) {
                 self.note_rooms();
                 return Err(EditError::Conflict);
+            }
+            if let Some(said) = unlinked {
+                self.out.inform(said);
             }
             return Ok(());
         }

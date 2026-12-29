@@ -8,7 +8,7 @@
 use std::f64::consts::PI;
 
 use drift_core::{DVec2, DVec3, Document, Shape};
-use drift_io::model::test_models::{boxed, placed_ok, plate, shaft, together};
+use drift_io::model::test_models::{boxed, obj, placed_ok, plate, shaft, together};
 use drift_io::model::{Ink, Mesh, Options, Side, ViewSet, add_to_document, views};
 
 use crate::editor::Editor;
@@ -168,4 +168,80 @@ fn a_face_wound_the_wrong_way_hides_nothing_beside_it() {
         assert_eq!(count(&set, Ink::Visible), 4, "the side at {x}");
         placed_ok(&set);
     }
+}
+
+/// Two parts of a file that pass through or touch each other are each hatched whole, as they
+/// are not where a file says nothing of its parts (#884).
+#[test]
+fn parts_that_overlap_or_touch_are_each_hatched_whole() {
+    let front = |parts: &[(&str, &str, Mesh)], areas: &[f64]| {
+        let mut o = Options::new("m.stl");
+        o.sides = [Side::SectionFront].into();
+        o.hatches
+            .insert("Steel".into(), drift_core::Hatch::new("STEEL"));
+        let set = obj(parts).views(&o).unwrap();
+        hatches(&set, areas);
+        set
+    };
+    let slab = || boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
+    // A rod through a slab without a hole.
+    let set = front(
+        &[("Slab", "Stone", slab()), ("Rod", "Steel", rod())],
+        &[1200.0, 2000.0],
+    );
+    assert_eq!(count(&set, Ink::Cut), 8);
+    let of: Vec<&str> = set.views[0].hatches.iter().map(|h| &*h.pattern).collect();
+    assert_eq!(of, ["ANSI31", "STEEL"]);
+    // A wall let into a floor, one standing on it, and one flush with its end.
+    for x in [0.0, 40.0] {
+        for z in [10.0, 20.0] {
+            let wall = boxed(V(x, -30.0, z), V(x + 10.0, 30.0, 50.0));
+            let areas = [(50.0 - z) * 10.0, 2000.0];
+            front(
+                &[("Slab", "Stone", slab()), ("Wall", "Steel", wall)],
+                &areas,
+            );
+        }
+    }
+    // A core cast into it, showing nowhere.
+    let core = boxed(V(-20.0, -10.0, 5.0), V(20.0, 10.0, 15.0));
+    front(
+        &[("Slab", "Stone", slab()), ("Core", "Steel", core)],
+        &[400.0, 1600.0],
+    );
+}
+
+/// The hatch of each material lands on its own pieces.
+#[test]
+fn each_parts_hatch_is_on_its_own_area() {
+    let wall = |x: f64| boxed(V(x, 0.0, 10.0), V(x + 8.0, 40.0, 40.0));
+    let house = obj(&[
+        ("Slab", "Stone", boxed(DVec3::ZERO, V(100.0, 40.0, 10.0))),
+        ("Left", "Brick", wall(0.0)),
+        ("Right", "Brick", wall(92.0)),
+    ]);
+    let mut o = Options::new("m.stl");
+    o.sides = [Side::SectionFront].into();
+    o.hatches
+        .insert("Brick".into(), drift_core::Hatch::new("BRICK"));
+    let mut doc = Document::new();
+    doc.begin();
+    add_to_document(&mut doc, &house.views(&o).unwrap(), DVec2::ZERO, 1.0);
+    doc.commit("Import");
+    let mut ed = Editor::new(doc);
+    let shapes = ed.fill_shapes();
+    let mut found: Vec<(String, f64)> = ed
+        .doc
+        .fills()
+        .map(|(id, f)| match &f.kind {
+            drift_core::FillKind::Hatch(h) => (h.pattern.clone(), shapes[&id].region.area.round()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    let found: Vec<(&str, f64)> = found.iter().map(|(p, a)| (p.as_str(), *a)).collect();
+    assert_eq!(
+        found,
+        [("BRICK", 240.0), ("BRICK", 240.0), ("ANSI31", 1000.0)]
+    );
 }

@@ -66,6 +66,7 @@ mod drafting;
 mod layout;
 mod lost_layers;
 pub mod model;
+mod models;
 // DWG and DXF R2018 export.
 #[cfg(feature = "dwg")]
 pub mod cad;
@@ -96,6 +97,12 @@ mod offsets;
 mod style;
 pub mod svg;
 pub mod svg_import;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test-only fixtures (also built for drift-edit's tests): a bad one should fail loudly"
+)]
+pub mod test_plan;
 mod texts;
 pub mod title_blocks;
 mod underlays;
@@ -234,7 +241,9 @@ pub const EXTENSION: &str = "drift";
 /// 54.21 arrays along a path (`path`);
 /// 54.22 a drawing drawn by architectural practice (`practice` in `drafting`);
 /// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`);
-/// 54.24 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`.
+/// 54.24 how high walls are (`wall_height`, and `height` on a wall) and an opening's `sill`;
+/// 54.25 where views of 3D models came from (`models`);
+/// 54.26 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`.
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1265,6 +1274,9 @@ struct FileRecord {
     /// Runs of wall and what they made (an addition at 42: fixture v42.1).
     #[serde(default)]
     walls: Vec<walls::WallRecord>,
+    /// How high those without a height of their own are (54.24).
+    #[serde(default)]
+    wall_height: Option<arrays::AmountRecord>,
     /// Dimensions showing a wall's thickness (an addition at 42: fixture v42.1).
     #[serde(default)]
     property_dims: Vec<walls::PropertyDimRecord>,
@@ -1283,6 +1295,10 @@ struct FileRecord {
     linked_views: Vec<links::LinkedViewRecord>,
     #[serde(default)]
     links: Vec<links::LinkRecord>,
+    /// Where views of 3D models came from, to draw them again (an addition at 54: fixture
+    /// v54.25).
+    #[serde(default)]
+    models: Vec<models::ModelRecord>,
     /// Which shape, as it was drawn, each curve joined end to end is in (an addition at 45:
     /// fixture v45.1, #439).
     #[serde(default)]
@@ -1672,6 +1688,8 @@ struct FileOut<'a> {
     // (After the entities, paths and fills they name.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     walls: Vec<walls::WallRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_height: Option<arrays::AmountRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     property_dims: Vec<walls::PropertyDimRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1684,6 +1702,8 @@ struct FileOut<'a> {
     linked_views: Vec<links::LinkedViewRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     links: Vec<links::LinkRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    models: Vec<models::ModelRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     figures: Vec<FigureRecord>,
 }
@@ -2014,6 +2034,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .texts()
             .map(|(id, t)| texts::text_record(id, t))
             .collect(),
+        wall_height: doc.wall_height().and_then(arrays::amount),
         walls: doc
             .walls()
             .map(|(id, w)| {
@@ -2054,6 +2075,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .links()
             .map(|(id, l)| links::link_record(id, l))
             .collect(),
+        models: models::records(doc),
         figures: figure_records(doc),
     };
     with_arms(doc, meta, file)
@@ -2219,6 +2241,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     read_groups_and_paths(&mut doc, file.groups, file.stack, file.paths)?;
     insert_figures(&mut doc, file.figures)?;
     said.extend(walls::insert_walls(&mut doc, file.walls)?);
+    doc.set_wall_height(file.wall_height.map(arrays::read_amount))
+        .map_err(|_| LoadError::NonFinite("wall_height".into()))?;
     said.extend(offsets::insert_all(&mut doc, file.offsets)?);
     said.extend(arrays::insert_all(&mut doc, file.arrays)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;
@@ -2242,6 +2266,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     let keynotes = keynotes::insert_all(&mut doc, file.keynotes, &mut said)?;
     let legend_words = legends::read_words(&mut doc, file.legend_words);
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
+    models::insert_all(&mut doc, file.models)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
         let (id, issue) = sheets::parse_issue(r)?;

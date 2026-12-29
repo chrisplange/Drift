@@ -439,6 +439,7 @@ impl Runner<'_> {
             .thickness_expr
             .clone()
             .map_or(json!(record.thickness), Value::from);
+        let height = record.height.clone();
         let u = (ends[1] - ends[0]).normalize_or_zero();
         let at = (to - ends[0]).dot(u);
         let len = ends[0].distance(ends[1]);
@@ -453,6 +454,10 @@ impl Runner<'_> {
         };
         let with = self.walls_to_match(Some(face.wall));
         let v = self.wall_with(points, false, t, side, with)?;
+        if let Some(h) = height {
+            let h = h.expr.map_or(json!(h.value), Value::from);
+            self.exec("set_walls", json!({ "ids": [v["id"]], "height": h }))?;
+        }
         extra.push(wid(&v["id"])?);
         Ok(())
     }

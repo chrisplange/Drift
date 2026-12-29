@@ -5,10 +5,10 @@
 //! changes an area or lets one room run into the next.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use drift_core::{Bounds, DVec2, Document, EntityId, Part, Shape, WallId};
+use drift_core::{Bounds, DVec2, Document, EntityId, LineKind, Part, Room, RoomId, Shape, WallId};
 
 use crate::BoxIndex;
 use crate::regions::{Edge, Region, region_at, regions};
@@ -41,6 +41,78 @@ impl RoomArea {
 
 fn along(region: &Region, edges: &[RoomEdge]) -> BTreeSet<RoomEdge> {
     region.outer.sources.iter().map(|k| edges[*k]).collect()
+}
+
+/// A room as it is in the drawing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoomShape {
+    /// Its area. None: no closed area is round its point.
+    pub area: Option<RoomArea>,
+    /// The room, made before it, that has this same area: it is that one's, counted once.
+    pub shares: Option<RoomId>,
+}
+
+impl RoomShape {
+    /// Its area, if it is its own.
+    pub fn own_area(&self) -> Option<&RoomArea> {
+        self.area.as_ref().filter(|_| self.shares.is_none())
+    }
+
+    /// The same in mm².
+    pub fn own(&self) -> Option<f64> {
+        self.own_area().map(|a| a.region.exact_area())
+    }
+}
+
+pub type RoomShapes = BTreeMap<RoomId, RoomShape>;
+
+/// The areas of a drawing's rooms (in id order), `area_at` finding the one round a point (by the walls, or by
+/// drawn lines too): the one rule for which area is whose.
+pub fn room_shapes(
+    rooms: &[(RoomId, Room)],
+    mut area_at: impl FnMut(DVec2, bool) -> Option<RoomArea>,
+) -> RoomShapes {
+    // One room divided by lines divides the whole of what its walls enclose: the rest of
+    // it is what the lines leave.
+    let divided: Vec<RoomArea> = rooms
+        .iter()
+        .filter(|(_, r)| r.lines)
+        .filter_map(|(_, r)| area_at(r.at, false))
+        .collect();
+    let mut out = RoomShapes::new();
+    for (id, r) in rooms {
+        let lines = r.lines || divided.iter().any(|a| a.region.contains(r.at));
+        let area = area_at(r.at, lines);
+        let shares = area.as_ref().and_then(|area| {
+            let same = |(id, s): (&RoomId, &RoomShape)| {
+                let theirs = s.own_area()?;
+                let one = theirs.region.bounds == area.region.bounds
+                    && theirs.region.contains(r.at)
+                    && theirs.edges == area.edges;
+                one.then_some(*id)
+            };
+            out.iter().find_map(same)
+        });
+        out.insert(*id, RoomShape { area, shares });
+    }
+    out
+}
+
+/// [`room_shapes`] found afresh, for a drawing nothing is kept for: the walls once, and the
+/// lines only if a room asks for them. `walls` are the drawing's.
+pub fn room_shapes_of(doc: &Document, walls: &RoomWalls) -> RoomShapes {
+    let rooms: Vec<(RoomId, Room)> = doc.rooms().map(|(id, r)| (id, r.clone())).collect();
+    if rooms.is_empty() {
+        return RoomShapes::new();
+    }
+    let drawn = OnceCell::new();
+    room_shapes(&rooms, |p, lines| {
+        if !lines {
+            return walls.at(p);
+        }
+        let drawn = drawn.get_or_init(|| RoomLines::of(doc, walls));
+        drawn.area(&drawn.at(walls, p), p)
+    })
 }
 
 /// A point inside `region`: `near` or its middle if they are, else the middle of the roomiest
@@ -181,6 +253,17 @@ impl RoomWalls {
         self.areas.at(p).is_some_and(|i| self.material[i])
     }
 
+    /// Whether the walls alone enclose `p`, and it isn't inside one.
+    pub fn enclose(&self, p: DVec2) -> bool {
+        // (Not asked of the walls' own insides: their outline is slow to look through.)
+        let mut on = self
+            .areas
+            .index
+            .near(&Bounds { min: p, max: p })
+            .into_iter();
+        on.any(|i| !self.material[i] && self.areas.all[i].contains(p))
+    }
+
     /// The area the walls alone enclose round `p`.
     pub fn at(&self, p: DVec2) -> Option<RoomArea> {
         let i = self.areas.at(p).filter(|i| !self.material[*i])?;
@@ -233,6 +316,18 @@ const NEAR_MOST_OF_MANY: usize = 2_000;
 const WHOLE_MOST: usize = 30_000;
 
 impl RoomLines {
+    /// Among a drawing's lines: all but walls' own and construction.
+    pub fn of(doc: &Document, walls: &RoomWalls) -> Self {
+        let owners = doc.wall_owners();
+        let drawn = doc.iter().filter(|(id, e)| {
+            !e.kind.is_point() && e.style == LineKind::Solid && owners.wall(*id).is_none()
+        });
+        Self::new(
+            walls,
+            drawn.filter_map(|(id, _)| Some((id, doc.shape(id)?))),
+        )
+    }
+
     pub fn new(walls: &RoomWalls, lines: impl IntoIterator<Item = (EntityId, Shape)>) -> Self {
         let (mut shapes, mut edges) = (walls.shapes.clone(), walls.edges.clone());
         for (id, shape) in lines {

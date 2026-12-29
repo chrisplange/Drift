@@ -6,7 +6,7 @@ you work.
 
 To bring a whole plan into Blender, walls and all, see [Plans in Blender](16-plans-in-blender.md).
 
-Time: about 15 minutes. You need Blender 4.2 or later.
+Time: about 15 minutes. You need Blender 5.0 or later.
 
 ## How it works
 

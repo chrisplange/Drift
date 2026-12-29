@@ -90,6 +90,8 @@ pub(crate) enum Picking {
     Linked,
     /// The file a linked block of drawing `of` follows from now on (Relink…).
     Relink { of: u64, id: drift_core::BlockId },
+    /// The changed file of a 3D model drawing `of` has views of (Update 3D views…).
+    Model { of: u64 },
 }
 
 /// What a folder picker was opened for.
@@ -120,6 +122,7 @@ impl Picking {
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
             Picking::Picture => crate::app::underlays_ui::PICTURE_FILE,
+            Picking::Model { .. } => crate::app::model_update::MODEL_FILE,
         }
     }
 }
@@ -312,6 +315,7 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("modelfollows", self.model_by_itself),
             ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
@@ -355,8 +359,8 @@ impl DriftApp {
             "fillalone={}",
             self.drawing.editor.prefs.fill_alone_picks
         ));
-        // Curvature combs: held to a height, and the user's factor on it.
-        prefs.push(format!("combnorm={}", u8::from(self.comb_normalize)));
+        // Curvature combs: the user's factor on their height. (Builds that had a Normalize
+        // switch wrote combnorm too; quills are always held now, and it is passed over.)
         prefs.push(format!("combscale={}", self.comb_gain));
         prefs.extend(self.crosshair.prefs());
         #[cfg(not(target_arch = "wasm32"))]
@@ -437,7 +441,6 @@ impl DriftApp {
                 "crops" => self.show_view_crops = on,
                 "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
-                "combnorm" => self.comb_normalize = on,
                 "combscale" => {
                     if let Ok(gain) = value.parse::<f32>()
                         && gain.is_finite()
@@ -502,6 +505,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1118,7 +1122,8 @@ impl DriftApp {
         // (An id means something only in the drawing it was picked in.)
         if let Picking::Underlay { of, .. }
         | Picking::BlockVersion { of, .. }
-        | Picking::Relink { of, .. } = what
+        | Picking::Relink { of, .. }
+        | Picking::Model { of } = what
             && of != self.drawing.id
         {
             let said = format!("{name} wasn't used: another drawing is in front now");
@@ -1149,6 +1154,12 @@ impl DriftApp {
             Picking::BlockVersion { id, .. } => {
                 // (Likewise: it asks first when something would be lost.)
                 match self.read_block_version(id, name, &contents, now) {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
+            }
+            Picking::Model { .. } => {
+                match self.read_model_update(name, path.map(FilePath::from), &contents) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1343,6 +1354,10 @@ impl DriftApp {
                     Some(FolderFor::Library) => drop(path),
                     None => {}
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                FileEvent::Program(path) => self.choose_blender(&path),
+                #[cfg(target_arch = "wasm32")]
+                FileEvent::Program(_) => {}
                 FileEvent::Failed(message) => {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;

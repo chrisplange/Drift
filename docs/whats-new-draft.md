@@ -109,6 +109,13 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Dimensions go out as real dimensions** in DWG and DXF (2018), so they can be edited there.
 - **Export PNG's preview** zooms and pans, so you can check a look before you export.
 - **A CAD file Drift can't read**, such as STEP or SketchUp, now says what to export instead.
+- **Update 3D views…** (experimental, with views from 3D models) in the File menu: when an OBJ or STL
+  file has changed, the views drawn from it change in place. Dimensions, notes and hatches stay on
+  what is still there, and what can't be kept is listed before anything changes. Views drawn before
+  this version can't be updated.
+- **Sections and elevations from Blender** (experimental, with views from 3D models): the model the add-on
+  keeps beside a linked drawing is drawn at the drawing's own section and elevation marks. When it or a mark
+  changes, a notice offers **Update views**, or Drift does it by itself if you tick that in Preferences.
 
 ## Opening and saving
 
@@ -236,6 +243,9 @@ update together. Keep a copy of anything you may need in an older version.
   **Simplify** (command palette) does the same to anything picked: duplicates and overlaps go,
   pieces join, segments become arcs and smooth curves, ends meet, and a drawing that is the same
   on both sides of a line stays so. A panel shows what was done and lets you change it.
+- **Repair**, in that panel, mends a block from another program in one click: hundreds of
+  short lines become a few arcs and curves, gaps close and stray points go. Drift offers it
+  when a file comes in drawn in pieces.
 - **A faulty CAD block becomes a clean one over the AI link, in one call.** `blocks`
   `insert_file` with `simplify` turns a manufacturer's DWG of hundreds of short lines into one
   block of a few arcs and curves with closed areas that can be filled, says what is still

@@ -1,13 +1,16 @@
-"""Tests for the merge-gate scripts: tier.py, review_gate.py and auto_merge.py.
+"""Tests for the merge-gate scripts: tier.py, review_gate.py, auto_merge.py, already_tested.py
+and protect-main.ps1.
 
 Run from the repository root: python -m unittest discover -s scripts/tests -v
 """
 
+import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import already_tested  # noqa: E402
 import auto_merge  # noqa: E402
 import review_gate  # noqa: E402
 import tier  # noqa: E402
@@ -197,6 +200,68 @@ class AutoMergeTests(unittest.TestCase):
         self.assertEqual(auto_merge.issues_to_close(refs, "chrisplange/Drift"), [497, 501])
         self.assertEqual(auto_merge.issues_to_close([], "chrisplange/Drift"), [])
         self.assertEqual(auto_merge.issues_to_close(None, "chrisplange/Drift"), [])
+
+
+def commit(sha, tree, *parents):
+    return {"sha": sha, "commit": {"tree": {"sha": tree}}, "parents": [{"sha": p} for p in parents]}
+
+
+def mac(conclusion="success", id=1, name="Test (macos-latest)", app="github-actions"):
+    return {"id": id, "name": name, "conclusion": conclusion, "app": {"slug": app}}
+
+
+class AlreadyTestedTests(unittest.TestCase):
+    def test_only_a_merges_run_can_skip(self):
+        bot = "github-actions[bot]"
+        self.assertTrue(already_tested.from_a_merge("push", "chrisplange"))
+        self.assertTrue(already_tested.from_a_merge("workflow_dispatch", bot))
+        self.assertFalse(already_tested.from_a_merge("workflow_dispatch", "chrisplange"))
+        self.assertFalse(already_tested.from_a_merge("schedule", bot))
+        self.assertFalse(already_tested.from_a_merge("pull_request", "chrisplange"))
+
+    def test_the_merge_must_add_nothing_to_a_head_that_had_all_of_main(self):
+        head = commit("h", "tree", "x")
+        same = already_tested.same_contents
+        self.assertTrue(same(commit("m", "tree", "main", "h"), head, 0))
+        self.assertFalse(same(commit("m", "other", "main", "h"), head, 0))
+        self.assertFalse(same(commit("m", "tree", "main", "h"), head, 1))
+        self.assertFalse(same(commit("m", "tree", "main", "z"), head, 0))
+        self.assertFalse(same(commit("m", "tree", "h"), head, 0))
+
+    def test_the_newest_mac_run_must_have_passed(self):
+        passed = already_tested.passed
+        self.assertTrue(passed([mac()]))
+        self.assertTrue(passed([mac("cancelled", 1), mac("success", 2)]))
+        self.assertFalse(passed([mac("success", 1), mac("failure", 2)]))
+        self.assertFalse(passed([]))
+        for conclusion in (None, "cancelled", "failure", "skipped", "neutral"):
+            self.assertFalse(passed([mac(conclusion)]), conclusion)
+        self.assertFalse(passed([mac(name="Test (ubuntu-latest)")]))
+        self.assertFalse(passed([mac(app="someone-else")]))
+
+    def test_the_script_is_gated(self):
+        self.assertEqual(t("scripts/already_tested.py"), "gated")
+
+
+class RequiredCheckTests(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parent.parent.parent
+
+    def test_the_add_on_in_blender_is_required(self):
+        # A name in one place only would block every PR, or none.
+        ci = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  blender-headless:\n(.*?)^  \w", ci, re.M | re.S).group(1)
+        self.assertIn("name: Blender add-on (Blender ${{ matrix.blender }})", job)
+        self.assertNotIn("continue-on-error", job)
+        run = {f"Blender add-on (Blender {v})" for v in re.findall(r'- blender: "([^"]+)"', job)}
+        script = (self.ROOT / "scripts/protect-main.ps1").read_text(encoding="utf-8")
+        required = re.findall(r"^    '([^']+)',?$", script.split("$checks = @(")[1].split("\n)")[0], re.M)
+        self.assertEqual(run, {c for c in required if c.startswith("Blender add-on (")})
+
+    def test_the_oldest_blender_supported_is_tested(self):
+        ci = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        manifest = self.ROOT / "integrations/blender/drift_profiles/blender_manifest.toml"
+        oldest = re.search(r'^blender_version_min = "(\d+\.\d+)\.', manifest.read_text(encoding="utf-8"), re.M)
+        self.assertIn(f'- blender: "{oldest.group(1)}"', ci)
 
 
 if __name__ == "__main__":

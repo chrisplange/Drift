@@ -202,7 +202,7 @@ impl PickMemo {
         unmarked
     }
 
-    /// The picked Béziers to draw combs on ([`Editor::combed_curves`]).
+    /// The picked curves to draw combs on ([`Editor::combed_curves`]).
     pub(crate) fn combed(&mut self, ed: &Editor) -> std::rc::Rc<[drift_core::EntityId]> {
         let combed = self
             .for_picks(ed)
@@ -1173,6 +1173,10 @@ impl DriftApp {
                     Some(C::LinkedFiles),
                 ],
             );
+            // (An experiment's: the menu has it once that is on, the palette says how.)
+            if self.model_views {
+                self.command_items(ui, &[Some(C::UpdateModelViews)]);
+            }
             ui.menu_button("Export", |ui| {
                 self.command_items(
                     ui,
@@ -1192,6 +1196,7 @@ impl DriftApp {
                 self.command_items(
                     ui,
                     &[
+                        Some(C::OpenInBlender),
                         Some(C::BlenderLink),
                         Some(C::ExportProfiles),
                         Some(C::ExportLibrary),
@@ -1907,6 +1912,7 @@ impl DriftApp {
         self.centre_mark_button(ui);
         self.grid_line_section(ui);
         self.constraint_buttons(ui);
+        self.comb_section(ui);
         // (Delete is the bar's bin and the Delete key.)
         sk.foot(Foot {
             arrange,
@@ -2045,6 +2051,39 @@ impl DriftApp {
                     Err(e) => self.set_status(format!("Can't pin it: {e}"), true, now),
                 }
             }
+        }
+    }
+
+    /// The comb's switch and scale, in the Inspector while a curve that takes a comb is
+    /// picked: where the comb is, there is what sets it.
+    fn comb_section(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.drawing;
+        if d.pick_memo.combed(&d.editor).is_empty() {
+            return;
+        }
+        // (one row, under no heading of its own: the switch names it)
+        ui.separator();
+        ui.horizontal_wrapped(|ui| self.comb_controls(ui));
+    }
+
+    /// Whether combs show, and how tall they stand (the Inspector and the Pen tool's bar).
+    pub(crate) fn comb_controls(&mut self, ui: &mut egui::Ui) {
+        theme::checkbox(ui, &mut self.show_combs, "Curvature combs").on_hover_text(
+            "On picked curves: quills as long as the curve is tight. Arcs and circles \
+             picked with a pen curve or an ellipse are combed too.",
+        );
+        if self.show_combs {
+            ui.add(
+                egui::DragValue::new(&mut self.comb_gain)
+                    .range(super::COMB_GAIN.0..=super::COMB_GAIN.1)
+                    .speed(0.02)
+                    .max_decimals(2)
+                    .prefix("Comb scale ×"),
+            )
+            .on_hover_text(
+                "How tall the combs stand. They keep their size in the drawing, so they \
+                 zoom with the curve. A sharp spot stops at half the curves' usual length.",
+            );
         }
     }
 

@@ -715,6 +715,37 @@ pub(super) fn read_blocks_at(
         .map_err(|e| format!("{}: {e}", shown(&path)))
 }
 
+/// Put everything a file's drawing shows on one layer with that layer's look, in the order
+/// it was drawn, and take its text away: its outlines alone, as a block to place wants
+/// them. Says how many layers and looks there were and how many texts went. (Line kinds
+/// stay: a construction line is still one.)
+fn flatten(ed: &mut drift_edit::editor::Editor) -> Value {
+    let doc = &mut ed.doc;
+    let to = doc.current_layer();
+    let curves: Vec<(drift_core::EntityId, drift_core::LayerId, bool)> = doc
+        .iter()
+        .map(|(id, e)| (id, e.layer, e.appearance.is_by_layer() && e.order.is_none()))
+        .collect();
+    let layers: std::collections::BTreeSet<_> = curves.iter().map(|c| c.1).collect();
+    let looks = curves.iter().filter(|c| !c.2).count();
+    let texts: Vec<_> = doc.texts().map(|(id, _)| id).collect();
+    doc.begin();
+    for (id, layer, plain) in &curves {
+        if *layer != to {
+            let _ = doc.set_entity_layer(*id, to);
+        }
+        if !plain {
+            let _ = doc.set_appearance(*id, drift_core::Appearance::default());
+            let _ = doc.set_order(*id, None);
+        }
+    }
+    for id in &texts {
+        doc.remove_text(*id);
+    }
+    ed.commit_import("Flatten");
+    json!({ "layers": layers.len(), "own_looks": looks, "texts_removed": texts.len() })
+}
+
 /// The blocks of the DWG or DXF file `raw` names, read in `unit` where the file says none,
 /// and with `simplify` mended first: everything the file shows as plain curves (the copies
 /// of its blocks exploded), simplified as the `simplify` tool does it, which is then the
@@ -761,6 +792,12 @@ pub(super) fn read_blocks_mended(
             ed.selected_instances = copies;
             ed.explode_selected();
         }
+        // Flattened first, if asked: curves on different layers or with different looks
+        // never become one, and a block for placing wants neither.
+        let flattened = match args::opt_bool(a, "flatten")?.unwrap_or(false) {
+            true => Some(flatten(&mut ed)),
+            false => None,
+        };
         let (curves, _) = ed.simplify_curves(None);
         let tolerance = match super::simplify::tolerance_arg(a)? {
             Some(t) => t,
@@ -771,6 +808,9 @@ pub(super) fn read_blocks_mended(
         let mut v = super::simplify::report(&mut ed, &done, tolerance);
         v["before"] = before;
         v["after"] = super::simplify::state(&mut ed);
+        if let Some(flattened) = flattened {
+            v["flattened"] = flattened;
+        }
         if !done.before.is_empty() && args::opt_bool(a, "picture")?.unwrap_or(true) {
             // (The picture is of the file's drawing, not of the one it goes into.)
             std::mem::swap(&mut s.editor, &mut ed);

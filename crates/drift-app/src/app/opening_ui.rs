@@ -19,7 +19,7 @@ const SWINGS: [((Hand, WallFace), &str); 4] = [
 impl DriftApp {
     /// The drawing's size set picker: by its units, or a set it names (a drawing setting,
     /// one undo step).
-    fn size_set_picker(&mut self, ui: &mut egui::Ui, salt: &str) {
+    pub(crate) fn size_set_picker(&mut self, ui: &mut egui::Ui, salt: &str) {
         let rules = self.drawing.editor.doc.rules();
         let named = rules.size_set.map(|s| s.to_string());
         let shown = match &named {
@@ -326,17 +326,18 @@ impl DriftApp {
                         }
                     }
                 }
-                if op.height > 0.0 {
-                    theme::row(ui, "Height", |ui| {
-                        ui.label(units.format_readout(op.height));
-                    });
-                }
                 if op.leaf != op.width && matches!(op.symbol, Symbol::Library { .. }) {
                     theme::row(ui, "Leaf", |ui| {
                         ui.label(units.format_readout(op.leaf));
                     });
                 }
+                if op.height > 0.0 {
+                    theme::row(ui, "Height", |ui| {
+                        ui.label(units.format_readout(op.height));
+                    });
+                }
             }
+            self.sill_rows(ui, &openings);
             let swing = (op.hand, op.facing);
             theme::row(ui, "Opens", |ui| {
                 egui::ComboBox::from_id_salt("opening_swing")

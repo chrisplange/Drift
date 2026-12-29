@@ -1669,7 +1669,7 @@ impl DriftApp {
                     .map(|c| map.to_world(c));
                 let view = drift_edit::combs::CombView {
                     gain: f64::from(self.comb_gain),
-                    normalize: self.comb_normalize,
+                    normalize: true,
                     px: map.camera.scale,
                     window: Some([
                         corners.into_iter().reduce(DVec2::min).unwrap_or_default(),

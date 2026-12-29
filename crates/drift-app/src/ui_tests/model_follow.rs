@@ -1,0 +1,507 @@
+//! The model that comes back from Blender beside a drawing: offered when it comes and when it
+//! changes, drawn at the drawing's marks in one step, and by itself only when asked to.
+
+use super::block_files::folder;
+use super::{harness as plain_harness, *};
+use crate::commands::Command;
+use drift_core::{Annotation, AnnotationId, Constraint, MarkSet, ModelInk, ModelView};
+use drift_io::model::test_models::{boxed, obj_text};
+use drift_io::test_plan;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// An empty drawing with a section mark across it, saved in a folder of its own, and the experiment
+/// on. The file the model comes back in is given too.
+fn harness(test: &str) -> Option<(Harness<'static, DriftApp>, PathBuf, AnnotationId)> {
+    let mut h = plain_harness()?;
+    let dir = folder(test);
+    let app = h.state_mut();
+    app.model_views = true;
+    app.drawing.file.path = Some(dir.join("House.drift"));
+    let ed = &mut app.drawing.editor;
+    ed.doc.begin();
+    let mark = ed.doc.add_annotation(section(1000.0)).unwrap();
+    ed.commit("Mark");
+    Some((h, dir.join("House.drift-model.obj"), mark))
+}
+
+fn section(y: f64) -> Annotation {
+    Annotation::Section {
+        a: DVec2::new(-900.0, y),
+        b: DVec2::new(9000.0, y),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: None,
+        set: MarkSet::default(),
+    }
+}
+
+/// Two walls, the right one `wide` meters from the left, or only the left one; as the add-on
+/// writes them.
+fn walls(wide: Option<f64>) -> String {
+    let v = drift_core::DVec3::new;
+    let wall = |x: f64| boxed(v(x, 0.0, 0.0), v(x + 0.25, 4.0, 2.5));
+    let mut parts = vec![("Left", "Brick", wall(0.0))];
+    parts.extend(wide.map(|x| ("Right", "Brick", wall(x))));
+    let head = "# Drift model 1\n# source: House.drift\n# unit: m\n# up: Z\n";
+    format!("{head}{}", obj_text(&parts))
+}
+
+/// Write the model as if `later` seconds from now, and have it looked at.
+fn comes(h: &mut Harness<'_, DriftApp>, path: &Path, text: &str, later: u64) {
+    std::fs::write(path, text).unwrap();
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(later))
+        .unwrap();
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+}
+
+fn offered(h: &Harness<'_, DriftApp>) -> bool {
+    h.query_by_label("Update views").is_some()
+}
+
+fn views(h: &Harness<'_, DriftApp>) -> Vec<ModelView> {
+    let doc = &h.state().drawing.editor.doc;
+    doc.models().flat_map(|(_, m)| m.views.clone()).collect()
+}
+
+fn said(h: &Harness<'_, DriftApp>) -> (String, bool) {
+    let s = h.state().status.as_ref().unwrap();
+    (s.text.clone(), s.error)
+}
+
+/// A dimension between the outer sides of the two walls in the section.
+fn dimensioned(h: &mut Harness<'_, DriftApp>) -> drift_core::ConstraintId {
+    let v = views(h).remove(0);
+    let upright =
+        |c: &&drift_core::ModelCurve| c.ink == ModelInk::Cut && c.shape.bounds().size().x < 1e-6;
+    let mut upright: Vec<_> = v.curves.iter().filter(upright).collect();
+    upright.sort_by(|a, b| {
+        let x = |c: &drift_core::ModelCurve| c.shape.bounds().min.x;
+        x(a).total_cmp(&x(b))
+    });
+    let (first, last) = (upright[0].id.unwrap(), upright.last().unwrap().id.unwrap());
+    let ed = &mut h.state_mut().drawing.editor;
+    let point = ed.doc.get(first).unwrap().kind.points().next().unwrap();
+    ed.doc.begin();
+    let c = Constraint::PointLineDistance {
+        point,
+        line: last,
+        value: 1.0,
+    };
+    let id = ed.doc.add_constraint(c).unwrap();
+    ed.doc.set_driven(id, true).unwrap();
+    assert!(ed.commit("Dimension"));
+    id
+}
+
+fn read(h: &Harness<'_, DriftApp>, id: drift_core::ConstraintId) -> i64 {
+    h.state()
+        .drawing
+        .editor
+        .dimension_value(id)
+        .unwrap()
+        .round() as i64
+}
+
+#[test]
+fn a_model_that_comes_back_is_offered_and_drawn_at_the_marks_in_one_step() {
+    let Some((mut h, path, mark)) = harness("follow-flow") else {
+        return;
+    };
+    h.state_mut().look_at_model_now();
+    h.run();
+    assert!(!offered(&h), "there is no model");
+    let before = h.state().drawing.editor.doc.clone();
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    assert!(offered(&h));
+    save_png("drift_ui_model_follow_offer.png", &mut h);
+    assert_eq!(h.state().drawing.editor.doc, before, "only offered");
+    // A tool in the middle of something is ended first.
+    h.state_mut().set_tool(ToolKind::Line);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    assert!(!offered(&h));
+    let (text, error) = said(&h);
+    assert!(
+        text.starts_with("Drew a view of House.drift-model.obj") && !error,
+        "{text}"
+    );
+    let v = views(&h);
+    assert_eq!(v.len(), 1);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.doc.annotation(mark).unwrap().view(), v[0].view);
+    save_png("drift_ui_model_follow_drawn.png", &mut h);
+    // Changed there, the same view changes here, and what is on it.
+    let wide = dimensioned(&mut h);
+    assert_eq!(read(&h, wide), 5250);
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert!(offered(&h));
+    assert_eq!(read(&h, wide), 5250);
+    let before = h.state().drawing.editor.doc.clone();
+    h.get_by_label("Update views").click();
+    h.run_steps(4);
+    assert_eq!(read(&h, wide), 6250);
+    assert_eq!(views(&h).len(), 1);
+    // One undo has it back, and that is taken for an answer.
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(h.state().drawing.editor.doc, before);
+    h.state_mut().look_at_model_now();
+    h.run();
+    assert!(!offered(&h));
+    // The command does it all the same.
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert_eq!(read(&h, wide), 6250);
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert!(said(&h).0.contains("are as House.drift-model.obj has them"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn not_now_is_an_answer_until_something_changes() {
+    let Some((mut h, path, mark)) = harness("follow-later") else {
+        return;
+    };
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    h.get_by_label("Not now").click();
+    h.run_steps(4);
+    assert!(!offered(&h) && views(&h).is_empty());
+    h.state_mut().look_at_model_now();
+    h.run();
+    assert!(!offered(&h));
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert!(offered(&h));
+    h.get_by_label("Update views").click();
+    h.run_steps(4);
+    // A mark that moves asks for its view again.
+    let ed = &mut h.state_mut().drawing.editor;
+    let to = ed.doc.annotation(mark).unwrap().view();
+    let mut moved = section(9000.0);
+    *moved.links_mut()[0].0 = to;
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, moved).unwrap();
+    ed.commit("Move mark");
+    h.run_steps(4);
+    assert!(offered(&h));
+    // It is past the house now, with nothing before it: the view stays, and it is told why.
+    let was = views(&h);
+    h.get_by_label("Update views").click();
+    h.run_steps(4);
+    assert_eq!(views(&h), was);
+    let (text, error) = said(&h);
+    assert!(error && text.contains("nothing of the model"), "{text}");
+    assert!(!offered(&h));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn it_updates_by_itself_only_when_asked_to_and_only_what_loses_nothing() {
+    let Some((mut h, path, _)) = harness("follow-itself") else {
+        return;
+    };
+    assert!(!h.state().model_by_itself, "off unless asked for");
+    h.state_mut().model_by_itself = true;
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    assert!(!offered(&h));
+    assert_eq!(views(&h).len(), 1);
+    let wide = dimensioned(&mut h);
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert_eq!(read(&h, wide), 6250);
+    // Undone, it isn't done again.
+    h.state_mut().drawing.editor.undo();
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+    assert_eq!(read(&h, wide), 5250);
+    h.state_mut().drawing.editor.redo();
+    // The right wall is gone, and the dimension would go with it: that is asked.
+    comes(&mut h, &path, &walls(None), 3);
+    assert_eq!(read(&h, wide), 6250);
+    assert!(offered(&h));
+    let lost = "\u{2022} The dimension 6250 mm in the Section A view";
+    assert!(h.query_by_label(lost).is_some());
+    save_png("drift_ui_model_follow_loses.png", &mut h);
+    h.get_by_label("Update views").click();
+    h.run_steps(4);
+    assert_eq!(h.state().drawing.editor.dimension_value(wide), None);
+    // What couldn't be kept is listed until it is closed.
+    let lost = "The dimension 6250 mm in the Section A view";
+    assert!(h.query_by_label(lost).is_some());
+    save_png("drift_ui_model_follow_report.png", &mut h);
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(h.query_by_label(lost).is_none());
+    // Not in the middle of something of the user's: after it.
+    h.state_mut().drawing.editor.doc.begin();
+    let before = h.state().drawing.editor.doc.clone();
+    comes(&mut h, &path, &walls(Some(7.0)), 4);
+    assert_eq!(h.state().drawing.editor.doc, before);
+    h.state_mut().drawing.editor.doc.rollback();
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+    assert_eq!(views(&h)[0].hatches.len(), 2);
+    // The choice is kept for the next start.
+    let kept = h.state().view_prefs();
+    let Some(mut next) = plain_harness() else {
+        return;
+    };
+    next.state_mut().apply_view_prefs(&kept);
+    assert!(next.state().model_by_itself);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+fn move_mark(h: &mut Harness<'_, DriftApp>, mark: AnnotationId, y: f64) {
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut moved = section(y);
+    *moved.links_mut()[0].0 = ed.doc.annotation(mark).unwrap().view();
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, moved).unwrap();
+    ed.commit("Move mark");
+}
+
+/// Undone and redone past any number of updates it did by itself, the drawing is what it was.
+#[test]
+fn what_it_did_by_itself_can_be_undone_and_redone_throughout() {
+    let Some((mut h, path, mark)) = harness("follow-undo") else {
+        return;
+    };
+    h.state_mut().model_by_itself = true;
+    let mut states = vec![h.state().drawing.editor.doc.clone()];
+    let look = |h: &mut Harness<'_, DriftApp>| {
+        h.state_mut().look_at_model_now();
+        h.run_steps(4);
+    };
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    states.push(h.state().drawing.editor.doc.clone());
+    for (k, y) in [2000.0, 3000.0].into_iter().enumerate() {
+        move_mark(&mut h, mark, y);
+        states.push(h.state().drawing.editor.doc.clone());
+        // (Another file too, so what was drawn first was never of this one.)
+        comes(&mut h, &path, &walls(Some(6.0 + k as f64)), 2 + k as u64);
+        states.push(h.state().drawing.editor.doc.clone());
+    }
+    assert_eq!(views(&h)[0].mark.as_ref().unwrap().line[0].y, 3000.0);
+    let last = states.len() - 1;
+    for k in (0..last).rev() {
+        assert!(h.state_mut().drawing.editor.undo());
+        look(&mut h);
+        assert_eq!(h.state().drawing.editor.doc, states[k], "undone to {k}");
+    }
+    for (k, state) in states.iter().enumerate().skip(1) {
+        assert!(h.state_mut().drawing.editor.redo(), "{k}");
+        look(&mut h);
+        assert_eq!(&h.state().drawing.editor.doc, state, "redone to {k}");
+    }
+    // Drawing on from where it was undone to doesn't do it again either: it is offered.
+    for _ in 0..3 {
+        h.state_mut().drawing.editor.undo();
+        look(&mut h);
+    }
+    let was = views(&h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(DVec2::new(-5.0, -5.0));
+    ed.commit("Point");
+    look(&mut h);
+    assert_eq!(views(&h), was);
+    assert!(offered(&h));
+    assert!(
+        h.query_by_label("Not done by itself after an undo.")
+            .is_some()
+    );
+    // A mark moved after that is followed.
+    move_mark(&mut h, mark, 2500.0);
+    look(&mut h);
+    assert_eq!(views(&h)[0].mark.as_ref().unwrap().line[0].y, 2500.0);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A mark that can't be drawn is said to be once, not offered from then on.
+#[test]
+fn a_mark_with_nothing_to_draw_is_not_offered_again() {
+    let Some((mut h, path, mark)) = harness("follow-slant") else {
+        return;
+    };
+    let mut slants = section(1000.0);
+    if let Annotation::Section { b, via, label, .. } = &mut slants {
+        (*via, *b) = (vec![DVec2::new(1500.0, 1000.0)], DVec2::new(3000.0, 1900.0));
+        *label = "S".into();
+    }
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, slants).unwrap();
+    ed.doc.add_annotation(section(1000.0)).unwrap();
+    ed.commit("Marks");
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    let why = "Section S: no view of it was drawn: its line has a corner that isn't square";
+    assert!(!offered(&h) && h.query_by_label(why).is_some());
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    // Nor by itself, nor once the drawing is opened again; asked, it says why again.
+    let app = h.state_mut();
+    app.model_by_itself = true;
+    app.drawing.model_follow = Default::default();
+    app.look_at_model_now();
+    h.run_steps(4);
+    assert!(!offered(&h) && h.query_by_label(why).is_none());
+    let before = h.state().drawing.editor.doc.clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run_steps(4);
+    assert!(h.query_by_label(why).is_some());
+    assert!(h.query_by_label("The views are up to date").is_some());
+    assert_eq!(h.state().drawing.editor.doc, before);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// With an imported model's views in the drawing too, the command does those at the marks and
+/// goes on to the other's file.
+#[test]
+fn the_command_does_the_marks_views_beside_an_imported_models() {
+    let Some((mut h, path, _)) = harness("follow-both") else {
+        return;
+    };
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    let wide = dimensioned(&mut h);
+    // (Another of the drawing's curves, said to be an imported model's.)
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ends = [DVec2::ZERO, DVec2::new(50.0, 0.0)].map(|p| ed.doc.add_point(p));
+    let line = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    let mut other = ed.doc.models().next().unwrap().1.clone();
+    other.file = "bracket.stl".into();
+    other.views.truncate(1);
+    let v = &mut other.views[0];
+    (v.side, v.mark, v.view) = ("front".into(), None, None);
+    v.curves.truncate(1);
+    v.curves[0].id = Some(line);
+    v.hatches.clear();
+    ed.doc.add_model(other).unwrap();
+    ed.commit("Import");
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    h.get_by_label("Not now").click();
+    h.run_steps(4);
+    assert_eq!(read(&h, wide), 5250);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    assert_eq!(read(&h, wide), 6250);
+    assert!(
+        h.state().picking.is_some(),
+        "and the other's file is asked for"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Marks that all point at views of the user's: nothing is drawn, and that is said.
+#[test]
+fn with_no_mark_to_draw_at_it_says_why() {
+    let Some((mut h, path, mark)) = harness("follow-linked") else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let frame = drift_core::Bounds::from_center_half_size(DVec2::ZERO, DVec2::splat(500.0));
+    let own = ed.doc.add_view(drift_core::View::new("Mine", frame, 1.0));
+    let mut linked = section(1000.0);
+    *linked.links_mut()[0].0 = Some(own);
+    ed.doc.set_annotation(mark, linked).unwrap();
+    ed.commit("Make view");
+    let why = "Section A points at the view \u{201c}Mine\u{201d} already";
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    assert!(!offered(&h));
+    assert!(said(&h).0.contains(why), "{:?}", said(&h));
+    // Once; and again when asked.
+    h.state_mut().status = None;
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert!(h.state().status.is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert!(said(&h).0.contains(why) && said(&h).0.contains("in the Inspector"));
+    // Without a mark at all, that is what it says.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    ed.commit("Delete mark");
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert!(said(&h).0.contains("no section or elevation mark"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_broken_file_changes_nothing_and_is_said_once() {
+    let Some((mut h, path, _)) = harness("follow-broken") else {
+        return;
+    };
+    let whole = walls(Some(5.0));
+    let before = h.state().drawing.editor.doc.clone();
+    // (Cut off in the middle of a vertex.)
+    let half = &whole[..whole.rfind("v ").unwrap() + 5];
+    for (k, text) in [half, "", "o Wall\nf 1 2 3\n", "# Drift model 9\n"]
+        .iter()
+        .enumerate()
+    {
+        comes(&mut h, &path, text, k as u64 + 1);
+        assert!(!offered(&h));
+        let (text, error) = said(&h);
+        assert!(error && text.contains("can\u{2019}t be used"), "{text}");
+        h.state_mut().status = None;
+        h.state_mut().look_at_model_now();
+        h.run();
+        assert!(h.state().status.is_none(), "said once");
+    }
+    assert_eq!(h.state().drawing.editor.doc, before);
+    comes(&mut h, &path, &whole, 9);
+    assert!(offered(&h));
+    // Gone, there is nothing to offer.
+    std::fs::remove_file(&path).unwrap();
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+    assert!(!offered(&h));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn with_the_experiment_off_it_is_said_once_where_to_turn_it_on() {
+    let Some((mut h, path, _)) = harness("follow-off") else {
+        return;
+    };
+    h.state_mut().model_views = false;
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    assert!(!offered(&h));
+    assert!(said(&h).0.contains("Preferences \u{2192} Experimental"));
+    h.state_mut().status = None;
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert!(h.state().status.is_none());
+    h.state_mut().model_views = true;
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+    assert!(offered(&h));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Imported by hand, the add-on's file is asked neither its unit nor which way is up.
+#[test]
+fn the_add_ons_file_says_its_unit_and_way_up_to_an_import_too() {
+    let Some((mut h, ..)) = harness("follow-import") else {
+        return;
+    };
+    let now = h.ctx.input(|i| i.time);
+    let app = h.state_mut();
+    app.begin_model("Plan.drift-model.obj", test_plan::MODEL, None, now);
+    let options = &app.pending_model.as_ref().unwrap().options;
+    assert_eq!(options.unit_mm, 1000.0);
+    assert_eq!(options.turn, drift_io::model::Turn::NONE);
+    h.run_steps(8);
+    assert!(h.query_by_label("Meters, as the file says").is_some());
+}

@@ -45,6 +45,16 @@ impl Drawing {
         self.trace_cache = None;
         self.finished_preview = None;
     }
+
+    /// More fonts have become available: have all that is kept of what was drawn made again.
+    /// (The drawing is the same, so nothing else says that it is out of date.)
+    pub(crate) fn fonts_arrived(&mut self) {
+        self.editor.fonts_arrived();
+        self.sketch_items = Default::default();
+        self.preview_cache = None;
+        self.trace_cache = None;
+        self.finished_preview = None;
+    }
 }
 
 impl DriftApp {

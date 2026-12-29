@@ -585,3 +585,44 @@ fn the_simplify_panel_offers_reduce_to_outline_of_what_it_simplified() {
     run(&mut h, Command::Undo);
     assert_eq!(curves(&h), simplified);
 }
+
+#[test]
+fn the_outline_panel_says_how_much_detail_stays() {
+    let Some(mut h) = harness() else { return };
+    ribbed_shade(&mut h);
+    run(&mut h, Command::ZoomToFit);
+    let all = curves(&h);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    run(&mut h, Command::ReduceToOutline);
+    // The usual detail: the cross in the square goes with the ribs.
+    assert_eq!(curves(&h), 5 + 4);
+    let review = h.state().outline_review().expect("the panel is open");
+    assert_eq!(review.detail, drift_edit::outline::DETAIL);
+    assert!(h.query_by_label("45 closed areas made 3.").is_some());
+    assert!(h.query_by_label("areas over 2%").is_some());
+    // More detail kept: the cross's triangles are a hundredth of the whole each and stay;
+    // the ribs are thin, and go whatever the detail. Still one step.
+    let now = h.ctx.input(|i| i.time);
+    h.state_mut().reduce_again(0.005, now);
+    h.run();
+    assert_eq!(curves(&h), 5 + 6);
+    assert_eq!(h.state().outline_review().unwrap().detail, 0.005);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert!(h.query_by_label("areas over 0.5%").is_some());
+    // Reset: the usual again.
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(curves(&h), 5 + 4);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    // As drawn: everything back, no step, the panel closed.
+    h.get_by_label("Use as drawn").click();
+    h.run();
+    assert_eq!(curves(&h), all);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
+    assert!(h.state().outline_review().is_none());
+    // Anything else done to the drawing closes it.
+    run(&mut h, Command::ReduceToOutline);
+    assert!(h.state().outline_review().is_some());
+    run(&mut h, Command::Undo);
+    assert!(h.state().outline_review().is_none());
+}

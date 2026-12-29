@@ -149,7 +149,10 @@ OUTLINE) is for a thing drawn in more detail than a block wants, such as a light
 every rib of its shade: it leaves the picked curves, or the whole drawing, as their silhouette
 and the lines between their large parts. Closed areas smaller than a fiftieth of the whole, or
 long and thin, become one with their neighbours, and loose strokes go unless they are long. It
-removes drawn detail, as an undo step of its own; Simplify first, so that outlines are closed. Curves become one only on the same layer with the same look, line kind, group and
+removes drawn detail, as an undo step of its own; Simplify first, so that outlines are closed.
+Its panel has a **Detail** slider, from only the largest parts (areas over a fifth of the whole)
+to nearly everything (areas over a two-hundredth): let it go and the drawing follows, still as
+one undo step. **Reset** is the usual, **Keep** closes the panel, **Use as drawn** undoes it. Curves become one only on the same layer with the same look, line kind, group and
 shape. A curve with a relation, dimension or note on it, a wall, an array, an offset, and
 anything on a locked or hidden layer is left as it is. The status bar says what was done and
 how far anything moved. A coarse polygon (fewer than 16 sides to a turn) stays a polygon, and

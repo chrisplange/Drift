@@ -11,11 +11,13 @@
 //! otherwise the curve that is as far from one side as from the other (a parabola for a
 //! straight run into an arc).
 
+use std::collections::BTreeSet;
+
 use drift_core::{DVec2, Document, EntityId, Shape, Side, tolerance};
 
 use crate::intersect::line_line;
 use crate::offset::OffsetError;
-use crate::offsets::{OFFSET_FIT, OffsetPiece, piece_end, pieces};
+use crate::offsets::{OFFSET_FIT, OffsetPiece, crosses_itself, piece_end, pieces_cut};
 
 mod profile;
 #[cfg(test)]
@@ -129,8 +131,20 @@ impl std::fmt::Display for SweepError {
     }
 }
 
+/// The path a sweep follows.
+struct Path<'a> {
+    doc: &'a Document,
+    chain: &'a [(EntityId, bool)],
+    /// The chain's curves, each with whether travel runs as it is stored.
+    sides: Vec<(Shape, bool)>,
+    closed: bool,
+    /// Whether it turns after each curve (not after an open path's last).
+    bends: Vec<bool>,
+}
+
 /// One profile line along the whole chain.
 struct Run {
+    line: u16,
     /// Its signed distance from the chain (positive = left of travel).
     d: f64,
     pieces: Vec<SweepPiece>,
@@ -177,14 +191,40 @@ pub fn sweep(
             a.perp_dot(b).atan2(a.dot(b)).abs() > SMOOTH
         })
         .collect();
+    let path = Path {
+        doc,
+        chain,
+        sides: path,
+        closed,
+        bends,
+    };
+    let make = |line: u16, d: f64, cut: &BTreeSet<usize>| {
+        run(&path, line, d, cut).map_err(|why| SweepError::Line { distance: d, why })
+    };
     let mut runs = Vec::with_capacity(lines.len());
     for (line, x) in lines.iter().enumerate() {
         let x = if settings.flip { lo + hi - x } else { *x };
         let d = settings.side.sign() * (settings.reveal + x);
-        let run = run(doc, chain, &path, closed, &bends, line as u16, d)
-            .map_err(|why| SweepError::Line { distance: d, why })?;
-        runs.push(run);
+        runs.push(make(line as u16, d, &BTreeSet::new())?);
     }
+    // Whether a corner's sides are carried on is settled line by line, by how far out each is.
+    // One moulding turns one way: where any line to one side of the path is, all are.
+    for left in [false, true] {
+        let here = |r: &Run| r.d.abs() > tolerance::TINY_MM && (r.d > 0.0) == left;
+        let met = |k: usize, carried: bool| {
+            let mut corners = runs.iter().filter(|r| here(r)).filter_map(|r| r.corners[k]);
+            corners.any(|(_, c)| c == carried)
+        };
+        let mixed: BTreeSet<usize> = (0..n).filter(|k| met(*k, true) && met(*k, false)).collect();
+        if !mixed.is_empty() {
+            for r in runs.iter_mut().filter(|r| here(r)) {
+                *r = make(r.line, r.d, &mixed)?;
+            }
+        }
+    }
+    let Path {
+        sides: path, bends, ..
+    } = path;
     let mut out: Vec<SweepPiece> = runs.iter().flat_map(|r| r.pieces.clone()).collect();
     runs.sort_by(|a, b| a.d.total_cmp(&b.d));
     if settings.mitres {
@@ -235,19 +275,20 @@ fn travel((shape, forward): &(Shape, bool)) -> Shape {
 }
 
 /// One profile line at signed distance `d` along the chain, its opened corners carried on to
-/// the mitre.
-fn run(
-    doc: &Document,
-    chain: &[(EntityId, bool)],
-    path: &[(Shape, bool)],
-    closed: bool,
-    bends: &[bool],
-    line: u16,
-    d: f64,
-) -> Result<Run, OffsetError> {
+/// the mitre (those after the curves `cut` though its pieces would meet).
+fn run(path: &Path, line: u16, d: f64, cut: &BTreeSet<usize>) -> Result<Run, OffsetError> {
+    let Path {
+        doc,
+        chain,
+        sides,
+        closed,
+        bends,
+    } = path;
+    let closed = *closed;
     // (On the path itself, its own curves: nothing to fit, or to go wrong.)
     let mut made = if d.abs() <= tolerance::TINY_MM {
-        path.iter()
+        sides
+            .iter()
             .enumerate()
             .map(|(source, side)| OffsetPiece {
                 shape: travel(side),
@@ -257,7 +298,7 @@ fn run(
             })
             .collect()
     } else {
-        pieces(doc, chain, closed, d)?
+        pieces_cut(doc, chain, closed, d, cut)?
     };
     let mut out: Vec<SweepPiece> = Vec::with_capacity(made.len());
     let mut corners: Vec<Option<(DVec2, bool)>> = vec![None; chain.len()];
@@ -349,7 +390,16 @@ fn run(
             corners[p.source].get_or_insert((at, false));
         }
     }
+    // (The offsets were looked at with their corners cut, short of where they now reach.)
+    if made.iter().any(|p| p.bridge) {
+        let run: Vec<(Shape, bool)> = out.iter().map(|p| (p.shape, p.forward)).collect();
+        let own: Vec<(Shape, bool)> = sides.iter().map(|s| (travel(s), s.1)).collect();
+        if crosses_itself(&run, closed) && !crosses_itself(&own, closed) {
+            return Err(OffsetError::TooLarge);
+        }
+    }
     Ok(Run {
+        line,
         d,
         pieces: out,
         corners,

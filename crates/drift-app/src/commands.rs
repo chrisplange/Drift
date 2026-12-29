@@ -91,6 +91,8 @@ pub(crate) enum Command {
     SelectOverlapping,
     Simplify,
     SimplifyOriginal,
+    /// Reduce the picked curves, or the whole drawing, to their outline.
+    ReduceToOutline,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -2043,6 +2045,19 @@ fn table() -> Vec<Spec> {
              so every difference can be seen. It shows until the drawing changes again",
         )
         .words("simplify before compare difference overlay ghost changed"),
+        Spec::new(
+            "edit.reduce_to_outline",
+            C::Edit,
+            K::ReduceToOutline,
+            "Reduce to outline",
+            "Leave the picked curves, or the whole drawing if nothing is picked, as their \
+             silhouette and the lines between their large parts: for a thing drawn in more \
+             detail than a block wants (every rib of a shade, a mesh). Small and thin closed \
+             areas become one with their neighbours and loose strokes go. It removes drawn \
+             detail; one undo step. Simplify first, so that outlines are closed",
+        )
+        .aliases(&["OUTLINE"])
+        .words("silhouette simplify block detail ribs texture manufacturer clean fewer lines"),
         Spec::new(
             "edit.select_similar",
             C::Edit,

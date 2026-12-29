@@ -593,3 +593,138 @@ fn a_block_gives_the_lines_of_its_solid_curves_that_show() {
     ];
     assert_eq!(block_lines(&items), [0., 60.]);
 }
+
+// ----- Found by trying to break it --------------------------------------------------------------
+
+#[test]
+fn an_ogee_of_quarter_rounds_shows_no_line_where_it_stands_upright() {
+    // (Their ends differ by a rounding error, which is a long way down where they are upright.)
+    for (x, r) in [(1006.7, 22.4), (44.9, 22.9)] {
+        let ogee = [
+            Shape::Arc {
+                center: v(x, 0.),
+                radius: r,
+                start: 0.0,
+                sweep: FRAC_PI_2,
+            },
+            Shape::Arc {
+                center: v(x + 2.0 * r, 0.),
+                radius: r,
+                start: PI,
+                sweep: FRAC_PI_2,
+            },
+        ];
+        assert_lines(&ogee, &[x, x + 2.0 * r]);
+    }
+}
+
+#[test]
+fn a_pen_curve_that_crosses_itself_shows_the_crossing() {
+    let looped = [Shape::Bezier {
+        p: [v(0., 20.), v(30., -10.), v(-10., -10.), v(20., 20.)],
+    }];
+    assert_lines(&looped, &[0., 10., 20.]);
+}
+
+#[test]
+fn an_elliptical_head_has_a_clean_mitre_on_both_sides() {
+    let mut doc = Document::new();
+    let [a, b, c, o, major, minor] = [
+        (0., 0.),
+        (0., 2050.),
+        (800., 2050.),
+        (400., 1900.),
+        (900., 1900.),
+        (400., 2150.),
+    ]
+    .map(|p| doc.add_point(v(p.0, p.1)));
+    let jamb = doc.add_line(a, b).unwrap();
+    let head = doc.add_ellipse_arc(o, major, minor, c, b).unwrap();
+    for side in [Side::Left, Side::Right] {
+        let settings = Settings {
+            side,
+            ..Settings::default()
+        };
+        let out = sweep_on(&doc, jamb, &CASING, &settings);
+        assert_on_mitre(&out, 0);
+        let mitre = mitres(&out, 0);
+        assert!(mitre.len() <= 3, "{} pieces", mitre.len());
+        // As far from the jamb as from the head, where it closes.
+        if side == Side::Right {
+            for m in &mitre {
+                let p = m.point_at(0.5);
+                let off = p.x - crate::distance(&doc.shape(head).unwrap(), p);
+                assert!(off.abs() < 0.1, "{off} at {p}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_segmental_head_is_cased_alike_whichever_way_its_jambs_were_drawn() {
+    for side in [Side::Left, Side::Right] {
+        let mut doc = Document::new();
+        let [a, b, c, d] =
+            [(0., 0.), (0., 2000.), (800., 2000.), (800., 0.)].map(|p| doc.add_point(v(p.0, p.1)));
+        let center = doc.add_point(v(400., 1700.));
+        let jamb = doc.add_line(b, a).unwrap();
+        doc.add_arc(center, c, b).unwrap();
+        doc.add_line(c, d).unwrap();
+        let settings = Settings {
+            side,
+            ..Settings::default()
+        };
+        let out = sweep_on(&doc, jamb, &CASING, &settings);
+        for after in [0, 1] {
+            assert_on_mitre(&out, after);
+            assert_eq!(mitres(&out, after).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn every_line_of_a_corner_is_carried_on_where_any_is() {
+    // Two arcs bending opposite ways: near in, their offsets would still meet by growing.
+    let mut doc = Document::new();
+    let [a, b, c, c1, c2] = [
+        (0., 0.),
+        (670., -150.),
+        (1130., 520.),
+        (375., 311. / 3.),
+        (3236. / 3., 187. / 3.),
+    ]
+    .map(|p| doc.add_point(v(p.0, p.1)));
+    let on = doc.add_arc(c1, a, b).unwrap();
+    doc.add_arc(c2, c, b).unwrap();
+    let right = Settings {
+        side: Side::Right,
+        ..Settings::default()
+    };
+    let out = sweep_on(&doc, on, &[0., 23., 34., 70., 76.], &right);
+    assert_on_mitre(&out, 0);
+    assert!(matches!(mitres(&out, 0)[..], [Shape::Line { .. }]));
+}
+
+#[test]
+fn trim_carried_on_across_itself_is_too_wide() {
+    // The path comes back 200 above a corner whose trim is carried on past it.
+    let mut doc = Document::new();
+    let p = [
+        (0., 0.),
+        (0., 500.),
+        (800., 500.),
+        (800., 700.),
+        (-200., 700.),
+    ]
+    .map(|p| doc.add_point(v(p.0, p.1)));
+    let center = doc.add_point(v(400., 900.));
+    let on = doc.add_line(p[0], p[1]).unwrap();
+    doc.add_arc(center, p[1], p[2]).unwrap();
+    doc.add_line(p[2], p[3]).unwrap();
+    doc.add_line(p[3], p[4]).unwrap();
+    let (chain, closed) = chain_through(&doc, on);
+    let s = Settings::default();
+    let e = sweep(&doc, &chain, closed, &[0., 60.], &s).unwrap_err();
+    assert_eq!(e.to_string(), "the trim is too wide for the path");
+    assert!(sweep(&doc, &chain, closed, &[0., 40.], &s).is_ok());
+}

@@ -1039,6 +1039,8 @@ pub struct DriftApp {
     /// Whether it's drawn by hand, and how.
     png_by_hand: bool,
     png_sketch_style: agent::sketch::SketchStyle,
+    /// How heavy its lines are beside the drawing's own.
+    png_weights: agent::raster::LineWeights,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
     /// Its tick for the sheets as layouts.
@@ -1357,6 +1359,7 @@ impl DriftApp {
             png_ground: Default::default(),
             png_by_hand: false,
             png_sketch_style: Default::default(),
+            png_weights: Default::default(),
             cad_dialog: false,
             cad_sheets: true,
             export_note: None,

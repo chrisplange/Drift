@@ -131,13 +131,16 @@ pub struct Scope {
     pub fills: BTreeSet<drift_core::FillId>,
     pub dimensions: BTreeSet<drift_core::ConstraintId>,
     pub annotations: BTreeSet<drift_core::AnnotationId>,
+    /// The fills of joined walls only some of which are picked: drawn without the rest's part.
+    pub cut: BTreeSet<drift_core::FillId>,
 }
 
 impl Scope {
     /// The editor's pick, with `dimension` (the app's picked one); `None` when nothing is
     /// picked.
     pub fn of_selection(ed: &Editor, dimension: Option<drift_core::ConstraintId>) -> Option<Scope> {
-        let scope = Scope {
+        let mut scope = Scope {
+            cut: BTreeSet::new(),
             entities: ed
                 .doc
                 .defining_points(ed.selection.iter().copied())
@@ -162,6 +165,7 @@ impl Scope {
                 .collect(),
             annotations: ed.picked_notes().into_iter().collect(),
         };
+        scope.take_walls(ed);
         let empty = scope.entities.is_empty()
             && scope.instances.is_empty()
             && scope.texts.is_empty()
@@ -169,6 +173,46 @@ impl Scope {
             && scope.dimensions.is_empty()
             && scope.annotations.is_empty();
         (!empty).then_some(scope)
+    }
+
+    /// What the picked walls are drawn as: a wall is picked by its centreline, which doesn't
+    /// print, so its faces, its openings' symbols and its fill are taken with it. Walls joined
+    /// to it that aren't picked keep their part of a shared fill out.
+    fn take_walls(&mut self, ed: &Editor) {
+        let doc = &ed.doc;
+        let walls = ed.selected_walls();
+        if walls.is_empty() {
+            return;
+        }
+        for wall in walls.iter().filter_map(|id| doc.wall(*id)) {
+            self.entities.extend(wall.made.entities());
+        }
+        for (_, o) in doc.openings().filter(|(_, o)| walls.contains(&o.wall)) {
+            self.entities.extend(o.made.entities());
+        }
+        for fill in doc.walls().flat_map(|(_, w)| w.made.fills.values()) {
+            let Some((outer, holes)) = doc.poche_outline(*fill) else {
+                continue;
+            };
+            let paths = std::iter::once(&outer).chain(&holes);
+            let curves = paths.filter_map(|p| doc.path(*p)).flat_map(|p| &p.curves);
+            let (mut some, mut all) = (false, true);
+            for c in curves {
+                let is = self.entities.contains(c);
+                some |= is;
+                all &= is;
+            }
+            if some && all {
+                self.fills.insert(*fill);
+            } else if some {
+                self.cut.insert(*fill);
+            }
+        }
+    }
+
+    /// Whether fill `id` is drawn, whole or in part.
+    fn fill(&self, id: drift_core::FillId) -> bool {
+        self.fills.contains(&id) || self.cut.contains(&id)
     }
 
     /// Whether a dimension or annotation on `entities` is drawn: it is picked, or on picked
@@ -817,7 +861,7 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
     for (k, g) in stack.groups.iter().enumerate() {
         match g.fill {
             Some(FillRef::Fill(id)) => {
-                if s.only.is_none_or(|o| o.fills.contains(&id))
+                if s.only.is_none_or(|o| o.fill(id))
                     && let (Some(f), Some(shape)) = (ed.doc.fill(id), shapes.get(&id))
                 {
                     own_fill(ed, patterns, s, (id, f), &shape.region, d);
@@ -949,7 +993,7 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
     // fills between the two.
     for id in order
         .iter()
-        .filter(|id| s.only.is_none_or(|o| o.fills.contains(id)))
+        .filter(|id| s.only.is_none_or(|o| o.fill(**id)))
     {
         if let (Some(f), Some(shape)) = (ed.doc.fill(*id), shapes.get(id)) {
             own_fill(ed, patterns, s, (*id, f), &shape.region, d);
@@ -989,16 +1033,15 @@ fn own_fill(
         return;
     }
     let look = s.thing(|l| l.fills.get(&id));
-    let left = s.out.cuts(id).then(|| {
+    // (Of joined walls picked in part, what isn't picked is as good as hidden.)
+    let cut = s.only.is_some_and(|o| o.cut.contains(&id));
+    let hides = |e| s.out.hides(e) || (cut && s.only.is_some_and(|o| !o.entities.contains(&e)));
+    let left = (cut || s.out.cuts(id)).then(|| {
         let (outer, holes) = ed.doc.poche_outline(id)?;
         let faces = drift_geom::walls::regen::faces(&ed.doc);
-        drift_geom::walls::regen::poche_without(
-            &ed.doc,
-            (outer, &holes),
-            region,
-            &|e| s.out.hides(e),
-            &|e| faces.get(&e).copied(),
-        )
+        drift_geom::walls::regen::poche_without(&ed.doc, (outer, &holes), region, &hides, &|e| {
+            faces.get(&e).copied()
+        })
     });
     let from = d.items.len();
     match left.flatten() {
@@ -2077,6 +2120,61 @@ fn sheet_with(
     // The drawing's own font, for everything measured and written from here on.
     d.font = ed.drawing_font();
     drift_draft::font::set_drawing_font(d.font.clone());
+    views_onto(ed, sheet, views, draw, &mut d);
+    let views_end = d.items.len();
+    let imperial = !ed.doc.units().length.is_metric();
+    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
+    // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
+    let logo = Some(ed.doc.logo())
+        .filter(|svg| !svg.is_empty())
+        .and_then(|svg| drift_draft::logo::parse(svg).ok());
+    let scale = drift_core::sheets::scale_text(views.iter().map(|v| v.scale), imperial);
+    let shown = ed.doc.with_shown_revisions(sheet);
+    drift_draft::sheet::draw_frame(
+        &shown,
+        ed.doc.project(),
+        &scale,
+        number,
+        logo.as_ref(),
+        &mut d,
+    );
+    let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
+    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, &[]);
+    sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
+    // The rest in the sheet's colours: what the preview shows is what prints.
+    d.set_colours_after(views_end, sheet.colours);
+    d.fade_halftones();
+    d
+}
+
+/// Views of a sheet by themselves, as the sheet has them and where it has them (paper mm):
+/// each cropped to its frame, with its callouts, in its colours; without its title or border,
+/// the sheet's frame and title block, or the sheet's own annotations. For a picture of a view.
+pub fn views_drawing(
+    ed: &mut Editor,
+    patterns: &PatternLibrary,
+    painter: &egui::Painter,
+    sheet: &Sheet,
+    views: &[PlacedView],
+) -> Drawing {
+    let mut d = Drawing::new(sheet.size());
+    d.font = ed.drawing_font();
+    drift_draft::font::set_drawing_font(d.font.clone());
+    let draw: &mut DrawView = &mut |ed, s, _, d| view(ed, patterns, painter, s, d);
+    views_onto(ed, sheet, views, draw, &mut d);
+    d.fade_halftones();
+    d.crop_to_windows();
+    d
+}
+
+/// Each of `views` onto a sheet's page, as `draw` draws it (see [`sheet_with`]).
+fn views_onto(
+    ed: &mut Editor,
+    sheet: &Sheet,
+    views: &[PlacedView],
+    draw: &mut DrawView,
+    d: &mut Drawing,
+) {
     for (i, v) in views.iter().enumerate() {
         let frame = v.frame.bounds();
         let first = d.items.len();
@@ -2137,7 +2235,7 @@ fn sheet_with(
             grids: Some(&cut),
             ..space
         };
-        draw(ed, &space, (i, papered), &mut d);
+        draw(ed, &space, (i, papered), d);
         if v.is_round() {
             d.push(
                 drift_draft::sheet::FRAME_LAYER,
@@ -2146,7 +2244,7 @@ fn sheet_with(
             );
         }
         let callouts = ed.doc.detail_callouts(sheet, v);
-        drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
+        drift_draft::sheet::draw_callouts(v, &callouts, d);
         // In its own colours, or the sheet's; and all of it in halftone, if it is.
         let its = d.items.get_mut(first..).unwrap_or_default();
         drift_draft::page::recolour(its, v.colours.unwrap_or(sheet.colours));
@@ -2154,30 +2252,6 @@ fn sheet_with(
             item.pen.halftone = true;
         }
     }
-    let views_end = d.items.len();
-    let imperial = !ed.doc.units().length.is_metric();
-    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
-    // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
-    let logo = Some(ed.doc.logo())
-        .filter(|svg| !svg.is_empty())
-        .and_then(|svg| drift_draft::logo::parse(svg).ok());
-    let scale = drift_core::sheets::scale_text(views.iter().map(|v| v.scale), imperial);
-    let shown = ed.doc.with_shown_revisions(sheet);
-    drift_draft::sheet::draw_frame(
-        &shown,
-        ed.doc.project(),
-        &scale,
-        number,
-        logo.as_ref(),
-        &mut d,
-    );
-    let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
-    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, &[]);
-    sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
-    // The rest in the sheet's colours: what the preview shows is what prints.
-    d.set_colours_after(views_end, sheet.colours);
-    d.fade_halftones();
-    d
 }
 
 /// Run `f` (something that prints or exports the drawing) on the drawing as if a block
@@ -5352,6 +5426,110 @@ mod tests {
             let write = |ed| cad_file(ed, &patterns, &painter(), format).unwrap();
             assert!(write(&mut was) == write(&mut now), "{format:?}");
         }
+    }
+
+    /// The area (mm²) of what is filled on a model page.
+    fn filled_area(d: &Drawing) -> f64 {
+        let tri = |t: &[DVec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() * 0.5;
+        let of = |i: &Item| match &i.prim {
+            Prim::Fill {
+                triangles,
+                mask: false,
+                ..
+            } => triangles.iter().map(tri).sum(),
+            _ => 0.0,
+        };
+        d.items.iter().map(of).sum()
+    }
+
+    #[test]
+    fn a_picked_wall_is_exported_with_its_faces_its_door_and_its_fill() {
+        let (doc, walls, _) = corner();
+        let centre = |ed: &Editor, w| ed.wall_curves(w);
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let painter = painter();
+        let page = |ed: &mut Editor| {
+            let only = Scope::of_selection(ed, None);
+            model_page(ed, &patterns, &painter, only.as_ref(), false)
+        };
+        let whole = page(&mut ed);
+        let lines = |d: &Drawing| {
+            let is = |i: &&Item| !matches!(i.prim, Prim::Fill { .. });
+            d.items.iter().filter(is).count()
+        };
+        assert!(lines(&whole) > 0 && filled_area(&whole) > 0.0);
+        // Both walls picked (by their centrelines, which don't print): all of it.
+        ed.selection = walls.iter().flat_map(|w| centre(&ed, *w)).collect();
+        let both = page(&mut ed);
+        assert_eq!(lines(&both), lines(&whole));
+        assert!((filled_area(&both) - filled_area(&whole)).abs() < 1.0);
+        assert_eq!(both.size, whole.size);
+        // The one without the door: its faces, and its part of the fill they share, square
+        // to the mitre.
+        ed.selection = centre(&ed, walls[1]).into_iter().collect();
+        let one = page(&mut ed);
+        assert!(
+            lines(&one) > 0 && lines(&one) < lines(&whole),
+            "{}",
+            lines(&one)
+        );
+        let left = filled_area(&one);
+        assert!((left - 200.0 * 3000.0).abs() < 1.0, "{left}");
+        assert!(one.size.x < 1000.0 && one.size.y > 2900.0, "{}", one.size);
+        // The one with it: the door's symbol comes along.
+        ed.selection = centre(&ed, walls[0]).into_iter().collect();
+        let other = page(&mut ed);
+        assert!(
+            lines(&other) > lines(&one),
+            "{} {}",
+            lines(&other),
+            lines(&one)
+        );
+        assert!(other.size.x > 3900.0, "{}", other.size);
+    }
+
+    #[test]
+    fn views_by_themselves_are_as_their_sheet_has_them_without_the_sheet() {
+        let (doc, ..) = corner();
+        let crop = Bounds {
+            min: DVec2::new(-500.0, -1500.0),
+            max: DVec2::new(4500.0, 3500.0),
+        };
+        let mut doc = doc;
+        let mut sheet = Sheet::new("A-101");
+        for x in [100.0, 260.0] {
+            let id = doc.add_view(View::new("Plan", crop, crop.size().x / 120.0));
+            sheet
+                .viewports
+                .push(Viewport::new(id, DVec2::new(x, 150.0)));
+        }
+        doc.add_sheet(sheet.clone());
+        let views = doc.placed_views(&sheet);
+        let frames = [0, 1].map(|k| views[k].frame.bounds());
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let whole = sheet_drawing(&mut ed, &patterns, &painter(), &sheet, &views, (1, 1));
+        let one = views_drawing(&mut ed, &patterns, &painter(), &sheet, &views[1..]);
+        // Everything of the second view, where the sheet has it, and nothing else: no title,
+        // no title block, nothing of the first.
+        assert_eq!(through(&one, frames[1]), through(&whole, frames[1]));
+        assert!(through(&one, frames[1]) > 0);
+        assert_eq!(through(&one, frames[0]), 0);
+        assert!(
+            !one.items
+                .iter()
+                .any(|i| matches!(i.prim, Prim::Text { .. }))
+        );
+        assert!(
+            whole
+                .items
+                .iter()
+                .any(|i| matches!(i.prim, Prim::Text { .. }))
+        );
+        let b = one.bounds();
+        let (f, near) = (frames[1], DVec2::splat(0.2));
+        assert!((f.min - near).cmple(b.min).all() && (f.max + near).cmpge(b.max).all());
     }
 
     #[test]

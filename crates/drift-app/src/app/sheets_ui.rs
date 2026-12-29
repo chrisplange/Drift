@@ -1309,6 +1309,14 @@ impl DriftApp {
         self.png_by_hand.then_some(self.png_sketch_style)
     }
 
+    /// How Export PNG draws the picture's lines: by hand or not, and how heavy.
+    pub(crate) fn png_lines(&self) -> crate::agent::raster::Lines {
+        crate::agent::raster::Lines {
+            sketch: self.png_sketch(),
+            weights: self.png_weights,
+        }
+    }
+
     /// How big Export PNG makes the picture, from its choices.
     pub(crate) fn png_size(&self) -> PngSize {
         match self.png_mode {
@@ -1327,21 +1335,72 @@ impl DriftApp {
         painter: &egui::Painter,
         whole: bool,
     ) -> Option<Result<Vec<u8>, String>> {
-        let d = self.model_page_of(painter, whole)?;
-        let n = self.drawing.editor.doc.draft_style().scale;
+        let (d, n) = self.png_page(painter, whole)?;
         Some(crate::agent::raster::model_png(
             &d,
             n,
             self.png_size(),
             self.png_ground,
-            self.png_sketch(),
+            self.png_lines(),
         ))
+    }
+
+    /// The views picked on the sheet shown, by themselves on its paper (see
+    /// [`crate::output::views_drawing`]). `None` off a sheet, with no view picked, or when
+    /// they draw nothing.
+    pub(crate) fn picked_views_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
+        if !self.drawing.view.sheet_preview {
+            return None;
+        }
+        let sheet = self
+            .drawing
+            .editor
+            .doc
+            .sheet(self.current_sheet()?)?
+            .clone();
+        let picked = self.picked_views(&sheet);
+        let views: Vec<PlacedView> = (self.drawing.editor.doc.placed_views(&sheet).into_iter())
+            .enumerate()
+            .filter(|(i, _)| picked.contains(i))
+            .map(|(_, v)| v)
+            .collect();
+        if views.is_empty() {
+            return None;
+        }
+        self.sync_patterns();
+        let ed = self.drawing.finished_for_preview();
+        let d = crate::output::views_drawing(ed, &self.hatch_patterns, painter, &sheet, &views);
+        let d = d.fitted(crate::output::MODEL_MARGIN);
+        // (Something other than the paper under each view.)
+        let drawn = |i: &drift_draft::page::Item| {
+            !matches!(i.prim, drift_draft::page::Prim::Fill { mask: true, .. })
+        };
+        d.items.iter().any(drawn).then_some(d)
+    }
+
+    /// What Export PNG and Copy as PNG make a picture of, and the scale it is for: the views
+    /// picked on the sheet shown (on its paper, 1 : 1), else the selection, else (or with
+    /// `whole`) everything that prints. `None` when nothing prints.
+    pub(crate) fn png_page(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+    ) -> Option<(Drawing, f64)> {
+        if !whole && let Some(d) = self.picked_views_page(painter) {
+            return Some((d, 1.0));
+        }
+        let d = self.model_page_of(painter, whole)?;
+        Some((d, self.drawing.editor.doc.draft_style().scale))
     }
 
     /// Export PNG: first the dialog with its size and background.
     pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
         let whole = self.model_page_of(painter, true);
-        let selection = if self.model_scope().is_some() {
+        let views = self.picked_views_page(painter);
+        let on_sheet = views.is_some();
+        let selection = if on_sheet {
+            views
+        } else if self.model_scope().is_some() {
             self.model_page_of(painter, false)
         } else {
             None
@@ -1355,6 +1414,12 @@ impl DriftApp {
             whole,
             selection,
             n: self.drawing.editor.doc.draft_style().scale,
+            selection_n: if on_sheet {
+                1.0
+            } else {
+                self.drawing.editor.doc.draft_style().scale
+            },
+            views: on_sheet,
             preview: PngPreview::default(),
         });
     }
@@ -1363,17 +1428,16 @@ impl DriftApp {
     /// PNG's choices. (On Windows it goes as PNG and as a bitmap with alpha, so it pastes
     /// clear into browsers and Canva.)
     pub(crate) fn copy_png(&mut self, ctx: &egui::Context, painter: &egui::Painter, whole: bool) {
-        let Some(d) = self.model_page_of(painter, whole) else {
+        let Some((d, n)) = self.png_page(painter, whole) else {
             self.status_next = Some("Nothing to copy: no geometry that prints".into());
             return;
         };
-        let n = self.drawing.editor.doc.draft_style().scale;
         let picture = crate::agent::raster::model_picture(
             &d,
             n,
             self.png_size(),
             self.png_ground,
-            self.png_sketch(),
+            self.png_lines(),
         );
         match picture {
             Ok((p, _)) => {
@@ -1413,7 +1477,18 @@ impl DriftApp {
     ) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
-                theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
+                let name = if prompt.views {
+                    "Selected view"
+                } else {
+                    "Selection"
+                };
+                theme::radio_value(ui, &mut prompt.whole_drawing, false, name).on_hover_text(
+                    if prompt.views {
+                        "The views picked on this sheet, as the sheet shows them"
+                    } else {
+                        "What is picked in the drawing"
+                    },
+                );
             });
             ui.add_enabled_ui(prompt.whole.is_some(), |ui| {
                 theme::radio_value(ui, &mut prompt.whole_drawing, true, "Whole drawing");
@@ -1470,6 +1545,8 @@ impl DriftApp {
             .on_hover_text("No background, all drawn in white: to go on something dark");
         });
         ui.add_space(4.0);
+        self.png_weight_rows(ui);
+        ui.add_space(4.0);
         self.png_style_rows(ui);
         ui.add_space(4.0);
         let size = match plan {
@@ -1487,6 +1564,51 @@ impl DriftApp {
             None => "Nothing to draw".into(),
         };
         ui.label(egui::RichText::new(size).small().weak());
+    }
+
+    /// Export PNG's line weights: all of them heavier or lighter, and thin and thick further
+    /// apart or closer.
+    fn png_weight_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::agent::raster::LineWeights;
+        let percent = |r: std::ops::RangeInclusive<f64>| 100.0 * r.start()..=100.0 * r.end();
+        let rows: [(&str, &str, &mut f64, _, bool); 2] = [
+            (
+                "Line weight",
+                "How heavy every line is, in this picture only: 100 % is as drawn",
+                &mut self.png_weights.weight,
+                percent(LineWeights::WEIGHTS),
+                true,
+            ),
+            (
+                "Contrast",
+                "How far apart thin and thick lines are, in this picture only: 0 makes them \
+                 all alike, 100 % is as drawn",
+                &mut self.png_weights.contrast,
+                percent(LineWeights::CONTRASTS),
+                false,
+            ),
+        ];
+        for (name, hint, value, range, logarithmic) in rows {
+            ui.horizontal(|ui| {
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(72.0, 20.0), left, |ui| {
+                    ui.set_min_width(72.0);
+                    ui.label(name).on_hover_text(hint);
+                });
+                let mut shown = (*value * 100.0).round();
+                if theme::value_slider(ui, &mut shown, range, " %", logarithmic).changed() {
+                    *value = shown / 100.0;
+                }
+            });
+        }
+        if self.png_weights != LineWeights::default()
+            && ui
+                .button("Reset line weights")
+                .on_hover_text("Lines as heavy as the drawing has them")
+                .clicked()
+        {
+            self.png_weights = LineWeights::default();
+        }
     }
 
     /// Export PNG's look: clean, or by hand and how.
@@ -1565,6 +1687,7 @@ impl DriftApp {
                 });
         });
         let mut loose = style.looseness * 100.0;
+        let mut past = (style.overshoot * 100.0).round();
         let row =
             |ui: &mut egui::Ui, name: &str, hint: &str, slider: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.horizontal(|ui| {
@@ -1585,9 +1708,11 @@ impl DriftApp {
         row(
             ui,
             "Overshoot",
-            "How far lines run on past corners, on paper: 0 stops them there",
+            "How far lines run on past corners, for the size of the picture: 0 stops them there",
             &mut |ui| {
-                theme::value_slider(ui, &mut style.overshoot, 0.0..=5.0, " mm", false);
+                if theme::value_slider(ui, &mut past, 0.0..=100.0, " %", false).changed() {
+                    style.overshoot = past / 100.0;
+                }
             },
         );
         theme::checkbox(ui, &mut style.lettering, "Hand lettering")
@@ -1610,12 +1735,8 @@ impl DriftApp {
         let title = "Export PNG";
         let dark = ctx.global_style().visuals.dark_mode;
         let (mut close, mut go, mut copy) = (false, false, false);
-        let page = if prompt.whole_drawing {
-            prompt.whole.as_ref()
-        } else {
-            prompt.selection.as_ref()
-        };
-        let plan = page.and_then(|d| crate::agent::raster::png_plan(d, prompt.n, self.png_size()));
+        let (page, n) = prompt.page();
+        let plan = page.and_then(|d| crate::agent::raster::png_plan(d, n, self.png_size()));
         // The picture beside its choices, where there's room.
         let wide = ctx.content_rect().width() >= 840.0;
         theme::dialog(ctx, title)
@@ -1629,6 +1750,7 @@ impl DriftApp {
                 let look = PngLook {
                     ground: self.png_ground,
                     sketch: self.png_sketch(),
+                    weights: self.png_weights,
                     pen_k: plan.map_or(1.0, |p| p.pen_k),
                     exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
                 };

@@ -707,6 +707,10 @@ impl Checker<'_> {
                     self.expr(st, v)?;
                 }
             }
+            Stmt::DimPlan { .. } => {}
+            Stmt::DimRoom { of } => {
+                self.path(st, of)?;
+            }
             Stmt::Label { of, height, .. } => {
                 self.path(st, of)?;
                 if let Some(h) = height {

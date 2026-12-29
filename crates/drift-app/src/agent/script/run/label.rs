@@ -64,22 +64,22 @@ impl Runner<'_> {
     }
 
     /// A room as it is now: its outline, or what trims have left of the one it had.
-    fn room_now(&self, w: &Waiting) -> clear_spot::Room {
+    pub(super) fn room_now(&self, of: &Path, was: Vec<DVec2>) -> clear_spot::Room {
         let trims: Vec<_> = (self.trims.iter())
-            .filter(|t| t.what == w.of.root)
+            .filter(|t| t.what == of.root)
             .map(|t| (t.inside, t.by.clone()))
             .collect();
-        let had = self.trim_areas.get(&w.of.root).map(outline_of);
-        let outline = match (had, self.resolve(&w.of)) {
+        let had = self.trim_areas.get(&of.root).map(outline_of);
+        let outline = match (had, self.resolve(of)) {
             (Some(had), _) if !trims.is_empty() && had.len() > 2 => had,
             (_, Ok(Target::Area(now))) => now,
-            _ => w.outline.clone(),
+            _ => was,
         };
         clear_spot::Room { outline, trims }
     }
 
     fn place_label(&mut self, w: Waiting) -> R<()> {
-        let room = self.room_now(&w);
+        let room = self.room_now(&w.of, w.outline.clone());
         let style = drift_core::SketchText::new("", DVec2::ZERO, w.height);
         // On one line where that is clear, else on two, or a word to a line.
         let mut best: Option<(clear_spot::Spot, String, clear_spot::TextBox)> = None;
@@ -88,7 +88,8 @@ impl Runner<'_> {
                 text: text.clone(),
                 ..style.clone()
             });
-            let spot = clear_spot::clear_spot(&self.s.editor, &room, size.size, w.height);
+            let spot =
+                clear_spot::clear_spot(&self.s.editor, &room, &self.dim_bands, size.size, w.height);
             let done = spot.covers <= 0.0;
             if best.as_ref().is_none_or(|(b, ..)| spot.covers < b.covers) {
                 best = Some((spot, text, size));

@@ -2,6 +2,7 @@
 
 use super::errors::ScriptError;
 use super::lex::{Line, Tok, Token};
+use crate::agent::plan_dims::Compass;
 
 /// A value as written: Drift expression text, with units and variables.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +288,14 @@ pub(super) enum Stmt {
         dir: Option<Dir>,
         value: Option<Expr>,
         reference: bool,
+    },
+    /// `dim plan [south west]`: rows of dimensions round the building.
+    DimPlan {
+        sides: Vec<Compass>,
+    },
+    /// `dim bed`: a room's clear width and depth, inside it.
+    DimRoom {
+        of: Path,
     },
     Label {
         of: Path,
@@ -1505,6 +1514,31 @@ fn statement(line: &Line) -> R<Statement> {
             }
             Stmt::Relation { rel, args, at }
         }
+        // `dim plan [south west …]`
+        "dim"
+            if p.word_at(0) == Some("plan")
+                && ((1..p.toks.len() - p.k).all(|n| p.word_at(n).is_some())
+                    || Compass::ALL.iter().any(|c| p.word_at(1) == Some(c.name())))
+                // (Something called plan is dimensioned as anything is.)
+                && !matches!(p.word_at(1), Some("ref" | "to" | "horizontal" | "vertical")) =>
+        {
+            p.k += 1;
+            let mut sides = Vec::new();
+            while p.k < p.toks.len() {
+                let side = Compass::ALL.into_iter().find(|c| p.eat(c.name()));
+                match side {
+                    Some(c) if !sides.contains(&c) => sides.push(c),
+                    Some(_) => {}
+                    None => p.done(
+                        "write it as: dim plan, or dim plan south west for those sides only",
+                    )?,
+                }
+            }
+            if sides.is_empty() {
+                sides = Compass::ALL.to_vec();
+            }
+            Stmt::DimPlan { sides }
+        }
         "dim" => {
             let kind = match p.word_at(0) {
                 Some(w @ ("r" | "d" | "radius" | "diameter" | "angle"))
@@ -1551,19 +1585,29 @@ fn statement(line: &Line) -> R<Statement> {
             dir = dir.or_else(|| direction(&mut p));
             let reference = p.eat("ref");
             p.done("write it as: dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim angle a b = 30° | dim angle a to b at p = 60° | dim bed.south ref")?;
-            if value.is_none() && !reference {
+            // `dim bed`: a room's width and depth.
+            if value.is_none()
+                && !reference
+                && kind == DimKind::Auto
+                && b.is_none()
+                && dir.is_none()
+                && a.parts.is_empty()
+            {
+                Stmt::DimRoom { of: a }
+            } else if value.is_none() && !reference {
                 return Err(p
                     .err("a dimension needs `= <value>`, or `ref` to show it only")
                     .hint("write it as: dim bed.south = 3.6 m"));
-            }
-            Stmt::Dim {
-                kind,
-                a,
-                b,
-                at,
-                dir,
-                value,
-                reference,
+            } else {
+                Stmt::Dim {
+                    kind,
+                    a,
+                    b,
+                    at,
+                    dir,
+                    value,
+                    reference,
+                }
             }
         }
         "label" => {

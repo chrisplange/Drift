@@ -1,0 +1,697 @@
+%!PS-Adobe-3.0 
+%%Creator: Adobe Illustrator(R) 8.0
+%%AI8_CreatorVersion: 30.8.1
+%%For: (Drift) ()
+%%Title: (illustrator-8-text.ai)
+%%CreationDate: 12/28/2026
+%%Canvassize: 16383
+%%BoundingBox: 50 80 335 380
+%%HiResBoundingBox: 50 80 334.8535 380
+%%DocumentProcessColors: Cyan Magenta Yellow Black
+%%DocumentFonts: MyriadPro-Regular
+%%DocumentNeededFonts: MyriadPro-Regular
+%%DocumentSuppliedResources: procset Adobe_level2_AI5 1.2 0
+%%+ procset Adobe_typography_AI5 1.0 1
+%%+ procset AGM_Gradient 1.0 0
+%%+ procset Adobe_ColorImage_AI6 1.3 0
+%%+ procset Adobe_Illustrator_AI5 1.3 0
+%%+ procset Adobe_pattern_AI5 1.0 0
+%%+ procset Adobe_cshow 2.0 8
+%%+ procset Adobe_shading_AI8 1.0 0
+%AI5_FileFormat 4.0
+%AI3_ColorUsage: Color
+%AI7_ImageSettings: 0
+%%RGBProcessColor: 0 0 0 ([Registration])
+%%AI6_ColorSeparationSet: 1 1 (AI6 Default Color Separation Set) 
+%%+ Options: 1 16 0 1 1 1 0 0 0 0 1 1 1 18 0 0 0 0 0 0 0 0 -1 -1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 1 2 3 4
+%%+ PPD: 1 21 0 0 60 45 2 2 1 0 0 1 0 0 0 0 0 0 0 0 1 0 () 
+%AI3_TemplateBox: 300.5 199.5 300.5 199.5
+%AI3_TileBox: -96 -106 696 506
+%AI3_DocumentPreview: None
+%AI5_ArtSize: 600 400
+%AI5_RulerUnits: 2
+%AI5_ArtFlags: 0 0 0 1 0 0 1 0 0
+%AI5_TargetResolution: 800
+%AI5_NumLayers: 1
+%AI8_OpenToView: -258 411 3.06 3423 1302 18 0 0 24 77 0 0
+%AI5_OpenViewLayers: 7
+%%PageOrigin:-100 -100
+%AI7_GridSettings: 72 8 72 8 0 0 0.8 0.8 0.8 0.9 0.9 0.9
+%AI9_Flatten: 0
+%AI12_CMSettings: 00.MS
+
+%%EndComments
+%%BeginProlog
+%%EndProlog
+%%BeginSetup
+%%IncludeFont: MyriadPro-Regular
+userdict /_useSmoothShade true put
+userdict /_aicmykps false put
+userdict /_forceToCMYK false put
+Adobe_level2_AI5 /initialize get exec
+Adobe_cshow /initialize get exec
+Adobe_Illustrator_AI5_vars Adobe_Illustrator_AI5 Adobe_typography_AI5 /initialize get exec
+Adobe_Illustrator_AI5_vars Adobe_Illustrator_AI5 AGM_Gradient /initializeAI get exec
+Adobe_Illustrator_AI5_vars Adobe_Illustrator_AI5 Adobe_pattern_AI5 /initialize get exec
+Adobe_ColorImage_AI6 /initialize get exec
+Adobe_shading_AI8 /initialize get exec
+Adobe_Illustrator_AI5 /initialize get exec
+[
+39/quotesingle 96/grave 128/Euro 130/quotesinglbase/florin/quotedblbase/ellipsis
+/dagger/daggerdbl/circumflex/perthousand/Scaron/guilsinglleft/OE 145/quoteleft
+/quoteright/quotedblleft/quotedblright/bullet/endash/emdash/tilde/trademark
+/scaron/guilsinglright/oe/dotlessi 159/Ydieresis /space 164/currency 166/brokenbar
+168/dieresis/copyright/ordfeminine 172/logicalnot/hyphen/registered/macron/ring
+/plusminus/twosuperior/threesuperior/acute/mu 183/periodcentered/cedilla
+/onesuperior/ordmasculine 188/onequarter/onehalf/threequarters 192/Agrave
+/Aacute/Acircumflex/Atilde/Adieresis/Aring/AE/Ccedilla/Egrave/Eacute
+/Ecircumflex/Edieresis/Igrave/Iacute/Icircumflex/Idieresis/Eth/Ntilde
+/Ograve/Oacute/Ocircumflex/Otilde/Odieresis/multiply/Oslash/Ugrave
+/Uacute/Ucircumflex/Udieresis/Yacute/Thorn/germandbls/agrave/aacute
+/acircumflex/atilde/adieresis/aring/ae/ccedilla/egrave/eacute/ecircumflex
+/edieresis/igrave/iacute/icircumflex/idieresis/eth/ntilde/ograve/oacute
+/ocircumflex/otilde/odieresis/divide/oslash/ugrave/uacute/ucircumflex
+/udieresis/yacute/thorn/ydieresis
+TE
+%AI5_BeginPalette
+0 0 Pb
+0.749721 0.679194 0.670497 0.901457 ([Registration]) 0 Xs
+([Registration])
+Pc
+0 0 0 0 1 1 1 Xa
+(White)
+Pc
+0.749721 0.679194 0.670497 0.901457 0 0 0 Xa
+(Black)
+Pc
+0 0.993347 1 0 1 0 0 Xa
+(RGB Red)
+Pc
+0.06183 0 0.965423 0 1 1 0 Xa
+(RGB Yellow)
+Pc
+0.626581 0 1 0 0 1 0 Xa
+(RGB Green)
+Pc
+0.51809 0 0.125704 0 0 1 1 Xa
+(RGB Cyan)
+Pc
+PB
+%AI5_EndPalette
+%AI3_BeginEncoding: _MyriadPro-Regular MyriadPro-Regular
+[/_MyriadPro-Regular/MyriadPro-Regular 0 0 1 TZ%AI3_EndEncoding AdobeType
+%%EndSetup
+%AI5_BeginLayer
+1 1 1 1 0 0 1 0 79 128 255 0 50 Lb
+(T) Ln
+0 A
+u
+0 To
+1 0 0 1 50 369.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50 369.9561 Tm
+0 Tr
+0 O
+0.749721 0.679194 0.670497 0.901457 0 0 0 Xa
+0 J 0 j 1 w 4 M []0 d0 XR
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0 Tc
+(\120\114\101\111\116) Tx 1 0 Tk
+TO
+U
+
+u
+u
+0 To
+1 0 0 1 50 339.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50 339.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0 Tc
+(\101\102) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 75 339.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 75 339.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0 Tc
+(\103\104) Tx 1 0 Tk
+TO
+U
+
+U
+u
+0 To
+1 0 0 1 265.1465 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 265.1465 309.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+-0.131836 Tc
+(\103) Tx 1 11 Tk
+TO
+0 To
+1 0 0 1 271.9746 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 271.9746 309.9561 Tm
+0 Tr
+0 TV
+0 Tc
+(\145) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 277.9863 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 277.9863 309.9561 Tm
+0 Tr
+0 TV
+-0.04834 Tc
+(\156) Tx 1 4 Tk
+TO
+0 To
+1 0 0 1 284.5981 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 284.5981 309.9561 Tm
+0 Tr
+0 TV
+0.000488 Tc
+(\164) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 288.5703 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 288.5703 309.9561 Tm
+0 Tr
+0 TV
+-0.120117 Tc
+(\162) Tx 1 10 Tk
+TO
+0 To
+1 0 0 1 292.374 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 292.374 309.9561 Tm
+0 Tr
+0 TV
+0.000488 Tc
+(\145\144\040) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 307.6982 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 307.6982 309.9561 Tm
+0 Tr
+0 TV
+-0.63623 Tc
+(\101) Tx 1 53 Tk
+TO
+0 To
+1 0 0 1 314.4063 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 314.4063 309.9561 Tm
+0 Tr
+0 TV
+0 Tc
+(\126) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 321.1021 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 321.1021 309.9561 Tm
+0 Tr
+0 TV
+-0.491699 Tc
+(\040) Tx 1 41 Tk
+TO
+0 To
+1 0 0 1 323.1543 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 323.1543 309.9561 Tm
+0 Tr
+0 TV
+-0.852051 Tc
+(\124) Tx 1 71 Tk
+TO
+0 To
+1 0 0 1 328.2661 309.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 328.2661 309.9561 Tm
+0 Tr
+0 TV
+0 Tc
+(\157) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 273.3242 269.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 273.3242 269.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0.119629 Tc
+(\122) Tx 1 -10 Tk
+TO
+0 To
+1 0 0 1 279.8999 269.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 279.8999 269.9561 Tm
+0 Tr
+0 TV
+0 Tc
+(\151\147) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 289.416 269.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 289.416 269.9561 Tm
+0 Tr
+0 TV
+-0.047852 Tc
+(\150) Tx 1 4 Tk
+TO
+0 To
+1 0 0 1 296.0278 269.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 296.0278 269.9561 Tm
+0 Tr
+0 TV
+0.000488 Tc
+(\164) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 246.4209 255.5557 0 Tp
+0 Tv
+TP
+1 0 0 1 246.4209 255.5557 Tm
+0 Tr
+0 TV
+0 Tc
+(\154\157\156\147\145\162\040\154\151\156\145) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 50.0117 239.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50.0117 239.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+200 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+1.85986 Tc
+(\124) Tx 1 45 Tk
+TO
+0 To
+1 0 0 1 57.8354 239.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 57.8354 239.9561 Tm
+0 Tr
+0 TV
+2.34033 Tc
+(\162) Tx 1 5 Tk
+TO
+0 To
+1 0 0 1 64.0996 239.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 64.0996 239.9561 Tm
+0 Tr
+0 TV
+2.3999 Tc
+(\141\143\153\145\144) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 50 209.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50 209.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0 Tc
+(\141) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 55.7842 209.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 55.7842 209.9561 Tm
+0 Tr
+0 TV
+27.6719 Tc
+(\011) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 86 209.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 86 209.9561 Tm
+0 Tr
+0 TV
+0.000488 Tc
+(\142\040\040\040\143) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 50 179.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50 179.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0.047852 Tc
+(\122) Tx 1 -4 Tk
+TO
+0 To
+1 0 0 1 56.5039 179.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 56.5039 179.9561 Tm
+0 Tr
+0 TV
+0 Tc
+(\145\144\040) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 71.8276 179.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 71.8276 179.9561 Tm
+0 Tr
+/_MyriadPro-Regular 20 16.7401 -5 Tf
+0 0 Tl
+0 TV
+(\142) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 83.2075 179.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 83.2075 179.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+0 0 Tl
+0 TV
+-0.000488 Tc
+(\154\165\145) Tx 1 0 Tk
+TO
+U
+
+u
+0 To
+1 0 0 1 50 149.9561 0 Tp
+0 Tv
+TP
+1 0 0 1 50 149.9561 Tm
+0 Tr
+/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+0 Tc
+(50\045\040\055\040\61\057\62\042\040\(\170\)) Tx 1 0 Tk
+TO
+U
+
+10 M50 80 m
+50 140 L
+200 140 L
+200 80 L
+50 80 L
+n
+u
+0 To
+1 0 0 1 50 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 50 131.4805 Tm
+0 Tr
+0 O
+0.749721 0.679194 0.670497 0.901457 0 0 0 Xa
+4 M/_MyriadPro-Regular 12 10.0441 -3 Tf
+100 100 Tz
+0 Tt
+%_ 0 XL
+0 0 Tl
+0 TV
+-0.036133 Tc
+(\101) Tx 1 3 Tk
+TO
+0 To
+1 0 0 1 57.3076 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 57.3076 131.4805 Tm
+0 Tr
+0 TV
+-0.119629 Tc
+(\162) Tx 1 10 Tk
+TO
+0 To
+1 0 0 1 61.1118 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 61.1118 131.4805 Tm
+0 Tr
+0 TV
+0 Tc
+(\145\141\040) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 75.4517 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 75.4517 131.4805 Tm
+0 Tr
+0 TV
+-0.071777 Tc
+(\164) Tx 1 6 Tk
+TO
+0 To
+1 0 0 1 79.3516 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 79.3516 131.4805 Tm
+0 Tr
+0 TV
+-0.036133 Tc
+(\145) Tx 1 3 Tk
+TO
+0 To
+1 0 0 1 85.3271 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 85.3271 131.4805 Tm
+0 Tr
+0 TV
+0.155762 Tc
+(\170) Tx 1 -13 Tk
+TO
+0 To
+1 0 0 1 91.0391 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 91.0391 131.4805 Tm
+0 Tr
+0 TV
+0 Tc
+(\164\040\164\150) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 108.187 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 108.187 131.4805 Tm
+0 Tr
+0 TV
+-0.047852 Tc
+(\141) Tx 1 4 Tk
+TO
+0 To
+1 0 0 1 113.9233 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 113.9233 131.4805 Tm
+0 Tr
+0 TV
+0 Tc
+(\164\040\167) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 129.271 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 129.271 131.4805 Tm
+0 Tr
+0 TV
+-0.060059 Tc
+(\162) Tx 1 5 Tk
+TO
+0 To
+1 0 0 1 133.1348 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 133.1348 131.4805 Tm
+0 Tr
+0 TV
+0 Tc
+(\141\160\163\040) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 153.0425 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 153.0425 131.4805 Tm
+0 Tr
+0 TV
+-0.083496 Tc
+(\157) Tx 1 7 Tk
+TO
+0 To
+1 0 0 1 159.5469 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 159.5469 131.4805 Tm
+0 Tr
+0 TV
+-0.120117 Tc
+(\166) Tx 1 10 Tk
+TO
+0 To
+1 0 0 1 165.1987 131.4805 0 Tp
+0 Tv
+TP
+1 0 0 1 165.1987 131.4805 Tm
+0 Tr
+0 TV
+0 Tc
+(\145\162\040\141\040) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 50 117.0801 0 Tp
+0 Tv
+TP
+1 0 0 1 50 117.0801 Tm
+0 Tr
+0 TV
+-0.155762 Tc
+(\146) Tx 1 13 Tk
+TO
+0 To
+1 0 0 1 53.3481 117.0801 0 Tp
+0 Tv
+TP
+1 0 0 1 53.3481 117.0801 Tm
+0 Tr
+0 TV
+0 Tc
+(\145\167\040\154\151\156\145\163\040\150\145) Tx 1 0 Tk
+TO
+0 To
+1 0 0 1 109.0151 117.0801 0 Tp
+0 Tv
+TP
+1 0 0 1 109.0151 117.0801 Tm
+0 Tr
+0 TV
+-0.120117 Tc
+(\162) Tx 1 10 Tk
+TO
+0 To
+1 0 0 1 112.8188 117.0801 0 Tp
+0 Tv
+TP
+1 0 0 1 112.8188 117.0801 Tm
+0 Tr
+0 TV
+0 Tc
+(\145) Tx 1 0 Tk
+TO
+U
+
+LB
+%AI5_EndLayer--
+%%PageTrailer
+gsave annotatepage grestore showpage
+%%Trailer
+Adobe_Illustrator_AI5 /terminate get exec
+Adobe_shading_AI8 /terminate get exec
+Adobe_ColorImage_AI6 /terminate get exec
+Adobe_pattern_AI5 /terminate get exec
+AGM_Gradient /terminate get exec
+Adobe_typography_AI5 /terminate get exec
+Adobe_cshow /terminate get exec
+Adobe_level2_AI5 /terminate get exec
+%%EOF

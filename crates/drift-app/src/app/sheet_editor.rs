@@ -166,6 +166,9 @@ pub(crate) fn sheet_menu(
     if ui.button("Export SVG…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Svg));
     }
+    if ui.button("Export Illustrator…").clicked() {
+        chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Ai));
+    }
     if ui.button("Print…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Print));
     }

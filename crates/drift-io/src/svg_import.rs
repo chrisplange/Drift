@@ -6,7 +6,8 @@
 //! its points as SVG units (72 to the inch, where SVG has 96), so a file it made is read at
 //! that size. Styles come from presentation attributes, simple `<style>` rules (by element,
 //! class and id) and `style` attributes, inherited through groups. What can't be carried
-//! over (images, clipping, gradients, patterns) is counted or noted.
+//! over (linked images, clipping, gradients, patterns) is counted or noted. A picture kept in
+//! the file itself comes in (#755).
 // Reads files from anywhere: bad input is an error or is skipped, never a panic
 // (tests/import_robustness.rs). Tests may unwrap.
 #![cfg_attr(
@@ -910,7 +911,16 @@ impl<'a, 'input> Reader<'a, 'input> {
                     self.node(target, ctm, &style, layer, &clips, depth + 1);
                 }
             }
-            "image" => self.art.skip("image"),
+            // A picture kept in the file comes in (#755); one that is a link to another
+            // file, or in a form Drift can't read, is counted as left out.
+            "image" => {
+                if !style.visible {
+                    return;
+                }
+                if !self.image(node, ctm, &style) {
+                    self.art.skip("image");
+                }
+            }
             "text" => {
                 if style.visible {
                     self.text(node, ctm, &style, layer, &clips);
@@ -994,6 +1004,72 @@ impl<'a, 'input> Reader<'a, 'input> {
     }
 
     /// A `<text>` element: a line per run that sets its own position.
+    /// An `<image>` whose picture is in the file itself (a `data:` link holding a PNG or a
+    /// JPEG in base64), put where it is drawn: in its box, keeping its shape in the middle
+    /// of it unless `preserveAspectRatio` is `none`, and the way up its camera says. Returns
+    /// whether it came in. (Clip paths aren't applied to pictures.)
+    fn image(&mut self, node: Node<'a, 'input>, ctm: Affine, style: &Style) -> bool {
+        let href = node
+            .attribute((XLINK, "href"))
+            .or_else(|| node.attribute("href"));
+        let Some((kind, data)) = href
+            .and_then(|h| h.trim().strip_prefix("data:"))
+            .and_then(|d| d.split_once(','))
+        else {
+            return false;
+        };
+        if !kind.ends_with(";base64") {
+            return false;
+        }
+        let Some(picture) = crate::fonts::unbase64(data)
+            .and_then(|bytes| crate::picture::read_picture(&bytes).ok())
+        else {
+            return false;
+        };
+        let at = |k: &str| {
+            node.attribute(k)
+                .and_then(|v| user_length(v, style.font_size))
+        };
+        let (x, y) = (at("x").unwrap_or(0.0), at("y").unwrap_or(0.0));
+        let aspect = picture.aspect();
+        let (pw, ph) = picture.upright_pixels();
+        // (A side that isn't given follows the other; neither, the picture's own pixels.)
+        let (w, h) = match (at("width"), at("height")) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w / aspect),
+            (None, Some(h)) => (h * aspect, h),
+            (None, None) => (f64::from(pw), f64::from(ph)),
+        };
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return false;
+        }
+        let stretched = node
+            .attribute("preserveAspectRatio")
+            .is_some_and(|p| p.trim() == "none");
+        let (x, y, w, h) = if stretched {
+            (x, y, w, h)
+        } else {
+            let fitted = w.min(h * aspect);
+            let (fw, fh) = (fitted, fitted / aspect);
+            (x + (w - fw) / 2.0, y + (h - fh) / 2.0, fw, fh)
+        };
+        // Upright in a box 1 wide (y up), then onto its box in the file (y down) and through
+        // the transforms round it.
+        let unit = picture.image(1.0);
+        let to = |p: DVec2| {
+            let q = ctm * Point::new(x + p.x * w, y + h - p.y * aspect * h);
+            DVec2::new(q.x, q.y)
+        };
+        let corner = to(unit.at);
+        self.art.images.push(drift_core::UnderlayImage {
+            at: corner,
+            across: to(unit.at + unit.across) - corner,
+            down: to(unit.at + unit.down) - corner,
+            ..unit
+        });
+        true
+    }
+
     fn text(
         &mut self,
         node: Node<'a, 'input>,
@@ -1437,5 +1513,73 @@ mod tests {
         assert_eq!(art.paths.len(), 3);
         assert_eq!(art.clipping.hidden, 2);
         assert!(art.notes.iter().any(|n| n.contains("Clipping is applied")));
+    }
+
+    /// #755: a picture kept in the file comes in where it is drawn, keeping its shape in
+    /// its box; one Drift wrote comes back as it was, a JPEG still its file.
+    #[test]
+    fn pictures_kept_in_the_file_come_in_where_they_are() {
+        // Two pixels wide, one high, in a box 40 square at (10, 20) on a 100 mm page.
+        let png = crate::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <image x="10" y="20" width="40" height="40" href="data:image/png;base64,{}"/>
+  <g transform="translate(50 0)"><image x="10" y="20" width="40" height="40" preserveAspectRatio="none" href="data:image/png;base64,{}"/></g>
+  <image width="10" height="10" href="data:image/png;base64,not a picture"/>
+</svg>"#,
+            crate::fonts::base64(&png),
+            crate::fonts::base64(&png)
+        );
+        let art = read(&svg, "pictures").unwrap();
+        assert_eq!(art.images.len(), 2);
+        assert_eq!(art.skipped.get("image"), Some(&1));
+        // Fitted: 40 wide, so 20 high, in the middle of its box (30 to 50 down the page).
+        let fitted = &art.images[0];
+        assert_eq!((fitted.width, fitted.height), (2, 1));
+        assert!(fitted.at.distance(v(10.0, 70.0)) < 1e-9, "{}", fitted.at);
+        assert!(fitted.across.distance(v(40.0, 0.0)) < 1e-9);
+        assert!(fitted.down.distance(v(0.0, -20.0)) < 1e-9);
+        // Stretched to its box, and moved with its group.
+        let stretched = &art.images[1];
+        assert!(
+            stretched.at.distance(v(60.0, 80.0)) < 1e-9,
+            "{}",
+            stretched.at
+        );
+        assert!(stretched.across.distance(v(40.0, 0.0)) < 1e-9);
+        assert!(stretched.down.distance(v(0.0, -40.0)) < 1e-9);
+
+        // What Drift writes, it reads back: a turned JPEG, where it was.
+        let jpeg = include_bytes!("../tests/fixtures/tiny.jpg");
+        let picture = crate::picture::read_picture(jpeg).unwrap();
+        let mut d = drift_draft::page::Drawing::new(v(100.0, 100.0));
+        let placed = drift_draft::page::PicturePrim {
+            width: picture.width,
+            height: picture.height,
+            rgba: std::sync::Arc::new(picture.rgba.clone()),
+            jpeg: Some(std::sync::Arc::new(jpeg.to_vec())),
+            at: v(30.0, 60.0),
+            across: v(0.0, 30.0),
+            down: v(15.0, 0.0),
+            region: None,
+            opacity: 1.0,
+        };
+        d.push(
+            "0",
+            drift_draft::page::Pen::new(0.1),
+            drift_draft::page::Prim::Picture(Box::new(placed.clone())),
+        );
+        let art = read(&crate::svg::write(&d), "written").unwrap();
+        assert_eq!(art.images.len(), 1);
+        let back = &art.images[0];
+        assert!(back.at.distance(placed.at) < 1e-3, "{}", back.at);
+        assert!(
+            back.across.distance(placed.across) < 1e-3,
+            "{}",
+            back.across
+        );
+        assert!(back.down.distance(placed.down) < 1e-3, "{}", back.down);
+        assert_eq!(back.jpeg.as_deref().map(Vec::as_slice), Some(&jpeg[..]));
+        assert_eq!(*back.rgba, picture.rgba);
     }
 }

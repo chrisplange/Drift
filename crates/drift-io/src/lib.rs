@@ -58,6 +58,8 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod ai;
+mod ai_text;
 pub mod blender_link;
 mod blocks;
 mod carry;
@@ -84,6 +86,7 @@ mod pdf_glyphs;
 mod pdf_image;
 pub mod pdf_import;
 mod pdf_text;
+pub mod picture;
 mod point_angles;
 mod preds;
 pub mod profiles;
@@ -241,7 +244,9 @@ pub const EXTENSION: &str = "drift";
 /// 54.22 a drawing drawn by architectural practice (`practice` in `drafting`);
 /// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`);
 /// 54.24 how high walls are (`wall_height`, and `height` on a wall) and an opening's `sill`;
-/// 54.25 where views of 3D models came from (`models`).
+/// 54.25 where views of 3D models came from (`models`);
+/// 54.26 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`;
+/// 54.27 whether driven dimensions are in brackets (`brackets` in `drafting`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -5174,6 +5179,7 @@ mod tests {
             at: DVec2::new(0.0, 10.0),
             across: DVec2::new(20.0, 0.0),
             down: DVec2::new(0.0, -10.0),
+            jpeg: None,
         }]);
         // Placed in the stack, on a layer among its fills.
         survey.layer = Some(LayerId::DEFAULT);

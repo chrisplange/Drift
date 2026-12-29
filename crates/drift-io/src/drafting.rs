@@ -1669,6 +1669,10 @@ pub(crate) struct DraftRecord {
     /// know is read as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     practice: Option<String>,
+    /// Whether a driven dimension's value is in brackets (54.27), where that isn't as what it
+    /// is drawn by has it: with them, but by architectural practice without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brackets: Option<bool>,
 }
 
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
@@ -1707,6 +1711,7 @@ pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
         extensions: (s.extensions != ExtensionLines::Both).then(|| s.extensions.key().to_owned()),
         extension_length: (s.extension_length > 0.0).then_some(s.extension_length),
         text_mask: (!s.text_mask).then_some(false),
+        brackets: (s.brackets != DraftStyle::preset(s.standard).brackets).then_some(s.brackets),
     })
 }
 
@@ -1729,13 +1734,15 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
             Err(bad(field))
         }
     };
+    let standard = match (r.standard.as_str(), r.practice.as_deref()) {
+        ("iso" | "asme", Some("architectural")) => Standard::Architectural,
+        ("iso", _) => Standard::Iso,
+        ("asme", _) => Standard::Asme,
+        _ => return Err(bad("standard")),
+    };
     Ok(DraftStyle {
-        standard: match (r.standard.as_str(), r.practice.as_deref()) {
-            ("iso" | "asme", Some("architectural")) => Standard::Architectural,
-            ("iso", _) => Standard::Iso,
-            ("asme", _) => Standard::Asme,
-            _ => return Err(bad("standard")),
-        },
+        standard,
+        brackets: (r.brackets).unwrap_or(DraftStyle::preset(standard).brackets),
         text_height: positive(r.text_height, "text_height")?,
         arrow: ArrowStyle::parse(&r.arrow).ok_or_else(|| bad("arrow"))?,
         // (A dimension's own setting: the drawing has none.)

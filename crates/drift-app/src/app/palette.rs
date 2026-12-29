@@ -314,6 +314,7 @@ impl DriftApp {
             Command::Import => self.pick_import_file(false),
             Command::ExportPdf => self.export_pdf(&painter),
             Command::ExportSvg => self.export_svg(&painter),
+            Command::ExportAi => self.export_ai(&painter),
             Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
             Command::BlenderLink => self.toggle_blender_link(),
@@ -322,6 +323,7 @@ impl DriftApp {
             #[cfg(target_arch = "wasm32")]
             Command::OpenInBlender => {}
             Command::ExportModelSvg => self.export_model(&painter, false),
+            Command::ExportModelAi => self.export_model_ai(&painter),
             Command::ExportModelPdf => self.export_model(&painter, true),
             Command::ExportPng => self.export_png(&painter),
             Command::CopyPng => self.copy_png(ctx, &painter, false),
@@ -431,6 +433,13 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::InsertPicture => self.pick_picture(),
+            Command::PinPicture | Command::UnpinPicture => {
+                let ed = &mut self.drawing.editor;
+                if let Some(id) = ed.selected_underlay.filter(|id| ed.is_placed_picture(*id)) {
+                    ed.pin_picture(id, command == Command::PinPicture);
+                }
+            }
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
             Command::UpdateModelViews => self.start_model_update(),
             Command::LinkedFiles => {

@@ -5,6 +5,7 @@
 //! The SVG, PDF and DXF writers in `drift-io` read this, so every output shows the same thing.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use drift_core::{Bounds, DVec2, LineType, Rgb, SheetColours};
 
@@ -452,6 +453,34 @@ pub struct Item {
     /// Part of a hatch (its pattern's lines, or the colour behind them), for formats that
     /// keep hatching on layers of its own (Illustrator).
     pub hatch: bool,
+    /// The block copy or the group of the drawing it is part of, for formats that keep what
+    /// belongs together in a group (Illustrator).
+    pub group: Option<Group>,
+}
+
+/// A block copy or a group of the drawing, as its items have it: its name, and which it is
+/// ([`Group::is`]; two copies of one block have the same name, and are equal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group(Arc<str>);
+
+impl Group {
+    pub fn new(name: &str) -> Self {
+        Self(name.into())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `other` is this very one, not only one of the same name.
+    pub fn is(&self, other: &Group) -> bool {
+        self.id() == other.id()
+    }
+
+    /// Which it is, as a number: no two there are at a time have the same.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0).cast::<u8>().addr()
+    }
 }
 
 impl Item {
@@ -529,6 +558,7 @@ impl Item {
                 prim,
                 clip: self.clip,
                 hatch: true,
+                group: self.group.clone(),
             })
     }
 }
@@ -607,6 +637,7 @@ impl Drawing {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         });
     }
 
@@ -847,6 +878,7 @@ impl Drawing {
                         scale: *scale,
                         mirror: *mirror,
                     };
+                    let group = item.group.clone().unwrap_or_else(|| Group::new(block));
                     for inner in &def.items {
                         d.items.push(Item {
                             layer: if inner.layer == "0" {
@@ -858,6 +890,7 @@ impl Drawing {
                             prim: placed_prim(&t, &inner.prim),
                             clip: item.clip,
                             hatch: inner.hatch || item.hatch,
+                            group: Some(group.clone()),
                         });
                     }
                 }
@@ -1127,6 +1160,7 @@ mod tests {
                 prim: Prim::Hatch(Box::new(h)),
                 clip: None,
                 hatch: false,
+                group: None,
             };
             let Prim::Hatch(h) = &item.prim else {
                 unreachable!()
@@ -1172,6 +1206,7 @@ mod tests {
                     prim: Prim::Line(DVec2::ZERO, DVec2::new(x, 0.0)),
                     clip: None,
                     hatch: false,
+                    group: None,
                 }],
             });
         }
@@ -1236,6 +1271,7 @@ mod tests {
                 },
                 clip: None,
                 hatch: false,
+                group: None,
             }],
         });
         let colours = |d: &Drawing| -> Vec<Rgb> {

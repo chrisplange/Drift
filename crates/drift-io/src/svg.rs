@@ -250,29 +250,36 @@ struct Seen<'a> {
     covers: Covers,
 }
 
+/// The box round what shows of an item: its text as wide as it is set, and only what is
+/// inside the window it is seen through.
+pub(crate) fn seen_bounds(item: &Item) -> Bounds {
+    let bounds = match &item.prim {
+        Prim::Text {
+            at,
+            height,
+            angle,
+            align,
+            text,
+            style,
+            font,
+        } => {
+            let width = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
+            drift_draft::crop::text_box(*at, *height, *angle, *align, width)
+        }
+        _ => item.bounds(),
+    };
+    match item.clip {
+        Some(c) => Bounds {
+            min: bounds.min.max(c.min),
+            max: bounds.max.min(c.max),
+        },
+        None => bounds,
+    }
+}
+
 impl<'a> Seen<'a> {
     fn of(item: &'a Item) -> Self {
-        let mut bounds = match &item.prim {
-            Prim::Text {
-                at,
-                height,
-                angle,
-                align,
-                text,
-                style,
-                font,
-            } => {
-                let width = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
-                drift_draft::crop::text_box(*at, *height, *angle, *align, width)
-            }
-            _ => item.bounds(),
-        };
-        if let Some(c) = item.clip {
-            bounds = Bounds {
-                min: bounds.min.max(c.min),
-                max: bounds.max.min(c.max),
-            };
-        }
+        let bounds = seen_bounds(item);
         let covers = match &item.prim {
             Prim::Fill { mask: true, .. } => Covers::Paper,
             Prim::Hatch(h) if h.paper => Covers::Paper,
@@ -366,9 +373,9 @@ impl<'a> Held<'a> {
     }
 }
 
-/// A layer's name as an XML id, escaped as Illustrator escapes them: spaces as `_`, other
-/// characters (and a leading digit) as `_xHH_`.
-fn layer_id(name: &str) -> String {
+/// A layer's name (or, in an Illustrator file, a group's) as an XML id, escaped as
+/// Illustrator escapes them: spaces as `_`, other characters (and a leading digit) as `_xHH_`.
+pub(crate) fn layer_id(name: &str) -> String {
     let mut out = String::new();
     for (i, c) in name.chars().enumerate() {
         match c {
@@ -995,6 +1002,7 @@ pub(crate) mod tests {
             },
             clip: window,
             hatch: false,
+            group: None,
         });
         d.text(
             "notes",

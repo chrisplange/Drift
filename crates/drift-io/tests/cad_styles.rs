@@ -56,6 +56,7 @@ fn block_on_two_layers() -> Drawing {
                 prim: Prim::Line(corners[k], corners[(k + 1) % 4]),
                 clip: None,
                 hatch: false,
+                group: None,
             })
             .collect(),
     });
@@ -193,6 +194,7 @@ fn r12_names_that_differ_in_case_or_punctuation_stay_apart() {
                 prim: Prim::Line(DVec2::ZERO, DVec2::new(0.0, y)),
                 clip: None,
                 hatch: false,
+                group: None,
             }],
         });
         d.push(

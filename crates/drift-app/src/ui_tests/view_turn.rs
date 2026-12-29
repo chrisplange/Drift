@@ -163,6 +163,58 @@ fn everything_in_a_turned_view_is_the_level_one_turned() {
     }
 }
 
+/// For an Illustrator file a hatch on a sheet is one area with its pattern, cut to the view's
+/// frame: drawn, it is the lines any other page has, however the view is turned.
+#[test]
+fn a_whole_hatch_on_a_sheet_draws_the_lines_it_stands_for() {
+    let mut p = plan();
+    let doc = &mut p.ed.doc;
+    // (Reaching out of the view on two sides, with a round hole.)
+    let c = [
+        V(-300.0, 100.0),
+        V(4000.0, 100.0),
+        V(4000.0, 3000.0),
+        V(-300.0, 3000.0),
+    ];
+    let c = c.map(|q| doc.add_point(q));
+    let sides = (0..4).map(|k| doc.add_line(c[k], c[(k + 1) % 4]).unwrap());
+    let sides: Vec<EntityId> = sides.collect();
+    let middle = doc.add_point(V(300.0, 300.0));
+    doc.add_circle(middle, 90.0).unwrap();
+    let mut hatch = Hatch::new("ANSI33");
+    hatch.angle = 20.0;
+    hatch.origin = V(35.0, -20.0);
+    doc.add_fill(Fill::new(sides, V(-200.0, 150.0), FillKind::Hatch(hatch)));
+    for turn in QuarterTurn::ALL {
+        page(&mut p, turn);
+        let lines = p.page(p.sheet);
+        let whole = p.page_with(
+            p.sheet,
+            &drift_edit::fills::PatternLibrary::default().kept_whole(),
+        );
+        let hatches = |d: &Drawing| {
+            let of = |i: &&Item| matches!(i.prim, Prim::Hatch(_));
+            d.items.iter().filter(of).count()
+        };
+        assert_eq!((hatches(&lines), hatches(&whole)), (0, 1));
+        // How long its lines are, and the middle of them all.
+        let drawn = |d: &Drawing| {
+            let mut sum = (0.0, DVec2::ZERO);
+            for i in drift_draft::page::without_hatches(&d.items).filter(|i| i.hatch) {
+                let Prim::Line(a, b) = i.prim else {
+                    panic!("{:?}", i.prim)
+                };
+                sum.0 += a.distance(b);
+                sum.1 += (a + b) / 2.0 * a.distance(b);
+            }
+            (sum.0, sum.1 / sum.0)
+        };
+        let ((a, at), (b, bt)) = (drawn(&lines), drawn(&whole));
+        assert!(a > 1000.0 && (a - b).abs() < 1e-3 * a, "{turn:?}: {a} {b}");
+        assert!(at.distance(bt) < 0.02, "{turn:?}: {at} {bt}");
+    }
+}
+
 /// The model's own dimensions and marks in a turned view: every text reads from the bottom or the
 /// right, and what stays level does.
 #[test]

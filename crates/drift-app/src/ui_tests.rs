@@ -4923,6 +4923,20 @@ fn the_model_exports_as_svg_and_pdf_from_the_file_menu() {
     assert!(String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 368.504 255.118]"));
 }
 
+/// Hatches are patterns in an Illustrator file until the box in File, Export is cleared.
+#[test]
+fn hatches_in_illustrator_files_are_patterns_until_the_box_is_cleared() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label_contains("Export").click();
+    h.run();
+    assert!(h.state().ai_swatches);
+    h.get_by_label("Hatches as Illustrator patterns").click();
+    h.run();
+    assert!(!h.state().ai_swatches);
+}
+
 #[test]
 fn a_title_block_template_is_loaded_kept_for_new_sheets_and_undone() {
     let Some(mut h) = harness() else { return };

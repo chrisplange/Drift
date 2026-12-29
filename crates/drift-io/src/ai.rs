@@ -7,10 +7,11 @@
 //! first, curves that meet joined into one path, arcs and circles as Bézier curves (an eighth
 //! of a turn a piece at most, so they are true to within a few millionths of their radius and
 //! come back into Drift as arcs), fills as compound paths, a layer's hatching on a layer of its
-//! own under it (`Walls - HATCH` under `Walls`), copies of blocks and the drawing's groups as
-//! groups under their names ([`crate::ai_groups`]), a sheet's views inside clipping masks, and
-//! text as point text. Lengths are true: a millimetre on the page is a millimetre
-//! in Illustrator (what is larger than an artboard is on its large canvas).
+//! own under it (`Walls - HATCH` under `Walls`), a hatch as one path filled with a pattern
+//! swatch where its page has it whole ([`crate::ai_swatches`]), copies of blocks and the
+//! drawing's groups as groups under their names ([`crate::ai_groups`]), a sheet's views inside
+//! clipping masks, and text as point text. Lengths are true: a millimetre on the page is a
+//! millimetre in Illustrator (what is larger than an artboard is on its large canvas).
 //!
 //! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
 //! format as other programs export it (Rhino, CorelDRAW, CAD and GIS tools). Illustrator 9 and
@@ -31,9 +32,11 @@ use std::rc::Rc;
 
 use drift_core::{Bounds, DVec2, Rgb, TextAlign};
 use drift_draft::page::{
-    Align, CAP_HEIGHT, Drawing, Group, Item, Pen, Prim, dash_pattern, text_width,
+    Align, CAP_HEIGHT, Drawing, Group, HatchPrim, Item, Pen, Prim, dash_pattern, text_width,
 };
+use drift_geom::regions::Edge;
 
+use crate::ai_swatches::{Definition, Swatch, Swatches, definition, painted};
 use crate::ai_text::Stories;
 use crate::clip::{Clip, FillRule, clip_painted, shows_text};
 use crate::dxf_import::{FILL_TOO_LARGE, TEXT_NO_SIZE, TOO_LARGE};
@@ -55,7 +58,7 @@ const CANVAS: f64 = 16383.0;
 
 /// The furthest from its zero that anything is drawn, in points: some 350 km, a hundred
 /// thousand times as far as Illustrator can.
-const FAR: f64 = 1e9;
+pub(crate) const FAR: f64 = 1e9;
 
 /// A font's reach over and under the baseline, in ems, where the font itself isn't known
 /// (Helvetica's).
@@ -64,6 +67,9 @@ const DESCENT: f64 = -0.207;
 
 /// What a layer's hatching is on: the layer's name and this.
 pub const HATCH_LAYER: &str = " - HATCH";
+
+/// The thinnest a line is written (mm).
+pub(crate) const THINNEST: f64 = 0.05;
 
 /// More rings than this in one fill and they are written the way round they are (the fill
 /// says which rule it is by).
@@ -90,7 +96,7 @@ fn near(p: DVec2) -> bool {
     p.x.abs() <= FAR && p.y.abs() <= FAR
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -174,7 +180,7 @@ fn in_1252(s: &str) -> String {
 }
 
 /// A PostScript string in Windows-1252, with what needs it escaped.
-fn string(s: &str) -> String {
+pub(crate) fn string(s: &str) -> String {
     let mut out = String::from("(");
     for c in in_1252(s).chars() {
         match c {
@@ -200,13 +206,19 @@ fn string(s: &str) -> String {
     out
 }
 
-fn rgb(c: Rgb) -> String {
+pub(crate) fn rgb(c: Rgb) -> String {
     let [r, g, b] = c.0.map(|v| num(f64::from(v) / 255.0));
     format!("{r} {g} {b}")
 }
 
 /// The Bézier curves of an arc of `centre + u cos t + v sin t`, from `t0` over `sweep`.
-fn arc_cubics(centre: DVec2, u: DVec2, v: DVec2, t0: f64, sweep: f64) -> Vec<[DVec2; 3]> {
+pub(crate) fn arc_cubics(
+    centre: DVec2,
+    u: DVec2,
+    v: DVec2,
+    t0: f64,
+    sweep: f64,
+) -> Vec<[DVec2; 3]> {
     let n = (sweep.abs() / ARC_STEP - 1e-9).ceil().max(1.0);
     let step = sweep / n;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
@@ -293,6 +305,33 @@ fn steps(start: DVec2, path: &[Piece]) -> Vec<Step> {
     out
 }
 
+/// The boundary of an area, back to its start.
+fn ring_steps(edges: &[Edge]) -> Vec<Step> {
+    let mut out = Vec::new();
+    for edge in edges {
+        match *edge {
+            Edge::Line { b, .. } => out.push(Step::Line(b)),
+            Edge::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => out.extend(
+                arc_cubics(center, DVec2::X * radius, DVec2::Y * radius, start, sweep)
+                    .into_iter()
+                    .map(|[a, b, e]| Step::Cubic(a, b, e)),
+            ),
+        }
+    }
+    // (Exactly where it starts.)
+    if let (Some(first), Some(Step::Line(e) | Step::Cubic(_, _, e))) =
+        (edges.first(), out.last_mut())
+    {
+        *e = first.start();
+    }
+    out
+}
+
 /// A whole circle or ellipse, from angle 0 anticlockwise, back to its start.
 fn round(centre: DVec2, u: DVec2, v: DVec2, t0: f64) -> (DVec2, Vec<Step>) {
     let start = centre + u * t0.cos() + v * t0.sin();
@@ -375,6 +414,7 @@ struct Writer<'a> {
     stroke: String,
     fill: String,
     fonts: Vec<String>,
+    swatches: Swatches,
     /// The view's frame what is written now is masked by.
     window: Option<Bounds>,
 }
@@ -398,7 +438,7 @@ impl Writer<'_> {
         let state = format!(
             "0 R\n{} XA\n1 J 1 j {} w 10 M [{}]{} d\n",
             rgb(pen.color),
-            num(pen.width.max(0.05) * self.pt),
+            num(pen.width.max(THINNEST) * self.pt),
             dashes.join(" "),
             num(offset)
         );
@@ -513,6 +553,53 @@ impl Writer<'_> {
         }
     }
 
+    /// A hatch as one path filled with its pattern's swatch. False: its pattern isn't one tile
+    /// repeated, and it is to be drawn as lines.
+    fn hatched(&mut self, hatch: &HatchPrim, pen: &Pen) -> bool {
+        let Some((pattern, placement)) = &hatch.pattern else {
+            return false;
+        };
+        let Some((name, size)) = self.swatches.of(pattern, placement.scale, pen, self.pt) else {
+            return false;
+        };
+        let origin = placement.origin * self.pt;
+        if !(placement.angle.is_finite() && near(origin)) {
+            return false;
+        }
+        let state = format!(
+            "0 O\n1 XR\n{}\n",
+            painted(name, size, placement.angle, origin)
+        );
+        // (Holes run against what they are cut from: see `oriented`.)
+        let region = &hatch.region;
+        let rings: Vec<(DVec2, Vec<Step>)> = std::iter::once(&region.outer)
+            .chain(&region.holes)
+            .filter_map(|l| Some((l.edges.first()?.start(), ring_steps(&l.edges))))
+            .collect();
+        if !rings
+            .iter()
+            .all(|(start, steps)| self.can_draw_path(*start, steps))
+        {
+            return true;
+        }
+        if state != self.fill {
+            self.out.push_str(&state);
+            self.fill = state;
+        }
+        let compound = rings.len() > 1;
+        if compound {
+            self.out.push_str("*u\n");
+        }
+        for (start, steps) in &rings {
+            self.outline(*start, steps);
+            self.out.push_str("f\n");
+        }
+        if compound {
+            self.out.push_str("*U\n");
+        }
+        true
+    }
+
     fn item(&mut self, item: &Item) {
         let pen = &item.pen;
         match &item.prim {
@@ -620,6 +707,9 @@ impl Writer<'_> {
                 self.fill.clear();
             }
             Prim::Hatch(hatch) => {
+                if self.hatched(hatch, pen) {
+                    return;
+                }
                 for part in item.hatch_parts(hatch) {
                     self.part(&part);
                 }
@@ -839,6 +929,7 @@ pub fn write(d: &Drawing) -> Result<(Vec<u8>, Option<String>), String> {
         stroke: String::new(),
         fill: String::new(),
         fonts: Vec::new(),
+        swatches: Swatches::default(),
         window: None,
     };
     // A layer's hatching goes on a layer of its own just under it, so linework and hatches
@@ -943,6 +1034,7 @@ pub fn write(d: &Drawing) -> Result<(Vec<u8>, Option<String>), String> {
             let _ = writeln!(head, "%AI3_EndEncoding TrueType");
         }
     }
+    head.push_str(&w.swatches.setup());
     let _ = writeln!(head, "%%EndSetup");
     head.push_str(&w.out);
     head.push_str("%%PageTrailer\ngsave annotatepage grestore showpage\n%%Trailer\n%%EOF\n");
@@ -971,6 +1063,14 @@ pub(crate) const MASKS: &str = "clipping masks Drift can't apply (what they hide
 pub(crate) const HIDDEN: &str = "hidden objects";
 pub(crate) const IMAGES: &str = "images";
 pub(crate) const UNREAD_TEXT: &str = "texts Drift can't read";
+
+/// What stands in for a gradient or a pattern, and what to say of the pattern.
+const GREY: Rgb = Rgb([128, 128, 128]);
+pub(crate) const PATTERNS: &str = "Patterns that aren't Drift's hatches, or are mirrored or \
+                                   stretched, come in as a flat grey";
+
+/// The most pattern swatches read from one file.
+const MAX_SWATCHES: usize = 2000;
 
 /// What an operator is given.
 #[derive(Clone, Debug)]
@@ -1012,7 +1112,7 @@ fn tinted(c: Rgb, tint: f64) -> Rgb {
 }
 
 /// Text as the file's bytes give it: UTF-8 where it is that, otherwise Windows-1252.
-fn text_of(bytes: &[u8]) -> String {
+pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_owned(),
         Err(_) => bytes
@@ -1121,6 +1221,10 @@ struct Reader {
     hidden: bool,
     hidden_in: Vec<bool>,
     fill: Rgb,
+    /// The swatch that fills, if one does (`fill` is then what stands in for it).
+    swatch: Option<Swatch>,
+    /// The swatches the file defines, by name.
+    swatches: std::collections::HashMap<String, Definition>,
     stroke: Rgb,
     opacity: f64,
     width: f64,
@@ -1241,7 +1345,6 @@ impl Reader {
             return;
         }
         let layer = self.layer();
-        const GREY: Rgb = Rgb([128, 128, 128]);
         let fill_color = if self.gradient.fill && fill {
             self.art.note(
                 "Gradient fills come in as a flat grey: Drift's fills are one colour".to_owned(),
@@ -1266,6 +1369,11 @@ impl Reader {
                 dashes: self.dashes.clone(),
             }),
             fill: fill.then_some(fill_color),
+            swatch: self
+                .swatch
+                .clone()
+                .filter(|_| fill && !self.gradient.fill)
+                .map(Box::new),
             fill_rule: self.fill_rule,
             fill_opacity: self.opacity,
         });
@@ -1859,11 +1967,12 @@ impl Reader {
                 }
             }
             "p" | "P" => {
-                self.art.note(
-                    "Pattern fills and strokes come in as a flat grey: Drift has its own hatches"
-                        .to_owned(),
-                );
-                self.paint(op == "p", Rgb([128, 128, 128]));
+                self.paint(op == "p", GREY);
+                // (Whether it is one of Drift's is known once it is in a drawing.)
+                match self.pattern() {
+                    Some(swatch) if op == "p" => self.swatch = Some(swatch),
+                    _ => self.art.note(PATTERNS.to_owned()),
+                }
             }
             // Transparency (Illustrator 9 on): a blend mode, then how opaque.
             "Xy" => {
@@ -2023,13 +2132,94 @@ impl Reader {
         }
     }
 
+    /// The swatch a `p` names, as its matrix has it: one the file defines, with nothing in the
+    /// numbers before the matrix, as Illustrator writes them.
+    fn pattern(&self) -> Option<Swatch> {
+        let (Val::Array(matrix), rest) = self.stack.split_last()? else {
+            return None;
+        };
+        let (name, numbers) = rest
+            .split_at_checked(rest.len().checked_sub(10)?)?
+            .1
+            .split_first()?;
+        let Val::Str(name) = name else {
+            return None;
+        };
+        let plain = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let same = |(v, p): (&Val, f64)| matches!(v, Val::Num(n) if *n == p);
+        if !numbers.iter().zip(plain).all(same) {
+            return None;
+        }
+        let name = text_of(name);
+        self.swatches.get(&name)?.placed(name, matrix)
+    }
+
     fn paint(&mut self, fill: bool, color: Rgb) {
         if fill {
             self.fill = color;
+            self.swatch = None;
         } else {
             self.stroke = color;
         }
     }
+}
+
+/// The string that starts at `from`, after its `(`, and where what follows it does.
+pub(crate) fn string_at(bytes: &[u8], from: usize) -> (Vec<u8>, usize) {
+    let at = |k: usize| bytes.get(k).copied();
+    let mut i = from;
+    let mut depth = 1;
+    let mut s = Vec::new();
+    while let Some(c) = at(i) {
+        i += 1;
+        match c {
+            b'\\' => {
+                let Some(e) = at(i) else { break };
+                i += 1;
+                match e {
+                    b'n' => s.push(b'\n'),
+                    b'r' => s.push(b'\r'),
+                    b't' => s.push(b'\t'),
+                    b'b' => s.push(8),
+                    b'f' => s.push(12),
+                    b'0'..=b'7' => {
+                        let mut v = u32::from(e - b'0');
+                        for _ in 0..2 {
+                            match at(i) {
+                                Some(d @ b'0'..=b'7') => {
+                                    v = v * 8 + u32::from(d - b'0');
+                                    i += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        s.push((v & 0xFF) as u8);
+                    }
+                    // A line carried on.
+                    b'\r' => {
+                        if at(i) == Some(b'\n') {
+                            i += 1;
+                        }
+                    }
+                    b'\n' => {}
+                    other => s.push(other),
+                }
+            }
+            b'(' => {
+                depth += 1;
+                s.push(c);
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+                s.push(c);
+            }
+            _ => s.push(c),
+        }
+    }
+    (s, i)
 }
 
 /// What a comment line asks for next.
@@ -2176,6 +2366,8 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         hidden: false,
         hidden_in: Vec::new(),
         fill: Rgb([0, 0, 0]),
+        swatch: None,
+        swatches: std::collections::HashMap::new(),
         stroke: Rgb([0, 0, 0]),
         opacity: 1.0,
         width: 1.0,
@@ -2224,6 +2416,10 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
             let line = bytes.get(i..end).unwrap_or_default();
             let start = i;
             i = end;
+            if line.starts_with(b"%AI3_BeginPattern:") && r.swatches.len() < MAX_SWATCHES {
+                let rest = bytes.get(end..).unwrap_or_default();
+                r.swatches.extend(definition(rest));
+            }
             if let Some(until) = skip_until {
                 if until.iter().any(|end| line.starts_with(end.as_bytes())) {
                     skip_until = None;
@@ -2326,59 +2522,9 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
         match b {
             b' ' | b'\t' | b'\r' | b'\n' | 0 | 12 => i += 1,
             b'(' => {
-                let mut depth = 1;
-                let mut s = Vec::new();
-                i += 1;
-                while let Some(c) = at(i) {
-                    i += 1;
-                    match c {
-                        b'\\' => {
-                            let Some(e) = at(i) else { break };
-                            i += 1;
-                            match e {
-                                b'n' => s.push(b'\n'),
-                                b'r' => s.push(b'\r'),
-                                b't' => s.push(b'\t'),
-                                b'b' => s.push(8),
-                                b'f' => s.push(12),
-                                b'0'..=b'7' => {
-                                    let mut v = u32::from(e - b'0');
-                                    for _ in 0..2 {
-                                        match at(i) {
-                                            Some(d @ b'0'..=b'7') => {
-                                                v = v * 8 + u32::from(d - b'0');
-                                                i += 1;
-                                            }
-                                            _ => break,
-                                        }
-                                    }
-                                    s.push((v & 0xFF) as u8);
-                                }
-                                // A line carried on.
-                                b'\r' => {
-                                    if at(i) == Some(b'\n') {
-                                        i += 1;
-                                    }
-                                }
-                                b'\n' => {}
-                                other => s.push(other),
-                            }
-                        }
-                        b'(' => {
-                            depth += 1;
-                            s.push(c);
-                        }
-                        b')' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                            s.push(c);
-                        }
-                        _ => s.push(c),
-                    }
-                }
-                r.stack.push(Val::Str(s));
+                let (text, end) = string_at(bytes, i + 1);
+                i = end;
+                r.stack.push(Val::Str(text));
             }
             b'[' => {
                 let end = bytes
@@ -2475,6 +2621,10 @@ fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, 
     let mm = |p: DVec2| (p - origin) / unit;
     art.size = DVec2::new(x1 - x0, y1 - y0) / unit;
     for path in &mut art.paths {
+        if let Some(s) = &mut path.swatch {
+            s.at -= origin;
+            s.scale_by(1.0 / unit);
+        }
         if let Some(s) = &mut path.stroke {
             s.width /= unit;
             for d in &mut s.dashes {

@@ -1034,6 +1034,8 @@ pub struct DriftApp {
     refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
+    /// Hatches go into Illustrator files as pattern swatches, not as lines.
+    ai_swatches: bool,
     /// The Export PNG dialog, while open.
     png_dialog: Option<app::png_preview::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
@@ -1364,6 +1366,7 @@ impl DriftApp {
             status_error_next: None,
             refused: None,
             model_annotations: true,
+            ai_swatches: true,
             png_dialog: None,
             png_mode: Default::default(),
             png_ppi: 300.0,

@@ -38,6 +38,7 @@ fn a_drawing_is_linked_and_opened_in_blender() {
         blend,
         addon: None,
         wants_model,
+        drift: None,
     };
     assert_eq!(
         l.h.state().blender_app.started,

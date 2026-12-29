@@ -288,6 +288,8 @@ pub(crate) struct Launch {
     pub(crate) addon: Option<PathBuf>,
     /// Drift draws views from the model Blender sends back.
     pub(crate) wants_model: bool,
+    /// This Drift's own program, for the add-on's Open in Drift to start.
+    pub(crate) drift: Option<PathBuf>,
 }
 
 /// `key=path` as one argument, the path as it is.
@@ -310,6 +312,7 @@ fn arguments(launch: &Launch) -> Vec<OsString> {
     ]);
     args.extend(launch.addon.as_deref().map(|a| keyed("addon=", a)));
     args.extend(launch.wants_model.then(|| "wants-model".into()));
+    args.extend(launch.drift.as_deref().map(|d| keyed("drift=", d)));
     args
 }
 
@@ -509,6 +512,8 @@ impl DriftApp {
             blend: followed.map(|f| f.blend),
             addon: (self.blender_app.addon_dir.as_deref()).and_then(addon_file),
             wants_model: self.model_views,
+            // (A test is no Drift to start.)
+            drift: std::env::current_exe().ok().filter(|_| !cfg!(test)),
         };
         if let Err(e) = self.blender_app.start(&program, &launch) {
             // (Linked only for that, it isn't left so.)
@@ -679,6 +684,9 @@ mod tests {
             assert_eq!(args[4], link.as_os_str());
             assert_eq!(args[5], keyed("addon=", addon));
             assert_eq!(args[6..], ["wants-model"]);
+            let drift = Path::new("/opt/Drift/drift");
+            launch.drift = Some(drift.to_owned());
+            assert_eq!(arguments(&launch)[7..], [keyed("drift=", drift)]);
         }
     }
 

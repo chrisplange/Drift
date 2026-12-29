@@ -3,6 +3,7 @@
 sidebar, Drift in an object's properties, and following Drift's files as they change."""
 
 import os
+import subprocess
 import time
 
 import bpy
@@ -267,6 +268,23 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         "with all the storeys in it",
         type=bpy.types.Collection,
         poll=may_be_around,
+    )
+
+
+class DRIFT_PG_send(bpy.types.PropertyGroup):
+    """A scene sent to Drift as it is: nothing in it has to have come from Drift."""
+
+    on: BoolProperty(
+        name="Send Scene to Drift",
+        description="Each time the .blend is saved, write the scene as a model for Drift, beside the "
+        ".blend. Import that in Drift once: from then on Drift says when it has changed, and draws "
+        "its views again in place",
+        default=False,
+    )
+    collection: PointerProperty(
+        name="Only",
+        description="Send only what is in this collection. Empty: all of the scene that is rendered",
+        type=bpy.types.Collection,
     )
 
 
@@ -664,6 +682,68 @@ class DRIFT_OT_send_model(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def send_scene_and_say(operator, scene):
+    """Write the scene's model now. Where it is, or None, with the reason reported."""
+    sent, text = model.try_to_send_scene(scene)
+    if not sent:
+        text = text or model.scene_unsent(scene)
+        set_status(text)
+        operator.report({"ERROR"}, text)
+        return None
+    text = text or "Drift has {}'s model as it is".format(scene.name)
+    set_status(text)
+    operator.report({"INFO"}, text)
+    return model.scene_path(scene)
+
+
+class DRIFT_OT_send_scene(bpy.types.Operator):
+    """Write the scene's model beside the .blend now, for Drift to draw views of"""
+
+    bl_idname = "drift.send_scene"
+    bl_label = "Send Scene to Drift"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        return {"FINISHED"} if send_scene_and_say(self, context.scene) else {"CANCELLED"}
+
+
+class DRIFT_OT_open_in_drift(bpy.types.Operator):
+    """Write the scene's model, and open it in Drift to choose the views to draw"""
+
+    bl_idname = "drift.open_in_drift"
+    bl_label = "Open in Drift"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        path = send_scene_and_say(self, context.scene)
+        if path is None:
+            return {"CANCELLED"}
+        program = source.drift_program()
+        name = os.path.basename(path)
+        if program is None:
+            # Drift says where it is when it opens a drawing here: until then, by hand.
+            self.report(
+                {"WARNING"},
+                "Drop {} on Drift's window, or choose File → Import there (it is beside the "
+                ".blend)".format(name),
+            )
+            return {"FINISHED"}
+        try:
+            # (The program alone, with the file as its one argument: no shell reads either.)
+            subprocess.Popen(
+                [program, path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=os.path.dirname(program) or None,
+            )
+        except OSError as e:
+            self.report({"ERROR"}, "Could not start Drift: {}".format(e.strerror or e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Opening {} in Drift".format(name))
+        return {"FINISHED"}
+
+
 def followed(obj):
     """The object that says which file ``obj`` follows: itself, or its plan's root."""
     return obj if curves.is_profile(obj) else plan.root_of(obj)
@@ -864,6 +944,33 @@ class DRIFT_PT_send(PlanPanel, bpy.types.Panel):
         layout.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
 
 
+class DRIFT_PT_send_scene(DriftTab, bpy.types.Panel):
+    """A scene with nothing of Drift's in it goes too: all of it, or one collection."""
+
+    bl_label = "Send Scene to Drift"
+    bl_idname = "DRIFT_PT_send_scene"
+    bl_parent_id = DRIFT_PT_profiles.bl_idname
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.drift_send, "on", text="")
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.drift_send
+        column = layout.column()
+        column.active = settings.on
+        column.label(text="With each save of the .blend")
+        layout.prop(settings, "collection")
+        if not bpy.data.filepath:
+            layout.label(text="Save the .blend first: the model goes beside it", icon="INFO")
+        else:
+            name = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+            layout.label(text=name + model.obj.EXTENSION, icon="FILE")
+        row = layout.row(align=True)
+        row.operator(DRIFT_OT_send_scene.bl_idname, text="Send Now", icon="EXPORT")
+        row.operator(DRIFT_OT_open_in_drift.bl_idname, text="Open in Drift")
+
+
 class DRIFT_PT_object(bpy.types.Panel):
     """Properties → Object: what is set for this one run of walls, door, window or block copy."""
 
@@ -926,6 +1033,7 @@ PANELS = (
     DRIFT_PT_plan,
     DRIFT_PT_storeys,
     DRIFT_PT_send,
+    DRIFT_PT_send_scene,
     DRIFT_PT_object,
 )
 
@@ -1022,6 +1130,7 @@ def menu_import(self, context):
 classes = (
     DRIFT_PG_choice,
     DRIFT_PG_plan,
+    DRIFT_PG_send,
     DRIFT_PG_window,
     DRIFT_PG_walls,
     DRIFT_OT_import_profiles,
@@ -1036,6 +1145,8 @@ classes = (
     DRIFT_OT_clear_gone,
     DRIFT_OT_move_storey,
     DRIFT_OT_send_model,
+    DRIFT_OT_send_scene,
+    DRIFT_OT_open_in_drift,
     DRIFT_MT_follow,
     *PANELS,
 )
@@ -1051,6 +1162,7 @@ def register():
         default=False,
     )
     bpy.types.WindowManager.drift_status = StringProperty(name="Drift status")
+    bpy.types.Scene.drift_send = PointerProperty(type=DRIFT_PG_send)
     bpy.types.Object.drift_plan_settings = PointerProperty(type=DRIFT_PG_plan)
     bpy.types.Object.drift_walls_settings = PointerProperty(type=DRIFT_PG_walls)
     bpy.types.Collection.drift_model = PointerProperty(
@@ -1081,6 +1193,7 @@ def unregister():
     del bpy.types.Collection.drift_model
     del bpy.types.Object.drift_walls_settings
     del bpy.types.Object.drift_plan_settings
+    del bpy.types.Scene.drift_send
     del bpy.types.WindowManager.drift_status
     del bpy.types.Scene.drift_auto_reload
     for cls in reversed(classes):

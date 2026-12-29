@@ -23,7 +23,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use std::rc::Rc;
 
-use crate::clip::{Clip, clip_painted};
+use crate::clip::{Clip, FillRule, clip_painted};
 use crate::vector::{Artwork, Painted, Seg, Stroke, Subpath, Text};
 
 /// `<use>` copies and nested documents go at most this deep.
@@ -961,8 +961,12 @@ impl<'a, 'input> Reader<'a, 'input> {
                 } else {
                     self.color_of(&style.fill.clone(), &style, 1.0)
                 };
-                let (stroke_parts, fill_parts, clipped) =
-                    clip_painted(&subpaths, &clips, stroke.is_some() || fill.is_none(), true);
+                let (stroke_parts, fill_parts, clipped) = clip_painted(
+                    &subpaths,
+                    &clips,
+                    stroke.is_some() || fill.is_none(),
+                    Some(FillRule::EvenOdd),
+                );
                 self.art.clipping.add_painted(clipped, fill.is_some());
                 let fill_opacity = style.fill_opacity.min(1.0);
                 if stroke.is_none() && fill.is_none() {
@@ -976,6 +980,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                             subpaths: stroke_parts,
                             stroke,
                             fill,
+                            fill_rule: FillRule::EvenOdd,
                             fill_opacity,
                         });
                     }
@@ -988,6 +993,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: stroke_parts,
                         stroke,
                         fill: None,
+                        fill_rule: FillRule::EvenOdd,
                         fill_opacity: 1.0,
                     });
                 }
@@ -997,6 +1003,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: fill_parts,
                         stroke: None,
                         fill,
+                        fill_rule: FillRule::EvenOdd,
                         fill_opacity,
                     });
                 }
@@ -1527,7 +1534,9 @@ mod tests {
 </svg>"#
             );
             let art = read(&svg, "plan").unwrap();
-            assert_eq!(art.clipping.trimmed, 1, "{paint}");
+            // (A fill that comes in whole isn't trimmed.)
+            let stroked = paint.contains("stroke");
+            assert_eq!(art.clipping.trimmed, usize::from(stroked), "{paint}");
             let noted = art.notes.iter().any(|n| n.contains("too intricate"));
             assert_eq!(noted, art.clipping.whole > 0, "{paint}");
             art.clipping.whole

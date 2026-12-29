@@ -341,3 +341,93 @@ fn the_dialog_fits_a_small_window() {
     let status = h.state().status.as_ref().unwrap().text.clone();
     assert!(status.contains("couldn't be kept"), "{status}");
 }
+
+/// The drawing keeps where an imported model's file is: a changed file is seen, said, and read
+/// from there without being asked for, also by a Drift that was started since.
+#[test]
+fn an_imported_models_file_is_kept_and_watched() {
+    let Some(mut h) = harness() else {
+        return;
+    };
+    let dir = folder("watched");
+    let path = dir.join("part.obj");
+    let narrow = boxes(&[([0.0; 3], [100.0, 20.0, 40.0])]);
+    std::fs::write(&path, &narrow).unwrap();
+    import(&mut h, &path);
+    let (id, kept) = {
+        let (id, m) = h.state().drawing.editor.doc.models().next().unwrap();
+        (id, m.relative.clone())
+    };
+    let whole = std::path::absolute(&path).unwrap();
+    // (The drawing was never saved: there is no folder to say it from. Where it was read is
+    // known for as long as Drift runs.)
+    assert_eq!(kept, "");
+    assert_eq!(h.state().model_file(id), Some(whole.clone()));
+    // Saved beside it, the drawing says where the file is from there, and never the folder.
+    let drawing = dir.join("Part.drift");
+    h.state_mut().drawing.file.path = Some(drawing.clone());
+    // As it was drawn, nothing is said.
+    h.state_mut().look_at_model_files_now();
+    assert!(h.state().changed_model().is_none());
+    h.run();
+    assert!(h.query_by_label("Model changed").is_none());
+    // Changed, it is said once, and the status bar has the update.
+    let wide = boxes(&[([0.0; 3], [140.0, 20.0, 40.0])]);
+    std::fs::write(&path, &wide).unwrap();
+    h.state_mut().status_next = None;
+    h.state_mut().look_at_model_files_now();
+    assert_eq!(h.state().changed_model().map(|(id, _)| id), Some(id));
+    let said = h.state().status_next.clone().unwrap_or_default();
+    assert!(said.contains("part.obj has changed"), "{said}");
+    h.state_mut().status_next = None;
+    h.state_mut().look_at_model_files_now();
+    assert_eq!(h.state().status_next, None);
+    // A Drift started since has only what the drawing says: as of the last update, where the
+    // file is from the drawing's folder.
+    h.state_mut().model_paths = Default::default();
+    assert_eq!(h.state().model_file(id), None, "not known yet");
+    let again = h.state_mut().located(
+        drift_io::model::ModelFile::new("part.obj", wide.as_bytes()),
+        Some(&path),
+    );
+    assert_eq!(again.relative, "part.obj");
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut m = ed.doc.model(id).unwrap().clone();
+        m.relative = again.relative;
+        ed.doc.begin();
+        ed.doc.set_model(id, m).unwrap();
+        assert!(ed.commit("Where the model is"));
+    }
+    let text = drift_io::save(&h.state().drawing.editor.doc, &Default::default());
+    assert!(text.contains(r#""relative":"part.obj""#) && !text.contains("drift-ui-update"));
+    assert_eq!(h.state().model_file(id), Some(whole.clone()));
+    h.state_mut().look_at_model_files_now();
+    h.run();
+    h.get_by_label("Model changed").click();
+    h.run();
+    h.get_by_label("Update views").click();
+    for _ in 0..500 {
+        h.run_steps(1);
+        if h.state().model_update.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.state().model_update.is_some(), "the file was asked for");
+    h.run_steps(8);
+    h.get_by_label("Update views").click();
+    h.run();
+    let size = h.state().drawing.editor.doc.model(id).unwrap().size;
+    assert!((size.x - 140.0).abs() < 1e-6, "{size:?}");
+    h.state_mut().look_at_model_files_now();
+    assert!(h.state().changed_model().is_none());
+    h.run();
+    assert!(h.query_by_label("Model changed").is_none());
+    // A file that has gone is only not found: the views stay, and it is asked for as before.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(h.state().model_file(id), None);
+    h.state_mut().look_at_model_files_now();
+    assert!(h.state().changed_model().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -19,7 +19,7 @@ use drift_core::tolerance;
 use drift_core::{DVec2, RefPrim, Rgb, UnderlayImage};
 use lopdf::{Dictionary, Document, Object};
 
-use crate::clip::{Clip, ClipCount, clip_painted, shows_text, uncovered};
+use crate::clip::{Clip, ClipCount, FillRule, clip_painted, shows_text, uncovered};
 use crate::icc::CmykProfile;
 use crate::pdf_text::Font;
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
@@ -161,7 +161,8 @@ fn says_no_content(text: &str) -> bool {
 struct PdfPath {
     subpaths: Vec<Subpath>,
     stroke: Option<Stroke>,
-    fill: Option<Rgb>,
+    /// Its colour, and which of its subpaths are holes in it.
+    fill: Option<(Rgb, FillRule)>,
     /// How opaque the fill is, 0–1 (the graphics state's `ca`).
     fill_opacity: f64,
     /// The optional-content group (layer) it is drawn in.
@@ -174,7 +175,7 @@ impl PdfPath {
     fn new(
         subpaths: Vec<Subpath>,
         stroke: Option<Stroke>,
-        fill: Option<Rgb>,
+        fill: Option<(Rgb, FillRule)>,
         fill_opacity: f64,
         layer: Option<String>,
     ) -> Self {
@@ -473,7 +474,8 @@ pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, St
                 width: s.width * mm,
                 dashes: s.dashes.iter().map(|d| d * mm).collect(),
             }),
-            fill: path.fill,
+            fill: path.fill.map(|(color, _)| color),
+            fill_rule: path.fill.map_or_else(FillRule::default, |(_, rule)| rule),
             fill_opacity: path.fill_opacity,
         });
     }
@@ -1036,8 +1038,8 @@ impl<'a> Reader<'a> {
     /// Strokes and text painted before an opaque fill over `region`, under it: put on the
     /// covered layer, strokes cut where the fill's edge crosses them. A stroke along the
     /// fill's edge still shows (half of it does).
-    fn cover(&mut self, region: &[Subpath]) {
-        let Some(cover) = Clip::from_subpaths(region) else {
+    fn cover(&mut self, region: &[Subpath], rule: FillRule) {
+        let Some(cover) = Clip::filled(region, rule) else {
             return;
         };
         let (lo, hi) = cover.bounds();
@@ -1661,13 +1663,18 @@ impl<'a> Reader<'a> {
                         && gs.stroke_alpha > 0.0;
                     let fills = matches!(operator, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*")
                         && gs.fill_alpha > 0.0;
+                    let rule = if operator.ends_with('*') {
+                        FillRule::EvenOdd
+                    } else {
+                        FillRule::Winding
+                    };
                     if strokes && gs.stroke_alpha < 1.0 {
                         self.transparency = true;
                     }
                     if !paths.is_empty() && (strokes || fills) {
                         self.segments += paths.iter().map(|s| s.segs.len()).sum::<usize>();
                         let (stroke_parts, fill_parts, clipped) =
-                            clip_painted(&paths, &gs.clips, strokes, true);
+                            clip_painted(&paths, &gs.clips, strokes, Some(rule));
                         self.clipping.add_painted(clipped, fills);
                         let scale = gs.scale();
                         let stroke = strokes.then(|| Stroke {
@@ -1675,7 +1682,7 @@ impl<'a> Reader<'a> {
                             width: gs.width * scale,
                             dashes: gs.dashes.iter().map(|d| d * scale).collect(),
                         });
-                        let fill = fills.then_some(gs.fill);
+                        let fill = fills.then_some((gs.fill, rule));
                         // An opaque fill hides what was painted before it, under it.
                         if fills
                             && !self.in_glyph
@@ -1684,7 +1691,7 @@ impl<'a> Reader<'a> {
                             && !gs.soft_mask
                             && !fill_parts.is_empty()
                         {
-                            self.cover(&fill_parts);
+                            self.cover(&fill_parts, rule);
                         }
                         let layer = layers.iter().rev().find_map(Clone::clone);
                         if stroke_parts == fill_parts {
@@ -2393,7 +2400,8 @@ mod tests {
             );
             let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
             let art = read_artwork(&page, 1, "plan").unwrap();
-            assert_eq!(art.clipping.trimmed, 1, "{paint}");
+            // (A fill that comes in whole isn't trimmed.)
+            assert_eq!(art.clipping.trimmed, usize::from(paint != "f"), "{paint}");
             let noted = art.notes.iter().any(|n| n.contains("too intricate"));
             assert_eq!(noted, art.clipping.whole > 0, "{paint}");
             art.clipping.whole

@@ -10,8 +10,8 @@ use crate::app::inspector::Skeleton;
 use std::rc::Rc;
 
 use drift_core::{
-    Across, Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, ArrayTie, ArrayTies,
-    EntityId, InstanceId, PathSizing, Sizing, SketchItem, Steps, TextId,
+    Across, Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayKind, ArrayLayout, ArrayTie,
+    ArrayTies, EntityId, InstanceId, PathSizing, Sizing, SketchItem, Steps, TextId,
 };
 use drift_edit::arrays::{CanvasSet, OnCanvas, RowBy};
 
@@ -24,6 +24,16 @@ pub(crate) enum ArrayMode {
     Linear,
     Circular,
     Path,
+}
+
+impl ArrayMode {
+    fn kind(self) -> ArrayKind {
+        match self {
+            ArrayMode::Linear => ArrayKind::Linear,
+            ArrayMode::Circular => ArrayKind::Circular,
+            ArrayMode::Path => ArrayKind::Path,
+        }
+    }
 }
 
 /// What a row is sized by; the third of count, spacing and length follows. (Along a path, the
@@ -39,7 +49,8 @@ pub(crate) enum SizeBy {
     Fill,
 }
 
-/// The fields' text, so they take expressions and units.
+/// The fields' text, so they take expressions and units. Each kind of array has its own, so
+/// looking at another leaves them as they are.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ArrayFields {
     pub(crate) mode: ArrayMode,
@@ -55,6 +66,9 @@ pub(crate) struct ArrayFields {
     pub(crate) cy: String,
     /// A second direction, and what it is when it is on.
     pub(crate) grid: bool,
+    pub(crate) path_size_by: SizeBy,
+    pub(crate) path_count: String,
+    pub(crate) path_spacing: String,
     /// Along a path: the copies turn with it, and go against the way it is drawn.
     pub(crate) align: bool,
     pub(crate) reverse: bool,
@@ -88,6 +102,9 @@ impl Default for ArrayFields {
             cx: "0".into(),
             cy: "0".into(),
             grid: false,
+            path_size_by: SizeBy::Spacing,
+            path_count: "3".into(),
+            path_spacing: "20".into(),
             align: true,
             reverse: false,
             across: AcrossFields {
@@ -98,6 +115,54 @@ impl Default for ArrayFields {
                 angle: "90".into(),
                 clear: false,
             },
+        }
+    }
+}
+
+impl ArrayFields {
+    /// Show the fields of another kind.
+    fn choose(&mut self, mode: ArrayMode) {
+        self.mode = mode;
+        let unset = ArrayFields::default();
+        // (Not set yet, those along a path are the row's.)
+        if mode == ArrayMode::Path
+            && (self.path_size_by, &self.path_count, &self.path_spacing)
+                == (unset.path_size_by, &unset.path_count, &unset.path_spacing)
+        {
+            self.path_size_by = self.size_by;
+            self.path_count = self.linear_count.clone();
+            self.path_spacing = self.spacing.clone();
+        }
+    }
+
+    /// Take the fields `from` has for the kind it is, leaving the other kinds'.
+    fn take(&mut self, from: ArrayFields) {
+        self.mode = from.mode;
+        match from.mode {
+            ArrayMode::Linear => {
+                self.size_by = from.size_by;
+                self.linear_count = from.linear_count;
+                self.spacing = from.spacing;
+                self.length = from.length;
+                self.direction = from.direction;
+                self.clear = from.clear;
+                self.grid = from.grid;
+                // (Without a second direction, it says only what one would start as.)
+                if from.grid {
+                    self.across = from.across;
+                }
+            }
+            ArrayMode::Circular => {
+                self.circular_count = from.circular_count;
+                self.angle = from.angle;
+                (self.cx, self.cy) = (from.cx, from.cy);
+            }
+            ArrayMode::Path => {
+                self.path_size_by = from.path_size_by;
+                self.path_count = from.path_count;
+                self.path_spacing = from.path_spacing;
+                self.align = from.align;
+            }
         }
     }
 }
@@ -211,6 +276,8 @@ struct Exact {
     row_spacing: Amount,
     row_length: Amount,
     row_angle: Amount,
+    path_count: Amount,
+    path_spacing: Amount,
 }
 
 /// What was done in an array's fields.
@@ -241,7 +308,7 @@ fn array_fields(
         (ArrayMode::Path, "Path"),
     ];
     if let Some(mode) = theme::segmented(ui, f.mode, &modes) {
-        f.mode = mode;
+        f.choose(mode);
         (t.changed, t.settled) = (true, true);
     }
     ui.add_space(6.0);
@@ -325,20 +392,21 @@ fn array_fields(
                 (SizeBy::Length, "Evenly"),
                 (SizeBy::Fill, "Fill"),
             ];
-            let picked = theme::segmented(ui, f.size_by, &by);
+            let picked = theme::segmented(ui, f.path_size_by, &by);
             ui.add_space(6.0);
             let next = "Along the path, from each to the next. Those past its end are left off";
             let most = "The most the spacing may be: as many as it takes, evenly";
-            if f.size_by != SizeBy::Fill {
-                field(ui, "Count", &mut f.linear_count, Kind::Number, count);
+            let every = &mut f.path_spacing;
+            if f.path_size_by != SizeBy::Fill {
+                field(ui, "Count", &mut f.path_count, Kind::Number, count);
             }
-            match f.size_by {
-                SizeBy::Spacing => field(ui, "Every", &mut f.spacing, Kind::Length, next),
-                SizeBy::Fill => field(ui, "At most", &mut f.spacing, Kind::Length, most),
+            match f.path_size_by {
+                SizeBy::Spacing => field(ui, "Every", every, Kind::Length, next),
+                SizeBy::Fill => field(ui, "At most", every, Kind::Length, most),
                 SizeBy::Length => {}
             }
             if let Some(by) = picked {
-                (f.size_by, chosen) = (by, true);
+                (f.path_size_by, chosen) = (by, true);
             }
             chosen |= theme::checkbox(ui, &mut f.align, "Turn with the path")
                 .on_hover_text("Off, the copies stay the way the original is")
@@ -465,6 +533,50 @@ fn sized_by(s: &Sizing, n: &mut Amount, spacing: &mut Amount, length: &mut Amoun
     }
 }
 
+/// How far apart the copies of `a`, `step` apart now, start as in a row or along a path. A
+/// ring's may be nearer than the source is wide, or turn on the spot: then with a gap.
+fn first_spacing(ed: &drift_edit::editor::Editor, a: &Array, step: f64) -> f64 {
+    if !matches!(a.layout, ArrayLayout::Circular { .. }) {
+        return step;
+    }
+    let long = |along| drift_geom::arrays::source_extent(&ed.doc, a, along);
+    let own = long(drift_core::DVec2::X);
+    if step > own.max(drift_core::tolerance::NONE) {
+        return step;
+    }
+    // (A source with no width is as far apart as it is high.)
+    let own = if own > drift_core::tolerance::NONE {
+        own
+    } else {
+        long(drift_core::DVec2::Y)
+    };
+    own * 1.5
+}
+
+/// Whether the places of `s` run on in a straight line from `base` by `way`. Those of a ring
+/// don't, two of them neither: a row made of it is level.
+fn runs_straight(s: &Steps, base: drift_core::DVec2, way: drift_core::DVec2) -> bool {
+    let Some(along) = way.try_normalize() else {
+        return false;
+    };
+    let near = 1e-6 * way.length().max(1.0);
+    let on = |k| along.perp_dot(s.point(k, base) - base).abs() <= near;
+    !matches!(s.step, drift_core::Step::Turn { .. }) && (1..s.count).all(on)
+}
+
+/// What the pointer sets first of a new array on the canvas.
+fn first_set(layout: &ArrayLayout) -> CanvasSet {
+    match layout {
+        ArrayLayout::Circular { .. } => CanvasSet::Center,
+        ArrayLayout::Path { .. } => CanvasSet::Path,
+        ArrayLayout::Linear {
+            sizing: Sizing::Spacing { .. },
+            ..
+        } => CanvasSet::Spacing,
+        ArrayLayout::Linear { .. } => CanvasSet::Length,
+    }
+}
+
 /// The editor's name for a way of sizing.
 fn row_by(by: SizeBy) -> RowBy {
     match by {
@@ -510,6 +622,8 @@ impl DriftApp {
         let count = || value(|f| &f.linear_count, |x| &x.linear_count, Kind::Number);
         let spacing = || value(|f| &f.spacing, |x| &x.spacing, Kind::Length);
         let length = || value(|f| &f.length, |x| &x.length, Kind::Length);
+        let along = || value(|f| &f.path_count, |x| &x.path_count, Kind::Number);
+        let every = || value(|f| &f.path_spacing, |x| &x.path_spacing, Kind::Length);
         Ok(match f.mode {
             ArrayMode::Linear => ArrayLayout::Linear {
                 direction: value(|f| &f.direction, |x| &x.direction, Kind::Angle)?,
@@ -532,13 +646,13 @@ impl DriftApp {
             ArrayMode::Path => ArrayLayout::Path {
                 path: path.to_vec(),
                 reverse: f.reverse,
-                sizing: match f.size_by {
+                sizing: match f.path_size_by {
                     SizeBy::Spacing => PathSizing::Spacing {
-                        count: count()?,
-                        spacing: spacing()?,
+                        count: along()?,
+                        spacing: every()?,
                     },
-                    SizeBy::Length => PathSizing::Even { count: count()? },
-                    SizeBy::Fill => PathSizing::Fill { most: spacing()? },
+                    SizeBy::Length => PathSizing::Even { count: along()? },
+                    SizeBy::Fill => PathSizing::Fill { most: every()? },
                 },
                 align: f.align,
             },
@@ -553,7 +667,7 @@ impl DriftApp {
         })
     }
 
-    /// The layout array `a` takes from its fields, which showed `shown`. A row sized another way
+    /// The layout array `a` takes from its fields, which showed `shown`, of the same kind. A row sized another way
     /// stays the row it is, with what was typed just before (a click on Length ends the
     /// typing of a count, and is the choice).
     fn settled_layout(
@@ -566,15 +680,15 @@ impl DriftApp {
         let first = fields.size_by != was.size_by;
         let second = fields.grid && was.grid && fields.across.size_by != was.across.size_by;
         let along = fields.mode == ArrayMode::Path;
-        if along && was.mode == ArrayMode::Path && first {
+        if along && was.mode == ArrayMode::Path && fields.path_size_by != was.path_size_by {
             // (What was typed just before, then the same places sized the other way.)
             let mut typed = fields.clone();
-            typed.size_by = was.size_by;
+            typed.path_size_by = was.path_size_by;
             let mut a = a.clone();
             a.layout = self.array_layout(&typed, Some(shown), a.layout.path())?;
-            return self.path_sized_by(&a, fields.size_by);
+            return self.path_sized_by(&a, fields.path_size_by);
         }
-        if fields.mode != was.mode || along || !(first || second) {
+        if along || !(first || second) {
             return self.array_layout(fields, Some(shown), a.layout.path());
         }
         let mut typed = fields.clone();
@@ -626,8 +740,8 @@ impl DriftApp {
     }
 
     /// The fields that say array `a`'s layout, and the values they show. What the layout
-    /// doesn't say is where the other kind of array would start from: round the middle of the
-    /// row, or on from the source to the ring's first copy.
+    /// doesn't say is where the other kinds of array would start from: round the middle of the
+    /// row, a level row with its copies as far apart as the ring's, or on along a straight path.
     fn fields_of(&self, a: &Array) -> (ArrayFields, Exact) {
         let ed = &self.drawing.editor;
         let mut x = Exact {
@@ -637,21 +751,20 @@ impl DriftApp {
         if let (Ok(s), Some(base)) = (ed.array_steps(a), ed.array_base(a)) {
             let gaps = s.count.saturating_sub(1).max(1);
             let way = s.point(1, base) - base;
+            let apart = first_spacing(ed, a, way.length());
             let middle = (base + s.point(gaps, base)) * 0.5;
             x.linear_count = f64::from(s.count).into();
             x.circular_count = x.linear_count.clone();
-            x.spacing = way.length().into();
-            x.length = (way.length() * f64::from(gaps)).into();
-            x.direction = way.to_angle().to_degrees().into();
+            x.spacing = apart.into();
+            x.length = (apart * f64::from(gaps)).into();
+            if runs_straight(&s, base, way) {
+                x.direction = way.to_angle().to_degrees().into();
+            }
             (x.cx, x.cy) = (middle.x.into(), middle.y.into());
             // (A second direction not there yet: three rows, or as many as there may be, as far
             // apart as the copies are.)
             let grid = s.rows > 1;
-            let next = if grid {
-                s.across.length()
-            } else {
-                way.length()
-            };
+            let next = if grid { s.across.length() } else { apart };
             // (Measured between places, so off by a rounding.)
             let next = (next * 1e9).round() / 1e9;
             let fit = drift_core::arrays::MOST_PLACES / s.count.max(1);
@@ -679,6 +792,9 @@ impl DriftApp {
                     let (next, whole) = (&mut x.row_spacing, &mut x.row_length);
                     f.across.size_by = sized_by(&y.sizing, &mut x.rows, next, whole);
                 }
+                f.path_size_by = f.size_by;
+                x.path_count = x.linear_count.clone();
+                x.path_spacing = x.spacing.clone();
             }
             ArrayLayout::Path {
                 reverse,
@@ -689,23 +805,28 @@ impl DriftApp {
                 f.mode = ArrayMode::Path;
                 (f.align, f.reverse) = (*align, *reverse);
                 // (Along the path, not across its bends.)
+                x.path_count = x.linear_count.clone();
+                x.path_spacing = x.spacing.clone();
                 if let Some(step) = drift_geom::arrays::path_step(&ed.doc, a) {
-                    x.spacing = ((step * 1e9).round() / 1e9).into();
+                    x.path_spacing = ((step * 1e9).round() / 1e9).into();
                 }
-                f.size_by = match sizing {
+                f.path_size_by = match sizing {
                     PathSizing::Spacing { count, spacing } => {
-                        (x.linear_count, x.spacing) = (count.clone(), spacing.clone());
+                        (x.path_count, x.path_spacing) = (count.clone(), spacing.clone());
                         SizeBy::Spacing
                     }
                     PathSizing::Even { count } => {
-                        x.linear_count = count.clone();
+                        x.path_count = count.clone();
                         SizeBy::Length
                     }
                     PathSizing::Fill { most } => {
-                        x.spacing = most.clone();
+                        x.path_spacing = most.clone();
                         SizeBy::Fill
                     }
                 };
+                f.size_by = f.path_size_by;
+                x.linear_count = x.path_count.clone();
+                x.spacing = x.path_spacing.clone();
             }
             ArrayLayout::Circular {
                 center: [cx, cy],
@@ -715,6 +836,8 @@ impl DriftApp {
                 f.mode = ArrayMode::Circular;
                 (x.cx, x.cy) = (cx.clone(), cy.clone());
                 (x.circular_count, x.angle) = (count.clone(), angle.clone());
+                x.path_count = x.linear_count.clone();
+                x.path_spacing = x.spacing.clone();
             }
         }
         let units = ed.doc.units();
@@ -729,6 +852,8 @@ impl DriftApp {
         let angle = |a: &Amount| text(a, &|v| format!("{}°", plain(v)));
         f.linear_count = text(&x.linear_count, &plain);
         f.circular_count = text(&x.circular_count, &plain);
+        f.path_count = text(&x.path_count, &plain);
+        f.path_spacing = length(&x.path_spacing);
         (f.spacing, f.length) = (length(&x.spacing), length(&x.length));
         (f.direction, f.angle) = (angle(&x.direction), angle(&x.angle));
         (f.cx, f.cy) = (length(&x.cx), length(&x.cy));
@@ -1025,15 +1150,10 @@ impl DriftApp {
         let bad = |text: &str, kind| ed.array_amount(text, kind).err().map(|e| e.to_string());
         let t = array_fields(ui, &mut fields, &bad);
         self.arrays.editing.remove(&id);
-        if t.settled && !t.esc && as_is != fields {
-            let layout = self.settled_layout(&a, &fields, &shown);
-            if let Ok(to @ ArrayLayout::Path { path, .. }) = &layout
-                && path.is_empty()
-            {
-                self.pick_array_path(id, to.clone());
-                return;
-            }
-            let set = layout.and_then(|layout| {
+        if t.settled && !t.esc && as_is.mode != fields.mode {
+            self.change_array_kind(id, as_is.mode, &fields, ui.input(|i| i.time));
+        } else if t.settled && !t.esc && as_is != fields {
+            let set = (self.settled_layout(&a, &fields, &shown)).and_then(|layout| {
                 self.drawing
                     .editor
                     .edit_array(id, "Array", |a| a.layout = layout)
@@ -1098,6 +1218,54 @@ impl DriftApp {
         });
     }
 
+    /// Make array `id`, whose fields are `typed` and showed a `was`, the kind they now say: what
+    /// it was when it last was one, else what its places come to as one.
+    fn change_array_kind(&mut self, id: ArrayId, was: ArrayMode, typed: &ArrayFields, now: f64) {
+        let mode = typed.mode;
+        // (What was typed just before goes into the kind it is of, as on leaving a field. What
+        // doesn't work out is dropped.)
+        let mut fields = typed.clone();
+        fields.mode = was;
+        if let Some(a) = self.drawing.editor.doc.array(id).cloned() {
+            let shown = self.fields_of(&a);
+            if fields != shown.0
+                && let Ok(layout) = self.array_layout(&fields, Some(&shown), a.layout.path())
+            {
+                let ed = &mut self.drawing.editor;
+                let _ = ed.edit_array(id, "Array", |a| a.layout = layout);
+            }
+        }
+        let Some(a) = self.drawing.editor.doc.array(id).cloned() else {
+            return;
+        };
+        let last = self.drawing.editor.array_as(id, mode.kind());
+        let layout = match &last {
+            Some(last) => Ok(last.layout.clone()),
+            None => {
+                let shown = self.fields_of(&a);
+                let mut fields = shown.0.clone();
+                fields.choose(mode);
+                self.array_layout(&fields, Some(&shown), &[])
+            }
+        };
+        let set = layout.and_then(|layout| {
+            // (Along which path is still to be picked.)
+            if matches!(&layout, ArrayLayout::Path { path, .. } if path.is_empty()) {
+                self.pick_array_path(id, layout);
+                return Ok(false);
+            }
+            let ed = &mut self.drawing.editor;
+            match last {
+                Some(last) => ed.restore_array(id, last),
+                None => ed.edit_array(id, "Array", |a| a.layout = layout),
+            }
+            .map_err(|e| e.to_string())
+        });
+        if let Err(e) = set {
+            self.set_status(format!("Array: {e}"), true, now);
+        }
+    }
+
     /// Set out on the canvas an array already made: from its settings, or a press on one of
     /// its handles (`dragged`).
     fn array_on_canvas(&mut self, id: ArrayId, set: CanvasSet, dragged: bool) {
@@ -1115,7 +1283,7 @@ impl DriftApp {
 
     /// Array the picks along a path, which is picked next (Modify → Path array).
     pub(crate) fn start_path_array(&mut self, now: f64) {
-        self.arrays.fields.mode = ArrayMode::Path;
+        self.arrays.fields.choose(ArrayMode::Path);
         self.arrays.last_good = None;
         self.arrays.fields.reverse = false;
         self.arrays.reveal = true;
@@ -1228,7 +1396,8 @@ impl DriftApp {
         let Some(on) = self.drawing.editor.array_on_canvas.take() else {
             return;
         };
-        self.arrays.fields = self.fields_of(&on.array).0;
+        let made = self.fields_of(&on.array).0;
+        self.arrays.fields.take(made);
         // (The next one goes the way there is more of its path, unless told otherwise.)
         self.arrays.fields.reverse = false;
         self.arrays.base = on.array.base;
@@ -1399,7 +1568,7 @@ impl DriftApp {
         let set = match &layout {
             _ if along(&layout) => CanvasSet::Path,
             ArrayLayout::Circular { .. } => CanvasSet::Center,
-            _ if matches!(on.set, CanvasSet::Path | CanvasSet::Center) => CanvasSet::Spacing,
+            _ if matches!(on.set, CanvasSet::Path | CanvasSet::Center) => first_set(&layout),
             _ => on.set,
         };
         let other_way = self.arrays.fields.reverse;
@@ -1417,15 +1586,7 @@ impl DriftApp {
                 return;
             }
         };
-        let set = match &layout {
-            ArrayLayout::Circular { .. } => CanvasSet::Center,
-            ArrayLayout::Path { .. } => CanvasSet::Path,
-            ArrayLayout::Linear {
-                sizing: Sizing::Spacing { .. },
-                ..
-            } => CanvasSet::Spacing,
-            ArrayLayout::Linear { .. } => CanvasSet::Length,
-        };
+        let set = first_set(&layout);
         let array: Array =
             self.drawing
                 .editor

@@ -59,8 +59,9 @@ does the last command or tool again, as in AutoCAD.
 | F2 | **Rename block or group…** | Rename the picked group, or the block of the picked copies |
 | Alt+T | **Change type…** | Pick another of the block's types for the picked copies |
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
-| Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
+| Shift+B | **Set as coordinate base** | Moves and drawing follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
+| Shift+Alt+C | **Click picks whole chain** | A click takes all the curves joined end to end with the one under the pointer, not that curve alone. Tab takes the other for one click |
 | Ctrl+F | **Find and replace…** | Find words in texts, notes and the text around dimensions' values, in the model and on every sheet, and replace them in one step. Also lists the dimensions whose value is replaced by text. |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
@@ -131,7 +132,7 @@ With no key (use the Build menu or the command palette): **Walls from curves**, 
 | 1 | **Weld to active point** | Make the picked points one point, where the point picked last is: the curves ending at the others now end there |
 | Shift+1 | **Weld at centre** | Make the picked points one point, at the middle of where they are |
 
-With no key (use the Modify menu or the command palette): **Pin picture**, **Unpin picture**, **Linear array**, **Circular array**, **Path array**, **Detach offset**, **Split**, **Add shapes**, **Subtract shapes**, **Intersect shapes**, **Divide shapes**, **Join corners**.
+With no key (use the Modify menu or the command palette): **Pin picture**, **Unpin picture**, **Linear array**, **Circular array**, **Path array**, **Detach offset**, **Split**, **Add shapes**, **Subtract shapes**, **Intersect shapes**, **Divide shapes**, **Join corners**, **Even curvature**.
 
 ## Annotate
 
@@ -141,7 +142,7 @@ With no key (use the Modify menu or the command palette): **Pin picture**, **Unp
 | N | **Note** | Text, with a leader if you start on geometry |
 | Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 
-With no key (use the Annotate menu or the command palette): **Angle by three points**, **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Dimension the other angle**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
+With no key (use the Annotate menu or the command palette): **Angle by three points**, **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Make grid lines**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Dimension the other angle**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
 
 ## Arrange
 
@@ -168,7 +169,7 @@ With no key (use the Annotate menu or the command palette): **Angle by three poi
 
 | Key | Does |
 |---|---|
-| X / Y | Lock the segment to the X or Y axis (press again to unlock) |
+| X / Y | Lock the segment to the X or Y axis, or along or square to the coordinate base (press again to unlock) |
 | 0–9 . - ( | Start typing a value |
 | = | Start typing with a variable name or expression, such as `=width/2` |
 | Tab | Next field (length → angle, width → height…) |
@@ -186,8 +187,8 @@ With no key (use the Annotate menu or the command palette): **Angle by three poi
 | Key | Does |
 |---|---|
 | Click / drag | Select, or box-select (right: window, left: crossing); Shift adds (the last picked is active), Ctrl toggles (a whole box too) |
-| Tab | Highlight the chain under the pointer (click to pick it), or with Click picks on Whole chain, the one curve; with nothing under the pointer, widen the selection to whole chains |
-| Double-click a curve | With Click picks on Whole chain (Preferences → Editing): pick that curve alone |
+| Tab | Highlight the chain under the pointer (click to pick it), or with clicks picking the whole chain, the one curve; with nothing under the pointer, widen the selection to whole chains |
+| Double-click a curve | With clicks picking the whole chain: pick that curve alone |
 | Click near a line's middle | Pick its midpoint |
 | Arrow keys | Nudge one grid step; Shift+arrow, ten |
 | Double-click text | Type into it in place |

@@ -192,3 +192,95 @@ fn arcs_are_combed_only_beside_a_curve_and_the_inspector_has_the_controls() {
     assert!(h.state().show_combs);
     save_png("drift_ui_combs_inspector_on.png", &mut h);
 }
+
+/// Two pen curves meeting at a point with their handles in line and unequal curvatures, in
+/// view; the point.
+fn joint(h: &mut Harness<'_, DriftApp>) -> (drift_core::EntityId, [drift_core::EntityId; 2]) {
+    let v = DVec2::new;
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p = [
+        v(-90.0, -20.0),
+        v(-60.0, 20.0),
+        v(-20.0, 30.0),
+        v(0.0, 30.0),
+        v(40.0, 30.0),
+        v(60.0, -5.0),
+        v(70.0, -40.0),
+    ]
+    .map(|q| ed.doc.add_point(q));
+    let a = ed.doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap();
+    let b = ed.doc.add_bezier(p[3], p[4], p[5], p[6]).unwrap();
+    ed.commit("Curves");
+    ed.selection = [a, b].into();
+    fit(h, v(-120.0, -70.0), v(120.0, 80.0));
+    h.run();
+    (p[3], [a, b])
+}
+
+/// How smoothly the picked curves meet is on the canvas with the combs, and by a picked
+/// point in the Inspector; Even curvature on the quick bar matches it, with nothing stored.
+#[test]
+fn joints_are_graded_with_the_combs_and_evened_from_the_bar() {
+    let Some(mut h) = harness() else { return };
+    let (point, curves) = joint(&mut h);
+    let grade = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        ed.joint_at(point).unwrap().grade.label()
+    };
+    assert_eq!(grade(&h), "G1");
+    // The tag, in the combs' purple on the inside of the bend, comes and goes with them.
+    let below = |h: &mut Harness<'_, DriftApp>| {
+        let at = screen_map(h).to_screen(DVec2::new(0.0, 30.0)) + egui::vec2(0.0, 18.0);
+        let image = h.render().expect("render");
+        let mut inked = 0;
+        for y in -8..=8 {
+            for x in -14..=14 {
+                let [r, g, b, _] = image
+                    .get_pixel((at.x as i32 + x) as u32, (at.y as i32 + y) as u32)
+                    .0;
+                let spread = r.max(g).max(b) - r.min(g).min(b);
+                inked += usize::from(spread > 60);
+            }
+        }
+        inked
+    };
+    let tagged = below(&mut h);
+    assert!(tagged > 40, "{tagged} pixels of tag");
+    save_png("drift_ui_joint_g1.png", &mut h);
+    h.state_mut().show_combs = false;
+    h.run();
+    let gone = below(&mut h);
+    assert!(gone < 5, "{gone} left");
+    h.state_mut().show_combs = true;
+    // The point picked: Smooth is offered, and the Inspector says how the curves meet.
+    h.state_mut().drawing.editor.selection = [point].into();
+    h.run();
+    h.run();
+    save_png("drift_ui_joint_picked.png", &mut h);
+    let offered = h.state_mut().relations_offered();
+    assert!(offered.contains(&"Smooth"), "{offered:?}");
+    h.get_by_label_contains("G1 · R");
+    h.get_by_label("Even curvature").click();
+    h.run();
+    assert_eq!(grade(&h), "G2");
+    h.get_by_label_contains("G2 · R");
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.doc.constraints().count(), 0, "nothing stored");
+    h.state_mut().drawing.editor.selection = curves.into();
+    h.run();
+    save_png("drift_ui_joint_g2.png", &mut h);
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(grade(&h), "G1");
+    // Smooth from the relations: its symbol is by the point.
+    h.state_mut().drawing.editor.selection = [point].into();
+    h.state_mut().apply_relation("Smooth", false, 0.0);
+    h.run();
+    let glyphs = h.state().relation_glyphs(&screen_map(&h));
+    assert_eq!(glyphs.len(), 1);
+    assert_eq!(glyphs[0].kind, crate::annotations::GlyphKind::Smooth);
+    save_png("drift_ui_joint_smooth.png", &mut h);
+    // Nothing to even: greyed out in the menus, with the reason.
+    h.state_mut().drawing.editor.selection.clear();
+    assert!(!h.state_mut().can_even_curvature());
+}

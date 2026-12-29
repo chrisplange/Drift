@@ -1321,6 +1321,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drift-trace"
+version = "0.1.0-beta.2.0.8"
+dependencies = [
+ "drift-core",
+]
+
+[[package]]
 name = "drift-web"
 version = "0.1.0-beta.2.0.8"
 dependencies = [

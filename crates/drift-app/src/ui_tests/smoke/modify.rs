@@ -479,7 +479,7 @@ fn smoke_a_new_array_is_set_out_on_the_canvas() {
     assert_eq!(h.state().drawing.editor.doc.arrays().count(), 1);
 }
 
-/// #874: a row changed to a ring goes round its own middle, and back; one that runs backwards
+/// #874: a row changed to a ring goes round its own middle, and back is the row it was; one that runs backwards
 /// keeps its way when it is sized by its length.
 #[test]
 fn smoke_an_arrays_kind_changes_in_place() {
@@ -524,6 +524,169 @@ fn smoke_an_arrays_kind_changes_in_place() {
         panic!("a ring")
     };
     assert!(center.distance(DVec2::new(-15.0, 5.0)) < 1e-3, "{center}");
+    h.get_by_label("Linear").click();
+    h.run();
+    h.run();
+    assert_eq!(steps(&h).step, drift_core::Step::Move(d), "the same row");
+}
+
+/// An array clicked to another kind and back is as it was, the ring's count and center its own;
+/// one never a row starts as a level one, not along the ring's chord.
+#[test]
+fn smoke_an_arrays_kinds_each_keep_their_settings() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-100.0, -60.0), DVec2::new(160.0, 100.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let make = |h: &mut Harness<'_, DriftApp>, layout| {
+        let ed = &mut h.state_mut().drawing.editor;
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    let row = drift_core::ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: drift_core::Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 20.0.into(),
+        },
+        clear: false,
+        across: None,
+    };
+    let id = make(&mut h, row.clone());
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let layout = |h: &Harness<'_, DriftApp>, id| {
+        let ed = &h.state().drawing.editor;
+        ed.doc.array(id).unwrap().layout.clone()
+    };
+    let click = |h: &mut Harness<'_, DriftApp>, label: &str| {
+        h.get_by_label(label).click();
+        h.run();
+        h.run();
+    };
+    let count = |h: &mut Harness<'_, DriftApp>, text: &str| {
+        h.get_by_label("Count").click();
+        h.run();
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        type_text(h, text);
+    };
+    click(&mut h, "Circular");
+    count(&mut h, "6");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    let ring = layout(&h, id);
+    assert_eq!(lines(&h), 24, "{}", status(&h));
+    let depth = h.state().drawing.editor.history.undo_depth();
+    click(&mut h, "Linear");
+    assert_eq!(layout(&h, id), row, "{}", status(&h));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    click(&mut h, "Circular");
+    assert_eq!(layout(&h, id), ring);
+    // A count typed just before the click is the ring's.
+    count(&mut h, "8");
+    click(&mut h, "Linear");
+    assert_eq!(layout(&h, id), row);
+    click(&mut h, "Circular");
+    assert_eq!(lines(&h), 32);
+    h.state_mut().drawing.editor.detach_arrays(&[id]);
+
+    let round = drift_core::ArrayLayout::Circular {
+        center: [40.0.into(), 5.0.into()],
+        count: 4.0.into(),
+        angle: 360.0.into(),
+    };
+    let id = make(&mut h, round);
+    h.run();
+    h.run();
+    click(&mut h, "Linear");
+    let ed = &h.state().drawing.editor;
+    let steps = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+    let drift_core::Step::Move(d) = steps.step else {
+        panic!("a row")
+    };
+    assert_eq!((steps.count, d.y), (4, 0.0));
+    assert!((d.x - 35.0 * 2f64.sqrt()).abs() < 1e-2, "{d}");
+    h.state_mut().drawing.editor.detach_arrays(&[id]);
+
+    // Turned on the spot, its copies are on top of each other: the row has them apart.
+    let round = drift_core::ArrayLayout::Circular {
+        center: [5.0.into(), 5.0.into()],
+        count: 4.0.into(),
+        angle: 90.0.into(),
+    };
+    let id = make(&mut h, round);
+    h.run();
+    h.run();
+    click(&mut h, "Linear");
+    let ed = &h.state().drawing.editor;
+    let steps = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+    assert!(
+        matches!(steps.step, drift_core::Step::Move(d) if d.x > 14.0 && d.y == 0.0),
+        "{steps:?} {}",
+        status(&h)
+    );
+}
+
+/// The Array section's fields for each kind are its own: a ring set out on the canvas, or a
+/// path's sizing, leaves the row's.
+#[test]
+fn smoke_a_new_arrays_kinds_each_keep_their_fields() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-60.0, -60.0), DVec2::new(160.0, 80.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    h.state_mut().drawing.editor.selection = sides.iter().copied().collect();
+    h.state_mut().show_panel(Panel::Inspector);
+    let ctx = h.ctx.clone();
+    let open = |h: &mut Harness<'_, DriftApp>, circular| {
+        h.state_mut()
+            .run_command(&ctx, crate::commands::Command::Array(circular));
+        h.run();
+        h.run();
+    };
+    let click = |h: &mut Harness<'_, DriftApp>, label: &str| {
+        h.get_by_label(label).click();
+        h.run();
+        h.run();
+    };
+    open(&mut h, false);
+    h.state_mut().arrays.fields.spacing = "35".into();
+    h.state_mut().arrays.fields.linear_count = "4".into();
+    h.run();
+    let row = h.state().arrays.fields.clone();
+    // The path takes the row's to start with, and from then on its own.
+    click(&mut h, "Path");
+    assert_eq!(h.state().arrays.fields.path_spacing, "35");
+    click(&mut h, "Evenly");
+    h.state_mut().arrays.fields.path_count = "9".into();
+    click(&mut h, "Linear");
+    let now = h.state().arrays.fields.clone();
+    assert_eq!(
+        (now.size_by, &now.linear_count),
+        (row.size_by, &row.linear_count)
+    );
+    assert_eq!(preview_left(&array_preview(&h).unwrap()), 35.0);
+    click(&mut h, "Path");
+    let now = &h.state().arrays.fields;
+    assert_eq!(now.path_count, "9");
+    assert_ne!(now.path_size_by, now.size_by);
+
+    // A ring, its center clicked on the canvas.
+    click(&mut h, "Circular");
+    click(&mut h, "Set on canvas");
+    click_world(&mut h, DVec2::new(50.0, 5.0));
+    h.run();
+    assert_eq!(lines(&h), 24, "{}", status(&h));
+    h.state_mut().drawing.editor.selection = sides.iter().copied().collect();
+    open(&mut h, false);
+    let now = &h.state().arrays.fields;
+    assert_eq!(
+        (&now.spacing, &now.direction),
+        (&row.spacing, &row.direction)
+    );
+    assert_eq!(preview_left(&array_preview(&h).unwrap()), 35.0);
 }
 
 /// #874: with two arrays of one source, each one's fields take typing; and in feet and inches

@@ -126,7 +126,7 @@ points at is placed more than once, **Reads** chooses which placement's number a
    bubble to the side to make room for its neighbor.
 
 A grid line is a center line, so you can snap to it and dimension from it. To name lines you
-already have, pick them and click **Make grid line** in the Inspector.
+already have, pick them and choose **Annotate → Make grid lines**.
 
 On a sheet, a view cropped inside the grid keeps its bubbles: they move in to the crop's edge.
 

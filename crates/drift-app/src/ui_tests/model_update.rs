@@ -62,7 +62,6 @@ fn folder(test: &str) -> std::path::PathBuf {
 /// The views of a file dropped on the window, drawn as the dialog offers.
 fn import(h: &mut Harness<'_, DriftApp>, path: &std::path::Path) {
     drop_file(h, path);
-    h.get_by_label("Import into this drawing…").click();
     h.run_steps(8);
     h.get_by_label("Draw views").click();
     h.run_steps(5);

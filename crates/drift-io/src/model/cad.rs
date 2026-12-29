@@ -518,6 +518,11 @@ pub fn model(text: &str) -> CadModel {
 fn model_within(text: &str, budget: usize) -> CadModel {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    // (Most drawings are flat, and can be large: one look tells.)
+    let kinds = ["3DFACE", "MESH", "POLYLINE"];
+    if !(lines.iter()).any(|l| kinds.contains(l) || ACIS.contains(l)) {
+        return CadModel::default();
+    }
     let pairs: Vec<(i32, &str)> = lines
         .as_chunks::<2>()
         .0

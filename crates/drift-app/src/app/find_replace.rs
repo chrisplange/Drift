@@ -432,22 +432,24 @@ impl DriftApp {
                     )
                 };
                 theme::hint(ui, &summary);
-                if !hits.is_empty() {
-                    egui::ScrollArea::vertical().max_height(220.0).show_rows(
-                        ui,
-                        theme::LIST_ROW,
-                        rows.len(),
-                        |ui, range| {
-                            let listed = hits.iter().zip(&rows);
-                            for (hit, row) in listed.skip(range.start).take(range.len()) {
-                                let picked = shown == Some(hit.spot);
-                                if theme::list_row(ui, picked, row).clicked() {
-                                    show = Some(hit.spot);
-                                }
-                            }
-                        },
-                    );
-                }
+                // As much room with nothing found as with a long list: the window, centered as it
+                // is, would otherwise move at each letter typed. (The rest of it is some 330
+                // points.)
+                let least = 3.0 * theme::LIST_ROW;
+                let room = (ctx.content_rect().height() - 330.0).clamp(least, 220.0);
+                let area = egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .auto_shrink([false, false]);
+                theme::scroll_rows(ui, area, theme::LIST_ROW, rows.len(), |ui, range| {
+                    let listed = hits.iter().zip(&rows);
+                    for (hit, row) in listed.skip(range.start).take(range.len()) {
+                        let picked = shown == Some(hit.spot);
+                        if theme::list_row(ui, picked, row).clicked() {
+                            show = Some(hit.spot);
+                        }
+                    }
+                });
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Close").clicked() {
                         close = true;

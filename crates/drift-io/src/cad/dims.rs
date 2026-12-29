@@ -444,7 +444,7 @@ fn text(dim: &Dimension) -> Option<String> {
     if !note.suffix.is_empty() {
         out += &format!(" {}", mtext(&note.suffix));
     }
-    if dim.driven {
+    if dim.driven && dim.style.brackets {
         out = format!("({out})");
     }
     // The lines over and under the value: the one across the dimension line from it, where it

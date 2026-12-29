@@ -56,7 +56,7 @@ fn restandard(style: DraftStyle, standard: Standard) -> DraftStyle {
 
 /// [`restandard`] for a drawing in millimetres or (`imperial`) in feet and inches: the
 /// architectural preset comes in each.
-fn restandard_in(style: DraftStyle, standard: Standard, imperial: bool) -> DraftStyle {
+pub(crate) fn restandard_in(style: DraftStyle, standard: Standard, imperial: bool) -> DraftStyle {
     DraftStyle {
         scale: style.scale,
         alt_units: style.alt_units,
@@ -205,6 +205,12 @@ impl DriftApp {
             theme::row(ui, "Background", |ui| {
                 crate::theme::checkbox(ui, &mut style.text_mask, "Filled").on_hover_text(MASK_HINT);
             });
+            theme::row(ui, "Reference", |ui| {
+                crate::theme::checkbox(ui, &mut style.brackets, "In brackets").on_hover_text(
+                    "Write the value of a dimension that only measures as (3600). ISO and ASME \
+                     start with this on, Architectural with it off",
+                );
+            });
             theme::row(ui, "Zeros", |ui| {
                 crate::theme::checkbox(ui, &mut style.trailing_zeros, "Trailing")
                     .on_hover_text("Pad decimals to the display precision: 1.500");
@@ -283,7 +289,7 @@ impl DriftApp {
         let mut want = driven;
         if crate::theme::checkbox(ui, &mut want, "Driven (reference)")
             .on_hover_text(
-                "A driven dimension reports the geometry's size, in parentheses, and doesn't \
+                "A driven dimension reports the geometry's size, drawn gray, and doesn't \
                  hold it. Untick to make it drive the geometry again",
             )
             .changed()

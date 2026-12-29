@@ -365,6 +365,16 @@ fn what_is_round_the_value_goes_with_it() {
             "(~<>)",
         ),
         (
+            // (As architects have it.)
+            Dimension {
+                driven: true,
+                style: drift_core::DraftStyle::architectural(false),
+                sign: "~",
+                ..of(note())
+            },
+            "~<>",
+        ),
+        (
             of(DimNote {
                 tolerance: Tolerance::Fit("H7".into()),
                 ..note()

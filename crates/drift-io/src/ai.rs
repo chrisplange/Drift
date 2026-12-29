@@ -7,8 +7,9 @@
 //! first, curves that meet joined into one path, arcs and circles as Bézier curves (an eighth
 //! of a turn a piece at most, so they are true to within a few millionths of their radius and
 //! come back into Drift as arcs), fills as compound paths, a layer's hatching on a layer of its
-//! own under it (`Walls - HATCH` under `Walls`), a sheet's views inside clipping
-//! masks, and text as point text. Lengths are true: a millimetre on the page is a millimetre
+//! own under it (`Walls - HATCH` under `Walls`), copies of blocks and the drawing's groups as
+//! groups under their names ([`crate::ai_groups`]), a sheet's views inside clipping masks, and
+//! text as point text. Lengths are true: a millimetre on the page is a millimetre
 //! in Illustrator.
 //!
 //! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
@@ -28,7 +29,7 @@ use std::f64::consts::{FRAC_PI_4, TAU};
 use std::fmt::Write as _;
 
 use drift_core::{Bounds, DVec2, Rgb, TextAlign};
-use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern};
+use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Group, Item, Pen, Prim, dash_pattern};
 
 use crate::ai_text::Stories;
 use crate::svg::{Piece, chains, dashed, pieces, stretches};
@@ -347,6 +348,8 @@ struct Writer<'a> {
     stroke: String,
     fill: String,
     fonts: Vec<String>,
+    /// The view's frame what is written now is masked by.
+    window: Option<Bounds>,
 }
 
 impl Writer<'_> {
@@ -578,6 +581,91 @@ impl Writer<'_> {
         }
     }
 
+    /// What is seen through a view's frame is masked by it, from here on (`None`: no longer).
+    fn window(&mut self, window: Option<Bounds>) {
+        if window == self.window {
+            return;
+        }
+        if self.window.is_some() {
+            self.out.push_str("Q\n");
+        }
+        if let Some(c) = window {
+            self.out.push_str("q\n");
+            let corners = [
+                DVec2::new(c.max.x, c.min.y),
+                c.max,
+                DVec2::new(c.min.x, c.max.y),
+                c.min,
+            ];
+            self.outline(c.min, &corners.map(Step::Line));
+            self.out.push_str("h\nW\nn\n");
+        }
+        self.forget();
+        self.window = window;
+    }
+
+    /// Strokes of one pen, those that meet joined.
+    fn chained(&mut self, run: &mut Vec<(DVec2, Vec<Piece>)>, pen: &Pen) {
+        for (start, path) in chains(&std::mem::take(run)) {
+            self.stroked(start, &steps(start, &path), pen);
+        }
+    }
+
+    /// Items one after the other.
+    fn items(&mut self, items: &[&Item]) {
+        let mut run: Vec<(DVec2, Vec<Piece>)> = Vec::new();
+        let mut run_pen: Option<Pen> = None;
+        for item in items {
+            let piece = open_pieces(&item.prim);
+            if let Some(pen) = run_pen
+                && (pen != item.pen || item.clip != self.window || piece.is_none())
+            {
+                run_pen = None;
+                self.chained(&mut run, &pen);
+            }
+            self.window(item.clip);
+            match piece {
+                // A dashed stroke is a path of its own, starting its dashes afresh (#346).
+                Some((start, path)) if dashed(&item.pen) => {
+                    self.stroked(start, &steps(start, &path), &item.pen);
+                }
+                Some(p) => {
+                    run.push(p);
+                    run_pen = Some(item.pen);
+                }
+                None => self.item(item),
+            }
+        }
+        if let Some(pen) = run_pen {
+            self.chained(&mut run, &pen);
+        }
+    }
+
+    /// The items of a block copy or a group (all seen through one window) as a group.
+    fn group(&mut self, group: &Group, items: &[&Item]) {
+        self.window(items.first().and_then(|i| i.clip));
+        let before = self.out.len();
+        self.out.push_str("u\n");
+        self.forget();
+        let empty = self.out.len();
+        self.items(items);
+        self.forget();
+        if self.out.len() == empty {
+            // (Only what an Illustrator file leaves out.)
+            self.out.truncate(before);
+            return;
+        }
+        self.out.push_str("U\n");
+        // Its name, as Illustrator 10 and later keep an object's: a comment to other programs.
+        if !group.name().is_empty() {
+            let _ = writeln!(
+                self.out,
+                "%_/ArtDictionary :\n%_/XMLUID : ({}) ; (AI10_ArtUID) ,\n%_;\n%_",
+                crate::svg::layer_id(group.name())
+            );
+        }
+    }
+
     /// One item, whatever it is.
     fn part(&mut self, item: &Item) {
         match open_pieces(&item.prim) {
@@ -676,6 +764,7 @@ pub fn write(d: &Drawing) -> Vec<u8> {
         stroke: String::new(),
         fill: String::new(),
         fonts: Vec::new(),
+        window: None,
     };
     // A layer's hatching goes on a layer of its own just under it, so linework and hatches
     // are shown, locked and picked apart in Illustrator.
@@ -704,59 +793,13 @@ pub fn write(d: &Drawing) -> Vec<u8> {
             string(&name)
         );
         w.forget();
-        let mut window: Option<Bounds> = None;
-        let mut run: Vec<(DVec2, Vec<Piece>)> = Vec::new();
-        let mut run_pen: Option<Pen> = None;
-        let flush = |w: &mut Writer, run: &mut Vec<(DVec2, Vec<Piece>)>, pen: &Pen| {
-            for (start, path) in chains(&std::mem::take(run)) {
-                w.stroked(start, &steps(start, &path), pen);
-            }
-        };
-        for item in items {
-            let piece = open_pieces(&item.prim);
-            if let Some(pen) = run_pen
-                && (pen != item.pen || item.clip != window || piece.is_none())
-            {
-                run_pen = None;
-                flush(&mut w, &mut run, &pen);
-            }
-            if item.clip != window {
-                if window.is_some() {
-                    w.out.push_str("Q\n");
-                }
-                // What is seen through a view's frame is masked by it.
-                if let Some(c) = item.clip {
-                    w.out.push_str("q\n");
-                    let corners = [
-                        DVec2::new(c.max.x, c.min.y),
-                        c.max,
-                        DVec2::new(c.min.x, c.max.y),
-                        c.min,
-                    ];
-                    w.outline(c.min, &corners.map(Step::Line));
-                    w.out.push_str("h\nW\nn\n");
-                }
-                w.forget();
-                window = item.clip;
-            }
-            match piece {
-                // A dashed stroke is a path of its own, starting its dashes afresh (#346).
-                Some((start, path)) if dashed(&item.pen) => {
-                    w.stroked(start, &steps(start, &path), &item.pen);
-                }
-                Some(p) => {
-                    run.push(p);
-                    run_pen = Some(item.pen);
-                }
-                None => w.item(item),
+        for (group, items) in crate::ai_groups::runs(&items) {
+            match group {
+                Some(group) => w.group(group, &items),
+                None => w.items(&items),
             }
         }
-        if let Some(pen) = run_pen {
-            flush(&mut w, &mut run, &pen);
-        }
-        if window.is_some() {
-            w.out.push_str("Q\n");
-        }
+        w.window(None);
         w.out.push_str("LB\n%AI5_EndLayer--\n");
     }
     let (width, height) = (d.size.x * PT, d.size.y * PT);
@@ -2269,6 +2312,7 @@ mod tests {
                 prim: Prim::Line(v(x, 0.0), v(x + 10.0, 10.0)),
                 clip: None,
                 hatch: true,
+                group: None,
             });
         }
         d.line("Notes", pen, v(0.0, 50.0), v(50.0, 50.0));
@@ -2278,6 +2322,84 @@ mod tests {
         let on = |layer: &str| art.paths.iter().filter(|p| p.layer == layer).count();
         assert_eq!((on("Walls - HATCH"), on("Walls"), on("Notes")), (3, 1, 1));
         assert!(text(&write(&d)).contains("%AI5_NumLayers: 3\r\n"));
+    }
+
+    /// A copy of a block, or a group, is an Illustrator group under its name, in its layer
+    /// and in its view's mask; what is loose is joined as ever.
+    #[test]
+    fn what_belongs_together_is_a_group_under_its_name() {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(100.0, 100.0));
+        let pen = Pen::new(0.25);
+        let window = Bounds {
+            min: DVec2::ZERO,
+            max: v(90.0, 90.0),
+        };
+        let door = Group::new("Door 36\"");
+        let c = [v(10.0, 10.0), v(20.0, 10.0), v(20.0, 20.0)];
+        d.push(
+            "Walls",
+            pen,
+            Prim::Fill {
+                rings: vec![c.to_vec()],
+                triangles: vec![c],
+                mask: false,
+            },
+        );
+        d.line("Walls", pen, v(40.0, 40.0), v(50.0, 40.0));
+        d.line("Walls", pen, c[0], c[1]);
+        d.line("Walls", pen, v(50.0, 40.0), v(50.0, 50.0));
+        d.line("Walls", pen, c[1], c[2]);
+        for k in [0, 2, 4] {
+            d.items[k].group = Some(door.clone());
+        }
+        for i in &mut d.items {
+            i.clip = Some(window);
+        }
+        let ai = text(&write(&d));
+        assert_eq!(ai.matches("\r\nq\r\n").count(), 1, "{ai}");
+        assert_eq!(ai.matches("\r\nu\r\n").count(), 1, "{ai}");
+        let body = ai.split("\r\nu\r\n").nth(1).unwrap();
+        let (group, after) = body.split_once("\r\nU\r\n").unwrap();
+        // The fill, and its two lines as one path.
+        assert_eq!(group.matches("\r\nf").count(), 1, "{group}");
+        assert_eq!(group.matches("\r\nS").count(), 1, "{group}");
+        assert!(
+            after.starts_with(
+                "%_/ArtDictionary :\r\n%_/XMLUID : (Door_36_x22_) ; (AI10_ArtUID) ,\r\n%_;\r\n%_\r\n"
+            ),
+            "{after}"
+        );
+        // The loose lines after it, one path too, in the view's mask still.
+        let (loose, _) = after.split_once("\r\nQ\r\n").unwrap();
+        assert_eq!(loose.matches("\r\nS").count(), 1, "{loose}");
+        let art = read(&write(&d), "loose").unwrap();
+        assert_eq!((art.layers.len(), art.paths.len()), (1, 3));
+    }
+
+    #[test]
+    fn a_group_of_nothing_an_illustrator_file_has_is_not_there() {
+        let mut d = Drawing::new(DVec2::splat(100.0));
+        let insert = Prim::Insert {
+            block: "Gone".into(),
+            at: DVec2::ZERO,
+            angle: 0.0,
+            scale: 1.0,
+            mirror: false,
+        };
+        d.push("0", Pen::new(0.25), insert.clone());
+        assert!(!text(&write(&d)).contains("\r\nu\r\n"));
+        // A block's copies are groups, named after it.
+        d.blocks.push(drift_draft::page::BlockDef {
+            name: "Gone".into(),
+            items: d.items.clone(),
+        });
+        assert!(!text(&write(&d)).contains("\r\nu\r\n"));
+        d.blocks[0].items[0].prim = Prim::Line(DVec2::ZERO, DVec2::X);
+        d.push("0", Pen::new(0.25), insert);
+        let ai = text(&write(&d));
+        assert_eq!(ai.matches("\r\nu\r\n").count(), 2, "{ai}");
+        assert_eq!(ai.matches("(Gone) ; (AI10_ArtUID)").count(), 2, "{ai}");
     }
 
     #[test]

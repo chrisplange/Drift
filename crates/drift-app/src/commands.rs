@@ -860,6 +860,62 @@ impl Spec {
         self
     }
 
+    /// Whether it can ever do anything with this canvas, a sheet (`sheet`) or the model.
+    /// The top bar's menus leave out what can't; what only lacks a pick is shown greyed.
+    /// (The palette lists everything.)
+    pub(crate) fn on_canvas(&self, sheet: bool) -> bool {
+        use When as W;
+        if matches!(
+            self.when,
+            W::Sheet
+                | W::ViewOnSheet
+                | W::SheetChain
+                | W::LockableOnSheet
+                | W::LockedOnSheet
+                | W::AlignableOnSheet
+                | W::SpaceableOnSheet
+        ) {
+            return sheet;
+        }
+        if !sheet {
+            return true;
+        }
+        if let Command::Tool(kind) = self.command {
+            return crate::app::sheet_draw::works_on_sheet(kind);
+        }
+        // These work on what is picked in the model, or start a tool of the model's.
+        !matches!(
+            self.when,
+            W::Model
+                | W::LinesForGrid
+                | W::Walls
+                | W::Curves
+                | W::ConstructionTarget
+                | W::ConvertibleGroup
+                | W::Copies
+                | W::TypedCopies
+                | W::Selection
+                | W::Distributable
+                | W::UnpinnedPicture
+                | W::PinnedPicture
+                | W::CoordinateBase
+                | W::JoinableCorners
+                | W::WeldToActive
+                | W::WeldPoints
+                | W::EvenJoint
+                | W::ClosedShapes
+                | W::Offsets
+                | W::FilledShape
+        ) && !matches!(
+            self.command,
+            Command::Move
+                | Command::InsertBlock
+                | Command::InsertPicture
+                | Command::HideAnnotations
+                | Command::AnnotationsOffSheets
+        )
+    }
+
     /// The keys as a menu shows them: the first shortcut, or a tool's modal key. A tool in
     /// a cycle (C: circle, ellipse, partial ellipse) shows the cycle's key.
     pub(crate) fn key_text(&self, mac: bool) -> String {
@@ -2581,34 +2637,6 @@ fn table() -> Vec<Spec> {
             .aliases(&["HATCH", "H", "BHATCH"]),
         // On a sheet's paper.
         Spec::new(
-            "sheet.north_arrow",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::NorthArrow),
-            "North arrow",
-            "A north arrow on this sheet's paper: click where it goes",
-        )
-        .when(When::Sheet)
-        .words("symbol compass orientation"),
-        Spec::new(
-            "sheet.scale_bar",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::ScaleBar),
-            "Scale bar",
-            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
-             follows that view's scale",
-        )
-        .when(When::Sheet)
-        .words("symbol graphic scale ruler"),
-        Spec::new(
-            "sheet.break_line",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::BreakLine),
-            "Break line",
-            "A break line on this sheet's paper: click its two ends",
-        )
-        .when(When::Sheet)
-        .words("symbol zigzag cut"),
-        Spec::new(
             "sheet.index",
             C::Draw,
             K::SheetTable(TableSource::Sheets),
@@ -2665,16 +2693,6 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .words("table room schedule floor area total"),
-        Spec::new(
-            "sheet.keynote",
-            C::Draw,
-            K::Keynote,
-            "Keynote",
-            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
-             about, then where it goes",
-        )
-        .when(When::Sheet)
-        .words("note tag number legend specification"),
         Spec::new(
             "sheet.keynote_legend",
             C::Draw,
@@ -3004,6 +3022,16 @@ fn table() -> Vec<Spec> {
             .keys(const { &[plain(Key::N)] })
             .aliases(&["LEADER", "LE", "MLEADER", "MLD"]),
         tool("annotate.callout", C::Annotate, ToolKind::Callout).when(When::Debug),
+        Spec::new(
+            "sheet.keynote",
+            C::Annotate,
+            K::Keynote,
+            "Keynote",
+            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
+             about, then where it goes",
+        )
+        .when(When::Sheet)
+        .words("note tag number legend specification"),
         tool("annotate.section", C::Annotate, ToolKind::Section),
         tool("annotate.elevation", C::Annotate, ToolKind::Elevation),
         tool("annotate.grid", C::Annotate, ToolKind::Grid)
@@ -3014,6 +3042,34 @@ fn table() -> Vec<Spec> {
             "DCE",
             "CENTERMARK",
         ]),
+        Spec::new(
+            "sheet.north_arrow",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::NorthArrow),
+            "North arrow",
+            "A north arrow on this sheet's paper: click where it goes",
+        )
+        .when(When::Sheet)
+        .words("symbol compass orientation"),
+        Spec::new(
+            "sheet.scale_bar",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::ScaleBar),
+            "Scale bar",
+            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
+             follows that view's scale",
+        )
+        .when(When::Sheet)
+        .words("symbol graphic scale ruler"),
+        Spec::new(
+            "sheet.break_line",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::BreakLine),
+            "Break line",
+            "A break line on this sheet's paper: click its two ends",
+        )
+        .when(When::Sheet)
+        .words("symbol zigzag cut"),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
         Spec::new(
             "annotate.make_grid_lines",

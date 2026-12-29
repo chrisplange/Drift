@@ -19,6 +19,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
+- **Change the kind and back:** a row made circular and then linear again is the row it was, until
+  you close the drawing.
 - **Grids:** give a row a second direction, with its own count, spacing and angle.
 - **Arrays along a path:** copies follow lines, arcs, ellipses and pen curves, turned with them or not.
   Reshape the path and the copies move with it.
@@ -39,6 +41,10 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Text in blocks:** a whole drawing placed as a block keeps its text.
 - **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
   faces, and draws its plan, front and side.
+- **Views and blocks when you import:** a DWG or DXF asks what to bring in: the whole drawing, the
+  plan, front or side of its 3D model, or one of its blocks.
+- **One import dialog** for every way in, dropped files too: a new drawing, editable geometry, an
+  underlay, a block or a linked block.
 - **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
   keep where everything is.
 
@@ -58,11 +64,13 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
   moves what is picked into place and stores no relation. It takes over from **Flush once** and
   **Parallel once**.
-- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
-  at once; Tab takes the one curve. Single curve stays the default.
+- **Curve | Chain** on the top bar, left of the Selection filter (Shift+Alt+C): on Chain, a click lights
+  and picks all the curves joined end to end at once; Tab takes the one curve. Curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
-  tool's bar sets their scale.
+  tool's bar sets their scale. A tag where curves meet says how smoothly: G0 (a corner) to G3.
+- **Smooth** and **Even curvature** at a point where a pen curve meets another curve: the first keeps
+  the corner out (G1), the second moves the handles once until the curvature matches (G2).
 
 ## Sheets
 

@@ -3,7 +3,7 @@
 //! their own, a file at a time, and a file again only once it has changed; what is kept of
 //! each is its thumbnails and names. Clicking one reads the file afresh.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -13,7 +13,8 @@ use drift_core::BlockItem;
 use drift_edit::block_files::BlockFile;
 
 use super::block_files_ui::{holds_blocks, read_blocks};
-use super::blocks_ui::{Tile, tile_rows};
+use super::blocks_ui::{Tile, picked_type, thumbnail, tile_list, type_items, type_menu};
+use super::import_ui::{CAD, is_one_of};
 use crate::app::document::FolderFor;
 use crate::*;
 
@@ -28,9 +29,6 @@ const DEEPEST: usize = 8;
 const MOST_FILES: usize = 2000;
 /// Files larger than this aren't read for the list (Insert block from file… takes them).
 const LARGEST: u64 = 40 * 1024 * 1024;
-/// The most curves of a thumbnail: the largest ones say what it is.
-const MOST_CURVES: usize = 1200;
-
 /// What tells that a file has changed.
 type Stamp = (u64, Option<SystemTime>);
 
@@ -83,8 +81,38 @@ pub(crate) struct BlockFolders {
     reading: Option<Receiver<News>>,
     /// The folders are to be read again when next shown.
     stale: bool,
-    /// The category each folder shows (all of them, if it isn't here).
-    category: HashMap<PathBuf, String>,
+    /// All that the Blocks tab shows, if one is picked: a folder, or a category of it.
+    only: Option<FolderPick>,
+}
+
+/// A library folder to show in the Blocks tab, or one of its categories (`""`: its files in
+/// no folder inside it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderPick {
+    folder: PathBuf,
+    category: Option<String>,
+}
+
+impl FolderPick {
+    /// How the panel's picker names it.
+    pub(crate) fn label(&self) -> String {
+        let title = title(&self.folder);
+        match self.category.as_deref() {
+            None => title,
+            Some("") => format!("{title} / Not in a folder"),
+            Some(c) => format!("{title} / {c}"),
+        }
+    }
+}
+
+/// What a library folder is called: its own name.
+fn title(folder: &Path) -> String {
+    let title = drift_platform::file_name(folder);
+    if title.is_empty() {
+        folder.to_string_lossy().into_owned()
+    } else {
+        title
+    }
 }
 
 impl Default for BlockFolders {
@@ -96,7 +124,7 @@ impl Default for BlockFolders {
             read: HashMap::new(),
             reading: None,
             stale: true,
-            category: HashMap::new(),
+            only: None,
         }
     }
 }
@@ -172,24 +200,6 @@ fn list(folder: &Path) -> Listing {
         )
     });
     out
-}
-
-/// `items` for a thumbnail: no more than [`MOST_CURVES`], the largest.
-fn thumbnail(items: &[BlockItem]) -> Vec<BlockItem> {
-    let mut items: Vec<BlockItem> = items
-        .iter()
-        .filter(|i| !i.hidden && !matches!(i.shape, drift_core::Shape::Point(_)))
-        .cloned()
-        .collect();
-    if items.len() > MOST_CURVES {
-        let size = |i: &BlockItem| {
-            let b = i.shape.bounds();
-            (b.max - b.min).length()
-        };
-        items.sort_by(|a, b| size(b).total_cmp(&size(a)));
-        items.truncate(MOST_CURVES);
-    }
-    items
 }
 
 fn shown(file: &BlockFile) -> Result<Shown, String> {
@@ -285,6 +295,44 @@ impl BlockFolders {
         }
     }
 
+    /// What the Blocks tab's picker offers: each folder, and its categories if it has more
+    /// than one.
+    pub(crate) fn picks(&self) -> Vec<FolderPick> {
+        let mut picks = Vec::new();
+        for folder in &self.folders {
+            let pick = |category| FolderPick {
+                folder: folder.clone(),
+                category,
+            };
+            picks.push(pick(None));
+            let categories = self.categories(folder);
+            if categories.len() > 1 {
+                picks.extend(categories.iter().map(|c| pick(Some((*c).to_owned()))));
+            }
+        }
+        picks
+    }
+
+    /// The categories of a folder's files.
+    fn categories(&self, folder: &Path) -> BTreeSet<&str> {
+        let files = self.listings.get(folder).map(|l| &l.files[..]);
+        let files = files.unwrap_or_default().iter();
+        files.map(|f| f.category.as_str()).collect()
+    }
+
+    /// The folder or category of one that is all the Blocks tab shows, if one is picked and
+    /// is still there.
+    pub(crate) fn only(&self) -> Option<&FolderPick> {
+        self.only.as_ref().filter(|p| {
+            self.folders.contains(&p.folder)
+                && (p.category.as_deref()).is_none_or(|c| self.categories(&p.folder).contains(c))
+        })
+    }
+
+    pub(crate) fn show_only(&mut self, pick: Option<FolderPick>) {
+        self.only = pick;
+    }
+
     /// Look at the folders again: files may have come, gone or changed.
     pub(crate) fn rescan(&mut self) {
         self.stale = true;
@@ -363,15 +411,16 @@ impl DriftApp {
         let units = self.drawing.editor.doc.units();
         self.block_folders.tick(ui.ctx(), units);
         let mut asked = None;
+        // (A search is of every folder.)
+        let only = self.block_folders.only().filter(|_| search.is_empty());
+        let only = only.cloned();
         for folder in self.block_folders.folders.clone() {
-            let title = drift_platform::file_name(&folder);
-            let title = if title.is_empty() {
-                folder.to_string_lossy().into_owned()
-            } else {
-                title
-            };
-            theme::fold(ui, ("block_folder", &folder), &title, true, |ui| {
-                if let Some(a) = self.block_folder(ui, &folder, search) {
+            if only.as_ref().is_some_and(|p| p.folder != folder) {
+                continue;
+            }
+            let category = only.as_ref().and_then(|p| p.category.as_deref());
+            theme::fold(ui, ("block_folder", &folder), &title(&folder), true, |ui| {
+                if let Some(a) = self.block_folder(ui, &folder, category, search) {
                     asked = Some(a);
                 }
             });
@@ -381,11 +430,12 @@ impl DriftApp {
         }
     }
 
-    /// One library folder's files.
+    /// One library folder's files, or those of a `category`.
     fn block_folder(
         &mut self,
         ui: &mut egui::Ui,
         folder: &Path,
+        only: Option<&str>,
         search: &str,
     ) -> Option<(PathBuf, Asked)> {
         let state = &mut self.block_folders;
@@ -393,33 +443,6 @@ impl DriftApp {
             theme::hint(ui, "Reading…");
             return None;
         };
-        let categories: std::collections::BTreeSet<&str> =
-            listing.files.iter().map(|f| f.category.as_str()).collect();
-        let mut only = state
-            .category
-            .get(folder)
-            .filter(|c| categories.contains(c.as_str()))
-            .cloned();
-        if search.is_empty() && categories.len() > 1 {
-            let label = |c: &str| {
-                if c.is_empty() {
-                    "Not in a folder".to_owned()
-                } else {
-                    c.to_owned()
-                }
-            };
-            egui::ComboBox::from_id_salt(("block_folder_category", folder))
-                .icon(theme::combo_icon)
-                .selected_text(only.as_deref().map_or("All categories".into(), label))
-                .width(ui.available_width())
-                .truncate()
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut only, None, "All categories");
-                    for c in &categories {
-                        ui.selectable_value(&mut only, Some((*c).to_owned()), label(c));
-                    }
-                });
-        }
         // The files that match, by category.
         let words: Vec<String> = search
             .to_lowercase()
@@ -427,7 +450,7 @@ impl DriftApp {
             .map(str::to_owned)
             .collect();
         let title = drift_platform::file_name(folder);
-        type Row<'a> = (&'a Found, &'a Arc<Shown>, &'a Look);
+        type Row<'a> = (&'a Found, &'a Arc<Shown>, Vec<&'a Look>);
         let mut by_category: BTreeMap<&str, Vec<Row<'_>>> = BTreeMap::new();
         let (mut waiting, mut blocks) = (0, 0);
         let mut bad: Vec<String> = Vec::new();
@@ -443,23 +466,27 @@ impl DriftApp {
                 }
                 Some((_, Ok(shown))) => shown,
             };
-            if search.is_empty() && only.as_deref().is_some_and(|c| c != f.category) {
+            if search.is_empty() && only.is_some_and(|c| c != f.category) {
                 continue;
             }
-            let mut any = false;
-            for look in &shown.looks {
-                let ty = look.ty.as_deref().unwrap_or_default();
-                let hay = format!("{} {} {ty} {} {title}", f.name, shown.block, f.category)
-                    .to_lowercase();
-                if words.iter().all(|w| hay.contains(w)) {
-                    by_category
-                        .entry(&f.category)
-                        .or_default()
-                        .push((f, shown, look));
-                    any = true;
-                }
+            // (Its types that match, on one tile.)
+            let looks: Vec<&Look> = shown
+                .looks
+                .iter()
+                .filter(|look| {
+                    let ty = look.ty.as_deref().unwrap_or_default();
+                    let hay = format!("{} {} {ty} {} {title}", f.name, shown.block, f.category)
+                        .to_lowercase();
+                    words.iter().all(|w| hay.contains(w))
+                })
+                .collect();
+            if !looks.is_empty() {
+                by_category
+                    .entry(&f.category)
+                    .or_default()
+                    .push((f, shown, looks));
+                blocks += 1;
             }
-            blocks += usize::from(any);
         }
         let mut refresh = false;
         ui.horizontal(|ui| {
@@ -502,6 +529,7 @@ impl DriftApp {
             .on_hover_text(bad.join("\n"));
         }
         let mut asked = None;
+        let mut remember = None;
         for (category, files) in &by_category {
             if !category.is_empty() {
                 ui.add_space(4.0);
@@ -512,33 +540,57 @@ impl DriftApp {
                         .color(ui.visuals().weak_text_color()),
                 );
             }
+            // Each file's types, and the one a click places: the last picked on its tile,
+            // else its first.
+            let types: Vec<(Vec<&str>, usize)> = files
+                .iter()
+                .map(|(f, _, looks)| {
+                    let types: Vec<&str> = looks
+                        .iter()
+                        .map(|look| look.ty.as_deref().unwrap_or("No type"))
+                        .collect();
+                    let current = picked_type(&self.block_picks, &f.path.to_string_lossy(), || {
+                        types.iter().copied()
+                    });
+                    (types, current)
+                })
+                .collect();
             // (Named as the file: a block's own name may be another.)
             let captions: Vec<String> = files
                 .iter()
-                .map(|(f, _, look)| match &look.ty {
-                    Some(ty) => format!("{} · {ty}", f.name),
-                    None => f.name.clone(),
+                .map(|(f, _, looks)| match &looks[..] {
+                    [Look { ty: Some(ty), .. }] => format!("{} · {ty}", f.name),
+                    _ => f.name.clone(),
                 })
                 .collect();
             let tiles: Vec<Tile<'_>> = files
                 .iter()
                 .zip(&captions)
-                .map(|((_, _, look), caption)| Tile {
+                .zip(&types)
+                .map(|(((_, _, looks), caption), (types, current))| Tile {
                     name: caption,
-                    items: &look.items,
+                    items: &looks[*current].items,
                     caption,
                     outlined: false,
+                    ty: (types.len() > 1).then(|| types[*current]),
                 })
                 .collect();
-            tile_rows(ui, &tiles, 62.0, |i, response| {
-                let (f, shown, look) = &files[i];
+            tile_list(ui, &tiles, self.block_tiles, |i, response, button| {
+                let ((f, shown, looks), (types, current)) = (&files[i], &types[i]);
                 let mut ask = |what| asked = Some((f.path.clone(), what));
+                let place = || Asked::Place(looks[*current].ty.clone());
+                let mut picked = type_menu(button.as_ref(), types, *current);
                 if response.clicked() {
-                    ask(Asked::Place(look.ty.clone()));
+                    ask(place());
                 }
                 response.context_menu(|ui| {
                     if ui.button("Place").clicked() {
-                        ask(Asked::Place(look.ty.clone()));
+                        ask(place());
+                    }
+                    if types.len() > 1 {
+                        ui.menu_button("Place type", |ui| {
+                            picked = picked.or(type_items(ui, types, *current));
+                        });
                     }
                     if shown.several && ui.button("Choose a block in it…").clicked() {
                         ask(Asked::Choose);
@@ -547,19 +599,21 @@ impl DriftApp {
                         ask(Asked::Open);
                     }
                 });
+                if let Some(i) = picked {
+                    ask(Asked::Place(looks[i].ty.clone()));
+                    let path = f.path.to_string_lossy().into_owned();
+                    remember = Some((path, types[i].to_owned()));
+                }
                 response.on_hover_text(format!(
                     "{}\nClick to place copies; right-click for more",
                     f.path.display()
                 ));
             });
         }
+        self.block_picks.extend(remember);
         if refresh {
             state.rescan();
         }
-        match only {
-            Some(c) => state.category.insert(folder.to_owned(), c),
-            None => state.category.remove(folder),
-        };
         asked
     }
 
@@ -571,20 +625,38 @@ impl DriftApp {
         }
         let name = drift_platform::file_name(path);
         let units = self.drawing.editor.doc.units();
-        let done = read_file(path, units).and_then(|file| match what {
+        // (Which part of a CAD drawing is asked in the import dialog, as for any other.)
+        let cad = is_one_of(&name, &CAD);
+        let done = if cad && matches!(what, Asked::Choose) {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string());
+            bytes.and_then(|bytes| self.use_block_file(&name, Some(path), &bytes, now))
+        } else {
+            read_file(path, units).and_then(|file| self.use_read_file(&name, file, what, now))
+        };
+        if let Err(e) = done {
+            self.set_status(format!("Could not use {name}: {e}"), true, now);
+            self.block_folders.rescan();
+        }
+    }
+
+    /// Place a library folder's `file`, or ask which of its blocks to.
+    fn use_read_file(
+        &mut self,
+        name: &str,
+        file: BlockFile,
+        what: Asked,
+        now: f64,
+    ) -> Result<(), String> {
+        match what {
             Asked::Place(ty) => self.insert_from(&file, 0, ty.as_deref(), None, now),
             _ => {
                 self.insert_block = Some(super::block_files_ui::InsertBlock {
-                    name: name.clone(),
+                    name: name.to_owned(),
                     file,
                     link: None,
                 });
                 Ok(())
             }
-        });
-        if let Err(e) = done {
-            self.set_status(format!("Could not use {name}: {e}"), true, now);
-            self.block_folders.rescan();
         }
     }
 

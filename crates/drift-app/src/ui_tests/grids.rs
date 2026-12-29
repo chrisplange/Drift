@@ -154,8 +154,15 @@ fn picked_lines_are_made_grid_lines_and_back() {
     ed.commit("Lines");
     ed.selection = lines.iter().copied().collect();
     h.run();
-    h.get_by_label("Make 2 grid lines").click();
+    assert!(
+        h.query_by_label_contains("grid line").is_none(),
+        "not on show for any line picked"
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::MakeGridLines);
     h.run();
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Made 2 grid lines"));
     assert_eq!(names(&h), ["A", "B"]);
     assert!(
         matches!(grids(&h)[0].1, Annotation::Grid { line, .. } if line == lines[1]),
@@ -168,6 +175,43 @@ fn picked_lines_are_made_grid_lines_and_back() {
     h.run();
     assert_eq!(names(&h), ["A"]);
     assert!(h.state().drawing.editor.doc.contains(lines[0]));
+}
+
+/// Annotate → Make grid lines, greyed until a line that could be one is picked.
+#[test]
+fn make_grid_lines_waits_for_a_plain_line() {
+    use crate::commands::When;
+    let Some(mut h) = two_drawn() else { return };
+    h.state_mut().switch_tool(ToolKind::Select);
+    let ed = &mut h.state_mut().drawing.editor;
+    let grid = ed.doc.annotations().find_map(|(_, a)| match a {
+        Annotation::Grid { line, .. } => Some(*line),
+        _ => None,
+    });
+    ed.doc.begin();
+    let [a, b, c] = [0.0, 10.0, 20.0].map(|x| ed.doc.add_point(DVec2::new(x, 0.0)));
+    let line = ed.doc.add_line(a, b).unwrap();
+    let circle = ed.doc.add_circle(c, 5.0).unwrap();
+    ed.commit("Line and circle");
+    let holds = |h: &mut Harness<'_, DriftApp>, picked: &[EntityId]| {
+        h.state_mut().drawing.editor.selection = picked.iter().copied().collect();
+        When::LinesForGrid.holds(h.state_mut())
+    };
+    assert!(!holds(&mut h, &[]));
+    assert!(!holds(&mut h, &[circle]));
+    assert!(!holds(&mut h, &[grid.expect("a grid line")]));
+    assert!(holds(&mut h, &[line, circle]));
+    // In the Annotate menu, for the line that could be one.
+    h.run();
+    h.get_by_label("Annotate").click();
+    h.run();
+    h.get_by_label("Make grid lines").click();
+    h.run();
+    assert_eq!(grids(&h).len(), 3);
+    h.state_mut().undo();
+    assert!(holds(&mut h, &[line]));
+    h.state_mut().drawing.view.sheet_preview = true;
+    assert!(!When::LinesForGrid.holds(h.state_mut()), "on a sheet");
 }
 
 #[test]

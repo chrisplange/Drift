@@ -155,6 +155,22 @@ impl DriftApp {
         }
     }
 
+    /// Whether Even curvature has a joint to work on.
+    pub(crate) fn can_even_curvature(&mut self) -> bool {
+        let d = &mut self.drawing;
+        !d.view.sheet_preview && d.pick_memo.evenable(&d.editor)
+    }
+
+    /// Match the curvature at the picked joints once, or say why not.
+    pub(crate) fn even_curvature(&mut self, now: f64) {
+        self.abort_operation();
+        match self.drawing.editor.even_curvature() {
+            Ok(Aligned::Moved) => {}
+            Ok(Aligned::Already) => self.set_status("Already even".into(), false, now),
+            Err(why) => self.set_status(format!("Even curvature: {why}"), true, now),
+        }
+    }
+
     /// What the relations are headed with, in the Inspector and the canvas menu.
     pub(crate) fn relations_heading(&self, offered: &[&str]) -> &'static str {
         if self.relate_once && offered.iter().any(|l| *l != FIX) {

@@ -561,16 +561,18 @@ impl DriftApp {
                 );
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("title_block_settings")
-                        .max_height(height)
-                        .min_scrolled_height(height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width() - 10.0);
+                    theme::scroll(
+                        ui,
+                        egui::ScrollArea::vertical()
+                            .id_salt("title_block_settings")
+                            .max_height(height)
+                            .min_scrolled_height(height)
+                            .auto_shrink([false, false]),
+                        |ui| {
                             // (By item, so a field's caret never carries to another.)
                             ui.push_id((e.round, e.picked), |ui| settings(ui, &mut e, &custom));
-                        });
+                        },
+                    );
                 });
             });
             asked = foot(ui, &mut e, &custom);
@@ -767,18 +769,23 @@ impl DriftApp {
             e.drawn.clear();
             return tall;
         }
-        let fit = (pane.x / size.x as f32).min(pane.y / size.y as f32);
+        let clear = pane - egui::Vec2::splat(theme::SCROLL_GUTTER);
+        let fit = (clear.x / size.x as f32).min(clear.y / size.y as f32);
         let px = fit * times;
         egui::Frame::new().fill(desk).show(ui, |ui| {
-            egui::ScrollArea::both()
-                .id_salt("title_block_preview")
-                .max_height(pane.y)
-                .min_scrolled_height(pane.y)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            theme::scroll_both(
+                ui,
+                egui::ScrollArea::both()
+                    .id_salt("title_block_preview")
+                    .max_height(pane.y)
+                    .min_scrolled_height(pane.y)
+                    .auto_shrink([false, false]),
+                |ui| {
                     let page = vec2(size.x as f32, size.y as f32) * px;
-                    let (all, response) =
-                        ui.allocate_exact_size(page.max(pane), Sense::click_and_drag());
+                    let (all, response) = ui.allocate_exact_size(
+                        page.max(ui.available_size()),
+                        Sense::click_and_drag(),
+                    );
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Other,
@@ -831,7 +838,8 @@ impl DriftApp {
                             ui.scroll_to_rect(Rect::from_two_pos(a, b).expand(8.0), None);
                         }
                     }
-                });
+                },
+            );
         });
         tall
     }
@@ -1019,13 +1027,14 @@ impl TitleBlockEditor {
 
 /// The items in drawing order under the block itself, and the buttons that change the list.
 fn item_list(ui: &mut egui::Ui, e: &mut TitleBlockEditor, height: f32) {
-    egui::ScrollArea::vertical()
-        .id_salt("title_block_items")
-        .max_height(height - 68.0)
-        .min_scrolled_height(height - 68.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_max_width(ui.available_width() - 10.0);
+    theme::scroll(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt("title_block_items")
+            .max_height(height - 68.0)
+            .min_scrolled_height(height - 68.0)
+            .auto_shrink([false, false]),
+        |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if theme::list_row(ui, e.picked.is_none(), "Block and border").clicked() {
                 e.picked = None;
@@ -1050,7 +1059,8 @@ fn item_list(ui: &mut egui::Ui, e: &mut TitleBlockEditor, height: f32) {
                 }
             }
             e.listed = e.picked;
-        });
+        },
+    );
     ui.add_space(4.0);
     let last = e.template.items.len().saturating_sub(1);
     let picked = e.picked;
@@ -1233,21 +1243,18 @@ pub(crate) fn tokens_row(
             ui,
             &format!("Insert field in {}", label.to_lowercase()),
             |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for (token, what) in drift_core::title_template::TOKENS {
-                            let button =
-                                egui::Button::new(what).shortcut_text(format!("{{{token}}}"));
-                            if ui.add(button).clicked() {
-                                chosen = Some(token.to_owned());
-                                ui.close();
-                            }
+                theme::scroll(ui, egui::ScrollArea::vertical().max_height(320.0), |ui| {
+                    for (token, what) in drift_core::title_template::TOKENS {
+                        let button = egui::Button::new(what).shortcut_text(format!("{{{token}}}"));
+                        if ui.add(button).clicked() {
+                            chosen = Some(token.to_owned());
+                            ui.close();
                         }
-                        if let Some(own) = own_fields(ui, custom) {
-                            chosen = Some(own);
-                        }
-                    });
+                    }
+                    if let Some(own) = own_fields(ui, custom) {
+                        chosen = Some(own);
+                    }
+                });
             },
         )
         .on_hover_text("Insert one of the sheet's fields");

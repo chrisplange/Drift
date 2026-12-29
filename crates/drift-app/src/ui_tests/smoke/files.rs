@@ -1085,9 +1085,13 @@ fn smoke_files_files_handed_over_wait_their_turn() {
     app.show_settings = true;
     app.open_waiting(&queue);
     assert_eq!(left(), 1, "Preferences are about none");
-    assert_eq!(app.dropped.take(), Some("a.dxf".into()));
+    assert!(app.import_as.take().is_some(), "a.dxf is being read");
     app.open_waiting(&queue);
-    assert_eq!(app.dropped.take(), Some("b.dxf".into()));
+    assert_eq!(left(), 1, "and what it says comes first");
+    app.files.take_events();
+    app.open_waiting(&queue);
+    assert_eq!(left(), 0);
+    assert!(app.import_as.is_some(), "then b.dxf");
 }
 
 /// A file handed over that a window which has gone left with unsaved changes opens with

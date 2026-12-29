@@ -455,12 +455,13 @@ impl DriftApp {
                 ui.label(count.small().weak())
                     .on_hover_text(names.join("\n"));
                 let room = (ctx.content_rect().height() - 160.0).max(200.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .min_scrolled_height(room)
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .min_scrolled_height(room),
+                    |ui| {
                         ui.push_id(("several_sheets", &ids), |ui| {
-                            ui.set_max_width(ui.available_width() - 10.0);
                             edit = several_rows(
                                 ui,
                                 &sheets,
@@ -471,7 +472,8 @@ impl DriftApp {
                                 &mut master,
                             );
                         });
-                    });
+                    },
+                );
             });
         if let Some((edit, typing)) = edit {
             self.update_sheets(&ids, &edit, typing);
@@ -539,30 +541,28 @@ impl DriftApp {
                 };
                 let dark = ui.visuals().dark_mode;
                 let named = !r.start.trim().is_empty();
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        for (id, number) in r.sheets.iter().zip(&numbers).filter(|_| named) {
-                            let Some(s) = doc.sheet(*id) else {
-                                continue;
-                            };
-                            let was = match s.fields.number.trim() {
-                                "" => "None",
-                                n => n,
-                            };
-                            let line = format!("{was} → {number}  {}", s.name);
-                            let mut line = egui::RichText::new(line);
-                            let clash = taken(number);
-                            if clash {
-                                line = line.color(theme::warning_color(dark));
-                            }
-                            let line = ui.add(egui::Label::new(line).truncate());
-                            if clash {
-                                line.on_hover_text(number_clash(number));
-                            }
+                theme::scroll(ui, egui::ScrollArea::vertical().max_height(260.0), |ui| {
+                    ui.set_min_width(ui.available_width());
+                    for (id, number) in r.sheets.iter().zip(&numbers).filter(|_| named) {
+                        let Some(s) = doc.sheet(*id) else {
+                            continue;
+                        };
+                        let was = match s.fields.number.trim() {
+                            "" => "None",
+                            n => n,
+                        };
+                        let line = format!("{was} → {number}  {}", s.name);
+                        let mut line = egui::RichText::new(line);
+                        let clash = taken(number);
+                        if clash {
+                            line = line.color(theme::warning_color(dark));
                         }
-                    });
+                        let line = ui.add(egui::Label::new(line).truncate());
+                        if clash {
+                            line.on_hover_text(number_clash(number));
+                        }
+                    }
+                });
                 let clash = numbers.iter().filter(|_| named).find(|n| taken(n));
                 if let Some(n) = clash {
                     ui.colored_label(theme::warning_color(dark), number_clash(n));

@@ -95,7 +95,7 @@ impl Listed {
 #[derive(Default)]
 pub(crate) struct KeynotesWindow {
     listed: Listed,
-    search: String,
+    pub(crate) search: String,
     /// The field being typed in, and what is typed.
     typing: Option<((KeynoteId, Field), String)>,
     /// The one being made, in the first row.
@@ -434,28 +434,37 @@ impl DriftApp {
     fn keynote_rows(&mut self, ui: &mut egui::Ui, w: &mut KeynotesWindow) {
         let found = w.listed.found(&self.drawing.editor.doc, &w.search);
         let tall = theme::ROW_HEIGHT.max(ui.spacing().interact_size.y);
+        let step = tall + ui.spacing().item_spacing.y;
+        // As tall as the whole list wants, whatever is searched for: the window, centered as it
+        // is, would otherwise move at each letter typed. (The rest of it is some 260 points.)
+        let most = ui.ctx().content_rect().height() - 260.0;
+        let rows = (w.listed.order.len() as f32).min(ROWS);
+        let room = (rows * step).min(most.max(3.0 * step));
         if found.is_empty() {
             let said = if w.listed.order.is_empty() {
                 "No keynotes yet. Add one, import a file, or paste rows from a spreadsheet."
             } else {
                 "No keynote matches"
             };
-            theme::hint(ui, said);
+            ui.allocate_ui(egui::vec2(ui.available_width(), room), |ui| {
+                ui.set_min_height(room);
+                theme::hint(ui, said);
+            });
             return;
         }
         let text = text_width(ui);
         let mut change: Option<(KeynoteId, Keynote)> = None;
         let mut delete = None;
-        let step = tall + ui.spacing().item_spacing.y;
         let list = egui::ScrollArea::vertical()
-            .max_height(ROWS * step)
-            .auto_shrink([false, true]);
+            .max_height(room)
+            .min_scrolled_height(room)
+            .auto_shrink([false, false]);
         let show = w.show.take();
         let list = match show.and_then(|id| found.iter().position(|f| *f == id)) {
-            Some(k) => list.vertical_scroll_offset((k as f32 - ROWS / 2.0).max(0.0) * step),
+            Some(k) => list.vertical_scroll_offset((k as f32 - room / step / 2.0).max(0.0) * step),
             None => list,
         };
-        list.show_rows(ui, tall, found.len(), |ui, rows| {
+        theme::scroll_rows(ui, list, tall, found.len(), |ui, rows| {
             for id in found.get(rows).unwrap_or_default() {
                 let Some(was) = self.drawing.editor.doc.keynote(*id) else {
                     continue;
@@ -632,7 +641,7 @@ impl DriftApp {
                         } else {
                             list
                         };
-                        list.show_rows(ui, tall, found.len(), |ui, rows| {
+                        theme::scroll_rows(ui, list, tall, found.len(), |ui, rows| {
                             for k in rows {
                                 let Some(note) = found.get(k).and_then(|id| doc.keynote(*id))
                                 else {
@@ -849,10 +858,10 @@ impl DriftApp {
     }
 }
 
-/// How wide a row's text is: what its other fields leave.
+/// How wide a row's text is: what its other fields and the list's scroll bar leave.
 fn text_width(ui: &egui::Ui) -> f32 {
     let gaps = 5.0 * ui.spacing().item_spacing.x;
-    WIDTH - KEY - GROUP - USES - DELETE - gaps
+    WIDTH - KEY - GROUP - USES - DELETE - gaps - theme::SCROLL_GUTTER
 }
 
 /// The keynote a new one starts as: in `lit`'s group, its key after the last one there.

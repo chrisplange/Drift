@@ -13,11 +13,11 @@ fn is_pdf(source: &str) -> bool {
 /// What takes the place of a CAD drawing's underlay, and of a page's.
 pub(crate) const CAD_FILE: FileType = FileType {
     name: "DWG or DXF drawing",
-    extensions: &["dwg", "dxf"],
+    extensions: &crate::app::import_ui::CAD,
 };
 pub(crate) const PAGE_FILE: FileType = FileType {
     name: "PDF, SVG or Illustrator drawing",
-    extensions: &["pdf", "svg", "ai"],
+    extensions: &crate::app::import_ui::PAGES,
 };
 
 /// What Insert picture… takes.
@@ -119,7 +119,7 @@ impl DriftApp {
                     msg.push_str(&format!("; skipped {}", report.skipped));
                 }
                 self.set_status(msg, false, now);
-                self.show_panel(crate::dock::Panel::Layers);
+                self.open_panel(crate::dock::Panel::Layers);
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
             Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),

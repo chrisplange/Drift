@@ -17,7 +17,7 @@ The window's pages are listed down its left side:
 
 | Page | Holds |
 |---|---|
-| **General** | [Appearance](#appearance), [Crosshair](#crosshair) and [Mouse and trackpad](#mouse-and-trackpad). |
+| **General** | [Appearance](#appearance), [Crosshair](#crosshair), [Blocks panel](#blocks-panel) and [Mouse and trackpad](#mouse-and-trackpad). |
 | **Drawing aids** | [While drawing](#while-drawing) and [Picked geometry](#picked-geometry). |
 | **Layers** | [When I select an object](#when-i-select-an-object). |
 | **Blocks** | [Library folders](#library-folders) and the built-in library (desktop only). |
@@ -42,14 +42,19 @@ of the system cursor (whose size and weight can't be set).
 | **Full screen** | Lines across the whole canvas, as in AutoCAD (**Size** is then unused). |
 | **Weight** | The lines' thickness, from 0.5 to 3 pt. |
 
+## Blocks panel
+
+**Thumbnails** are **Small** (a list, as they start), **Medium** or **Large**. Also in the
+**Blocks** panel's **⋯** menu.
+
 ## Mouse and trackpad
 
 **Scrolling**: **Automatic** (a mouse wheel zooms, two fingers on a trackpad pan, a pinch
 zooms), **Zoom** (scrolling always zooms) or **Pan** (scrolling always pans; Ctrl+scroll
 zooms). The middle mouse button drags the view either way.
 
-**Shift+right-click sets the coordinate base** (on): with the Select tool, it makes moves follow
-the straight line, wall or block copy there, and on empty canvas goes back to global coordinates.
+**Shift+right-click sets the coordinate base** (on): with the Select tool, it makes X and Y
+follow the straight line, wall or block copy there, and on empty canvas goes back to global coordinates.
 Off, it opens the menu, as a right-click does. Shift+B sets it to what is picked either way.
 
 ## While drawing
@@ -65,7 +70,7 @@ Off, it opens the menu, as a right-click does. Shift+B sets it to what is picked
 
 | Setting | What it does |
 |---|---|
-| **Click picks** | **Single curve** (as it starts): a click takes the curve under the pointer. **Whole chain**: it takes that curve and all it is joined to end to end, and so do the highlight, a drag and a right-click; Tab or a double-click takes the one curve (to stretch a shape by a side, to add a relation to that side only, or for its temporary dimensions). Walls pick by segment either way. See [Chains with Tab](../tutorials/04-editing.md#chains-with-tab). |
+| **Click picks** | **Single curve** (as it starts): a click takes the curve under the pointer. **Whole chain**: it takes that curve and all it is joined to end to end, and so do the highlight, a drag and a right-click; Tab or a double-click takes the one curve (to stretch a shape by a side, to add a relation to that side only, or for its temporary dimensions). Walls pick by segment either way. The **Curve \| Chain** switch on the top bar and Shift+Alt+C set the same thing. See [Chains with Tab](../tutorials/04-editing.md#chains-with-tab). |
 | **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle, arc, wall or opening is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
 | **Temporary dimensions measure walls from** | **Faces** (the clear distance, as they start) or **Centerlines**; and openings from **Their middle** (as they start) or **Their jambs**. A click on the square at an end steps that one. |
 
@@ -149,7 +154,7 @@ says in the status bar what it just did.
 | **Dimensions and notes** | Alt+D | No: shown again at each start |
 | **Hidden things (faded)** | Alt+H | Yes |
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
-| **Curvature combs** (on picked pen curves and ellipses, and arcs and circles picked with them, while 50 or fewer are picked; the switch and **Comb scale** are also in the Inspector with such a curve picked, and on the Pen tool's bar) | | Yes, with Comb scale |
+| **Curvature combs** (on picked pen curves and ellipses, and arcs and circles picked with them, while 50 or fewer are picked, with a tag, G0 to G3, where two curves meet; the switch and **Comb scale** are also in the Inspector with such a curve picked, and on the Pen tool's bar) | | Yes, with Comb scale |
 | **View crops** | Shift+Alt+B | Yes |
 | **Sheet guides** (the guide lines of title block masters, on sheets) | | Yes |
 | **Wall centrelines** (every wall's centreline, not only a picked or hovered wall's; command palette) | | Yes |

@@ -12,9 +12,12 @@
 //! - **The line through the tips** is sampled as finely as the screen needs
 //!   ([`FLAT_PX`]), wherever it bends, and passes through the curve exactly where the
 //!   curvature changes sign.
+//! - **Sides.** A quill stands on the outside of the bend, so the comb crosses to the other
+//!   side of the curve where the curve starts to bend the other way. Those places are listed
+//!   ([`Comb::inflections`]), for the app to mark: a crossing then reads as what it is.
 //! - Only what is in the window is worked out, so zooming far in costs no more.
 
-use drift_core::shape::{bezier_point, bezier_second, bezier_tangent};
+use drift_core::shape::{bezier_point, bezier_second, bezier_tangent, settled_handles};
 use drift_core::{DVec2, Shape};
 
 /// Whether `shape` is a kind that takes a comb: a pen curve, an arc, a circle or an ellipse.
@@ -27,7 +30,7 @@ pub fn combed(shape: &Shape) -> bool {
 
 /// A curve at `t` in 0..1 along it: the point, and the first and second derivatives by `t`.
 /// A point or a line (no comb) stays where it starts.
-fn at(shape: &Shape, t: f64) -> [DVec2; 3] {
+pub(crate) fn at(shape: &Shape, t: f64) -> [DVec2; 3] {
     // An ellipse's (or with equal axes a circle's) from its centre and two half axes.
     let round = |center: DVec2, a: DVec2, b: DVec2, start: f64, sweep: f64| {
         let (sin, cos) = (start + sweep * t).sin_cos();
@@ -73,8 +76,63 @@ fn at(shape: &Shape, t: f64) -> [DVec2; 3] {
     }
 }
 
+/// The third derivative by `t` of a curve at `t` (see [`at`]).
+pub(crate) fn third(shape: &Shape, t: f64) -> DVec2 {
+    match *shape {
+        Shape::Bezier { p } => (p[3] - p[2] * 3.0 + p[1] * 3.0 - p[0]) * 6.0,
+        // (Going round, each derivative is the one two before it, turned about.)
+        Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => {
+            at(shape, t)[1] * -(sweep * sweep)
+        }
+        Shape::Circle { .. } => at(shape, t)[1] * -(std::f64::consts::TAU * std::f64::consts::TAU),
+        Shape::Line { .. } | Shape::Point(_) => DVec2::ZERO,
+    }
+}
+
+/// `shape`, a pen curve's handles of no length exactly on their anchors.
+pub(crate) fn settled(shape: Shape) -> Shape {
+    match shape {
+        Shape::Bezier { p } => Shape::Bezier {
+            p: settled_handles(&p),
+        },
+        other => other,
+    }
+}
+
+/// The parameters, in order, where `shape` stops bending one way and bends the other: at most
+/// two on a pen curve, none on the rest. Not at its very ends.
+fn inflections(shape: &Shape) -> Vec<f64> {
+    let Shape::Bezier { p } = shape else {
+        return Vec::new();
+    };
+    // The curve's two derivatives crossed, the numerator of its curvature: a quadratic in t.
+    let a = (p[1] - p[0]) * 3.0;
+    let b = (p[2] - p[1] * 2.0 + p[0]) * 6.0;
+    let c = (p[3] - p[2] * 3.0 + p[1] * 3.0 - p[0]) * 3.0;
+    let (qa, qb, qc) = (b.perp_dot(c), 2.0 * a.perp_dot(c), a.perp_dot(b));
+    let least = 1e-12 * qa.abs().max(qb.abs()).max(qc.abs());
+    let roots = if qa.abs() <= least {
+        [-qc / qb, f64::NAN]
+    } else {
+        let disc = qb * qb - 4.0 * qa * qc;
+        // (Touching nothing without crossing it is no inflection.)
+        if disc <= 0.0 {
+            return Vec::new();
+        }
+        let q = -0.5 * (qb + disc.sqrt().copysign(qb));
+        [q / qa, qc / q]
+    };
+    const END: f64 = 1e-6;
+    let mut out: Vec<f64> = roots
+        .into_iter()
+        .filter(|t| (END..=1.0 - END).contains(t))
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
 /// Signed curvature (1 / radius, positive turning left) from the two derivatives.
-fn curvature(d1: DVec2, d2: DVec2) -> f64 {
+pub(crate) fn curvature(d1: DVec2, d2: DVec2) -> f64 {
     let len = d1.length();
     if len < 1e-12 {
         return 0.0;
@@ -124,6 +182,9 @@ pub struct Comb {
     /// line, the pairs the band under it. A curve has one, or several where parts of it are
     /// off the window.
     pub strips: Vec<Vec<[DVec2; 2]>>,
+    /// Where a curve starts to bend the other way and its comb crosses it: those with a comb
+    /// to see on both sides, a few pixels tall or more.
+    pub inflections: Vec<DVec2>,
 }
 
 impl Comb {
@@ -136,6 +197,12 @@ impl Comb {
 pub const QUILL_PX: f64 = 5.0;
 /// The line through the tips strays from the true one by no more than this on the screen.
 pub const FLAT_PX: f64 = 0.1;
+/// An inflection is listed where the comb stands at least this tall on the screen both before
+/// and after it (up to the next one): a straight run wavering by rounding has none.
+const LEAST_LOBE_PX: f64 = 2.0;
+/// Where a handle has no length the curve has no direction exactly at that end: it is looked
+/// at this far along instead (by its parameter; nearer than the tip line is ever sampled).
+const NUDGE: f64 = 1e-6;
 /// The mean quill, as a share of the mean curve's length.
 const MEAN_HEIGHT: f64 = 0.16;
 /// Normalized, a quill is at most this share of the curves' mean length (before the
@@ -152,7 +219,7 @@ const MAX_DEPTH: u32 = 12;
 const MOST_QUILLS: f64 = 4096.0;
 
 /// One curve, measured: its cumulative length at `SPANS + 1` even parameters.
-struct Measured {
+pub(crate) struct Measured {
     p: Shape,
     /// `along[i]` is the length from the start to `t = i / SPANS`.
     along: [f64; SPANS + 1],
@@ -161,7 +228,8 @@ struct Measured {
 }
 
 impl Measured {
-    fn new(p: Shape) -> Self {
+    pub(crate) fn new(p: Shape) -> Self {
+        let p = settled(p);
         let speed = |t: f64| at(&p, t)[1].length();
         let mut along = [0.0; SPANS + 1];
         let h = 1.0 / SPANS as f64;
@@ -192,7 +260,7 @@ impl Measured {
         Self { p, along, turn }
     }
 
-    fn length(&self) -> f64 {
+    pub(crate) fn length(&self) -> f64 {
         self.along[SPANS]
     }
 
@@ -272,7 +340,10 @@ struct Sample {
 }
 
 fn sample(p: &Shape, t: f64, scale: Scale) -> Sample {
-    let [base, d1, d2] = at(p, t);
+    let [base, mut d1, mut d2] = at(p, t);
+    if d1 == DVec2::ZERO && (t == 0.0 || t == 1.0) {
+        [_, d1, d2] = at(p, if t == 0.0 { NUDGE } else { 1.0 - NUDGE });
+    }
     let n = d1.normalize_or_zero().perp();
     let k = curvature(d1, d2);
     // Quills point away from the centre of curvature, as in CAD combs.
@@ -465,6 +536,11 @@ pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
         min: a.min(b),
         max: a.max(b),
     });
+    let seen = |q: DVec2| {
+        window
+            .as_ref()
+            .is_none_or(|w| q.cmpge(w.min).all() && q.cmple(w.max).all())
+    };
     // Quills about a power of two apart: zooming in halves the gap, and `quill_steps` then
     // stands new ones between those already there.
     let gap = (QUILL_PX / view.px).log2().ceil().exp2();
@@ -477,6 +553,23 @@ pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
         if ends.iter().all(|s| s.tip.distance(s.base) * view.px < 0.05) {
             // As good as straight: no comb to see.
             continue;
+        }
+        let turns = inflections(p);
+        // How tall the comb stands between two parameters, wherever the window is.
+        let tallest = |from: f64, to: f64| {
+            ends.iter()
+                .filter(|s| from < s.t && s.t < to)
+                .chain([&sample(p, (from + to) / 2.0, scale)])
+                .map(|s| s.tip.distance(s.base) * view.px)
+                .fold(0.0, f64::max)
+        };
+        for (i, &t) in turns.iter().enumerate() {
+            let before = if i == 0 { 0.0 } else { turns[i - 1] };
+            let after = turns.get(i + 1).copied().unwrap_or(1.0);
+            let [q, ..] = at(p, t);
+            if seen(q) && tallest(before, t).min(tallest(t, after)) >= LEAST_LOBE_PX {
+                out.inflections.push(q);
+            }
         }
         let mut count = quill_steps(length / gap);
         if window.is_none() {
@@ -813,6 +906,138 @@ mod tests {
                 assert!(share > 0.5 * TALLEST, "{px}: still a comb, {share}");
             }
         }
+    }
+
+    /// The centre of the circle through three points of `shape` about `t`.
+    fn centre_near(shape: &Shape, t: f64) -> Option<DVec2> {
+        let h = 1e-3;
+        let t = t.clamp(h, 1.0 - h);
+        let [a, b, c] = [t - h, t, t + h].map(|t| at(shape, t)[0]);
+        let (u, w) = (b - a, c - a);
+        let d = 2.0 * u.perp_dot(w);
+        // (As good as straight: no side to check.)
+        (d.abs() > 1e-7 * u.length() * w.length())
+            .then(|| a + (u * w.length_squared() - w * u.length_squared()).perp() / d)
+    }
+
+    #[test]
+    fn quills_stand_outside_the_bend_whichever_way_a_curve_runs() {
+        let arc = |sweep| Shape::Arc {
+            center: v(3.0, 4.0),
+            radius: 30.0,
+            start: 0.4,
+            sweep,
+        };
+        let ellipse = |minor, sweep| Shape::Ellipse {
+            center: v(3.0, 4.0),
+            major: v(40.0, 10.0),
+            minor,
+            start: 0.4,
+            sweep,
+        };
+        let [p0, p1, p2, p3] = wave();
+        let curves = [
+            b(wave()),
+            b([p3, p2, p1, p0]),
+            b(wave().map(|q| v(-q.x, q.y))),
+            arc(2.0),
+            arc(-2.0),
+            ellipse(15.0, 3.0),
+            ellipse(15.0, -3.0),
+            ellipse(-15.0, 3.0),
+        ];
+        for shape in curves {
+            let c = comb(&[shape], &CombView::all(4.0));
+            let mut checked = 0;
+            for [base, tip] in &c.quills {
+                // (Where along: the nearest of many points.)
+                let t = (0..=4000)
+                    .map(|i| f64::from(i) / 4000.0)
+                    .min_by(|x, y| {
+                        let d = |t: f64| at(&shape, t)[0].distance_squared(*base);
+                        d(*x).total_cmp(&d(*y))
+                    })
+                    .unwrap();
+                let Some(centre) = centre_near(&shape, t) else {
+                    continue;
+                };
+                checked += 1;
+                assert!((*tip - *base).dot(centre - *base) < 0.0, "{shape:?} at {t}");
+            }
+            assert!(checked > 20, "{shape:?}: {checked} quills");
+        }
+    }
+
+    #[test]
+    fn a_handle_a_hair_off_its_anchor_combs_as_one_on_it() {
+        let view = CombView {
+            normalize: true,
+            ..CombView::all(4.0)
+        };
+        let curve = |c1: DVec2| [v(0.0, 0.0), c1, v(60.0, 80.0), v(100.0, 0.0)];
+        let on = comb(&[b(curve(v(0.0, 0.0)))], &view);
+        // It has a quill at that end: on the outside, as tall as they go.
+        let [base, tip] = on.strips[0][0];
+        let end = tip - base;
+        assert!(end.dot(v(-80.0, 60.0)) > 0.99 * 100.0 * end.length() && end.length() > 10.0);
+        for off in [1e-11, 1e-10, 9e-8] {
+            for k in 0..16 {
+                let c1 = DVec2::from_angle(f64::from(k) * std::f64::consts::TAU / 16.0) * off;
+                let c = comb(&[b(curve(c1))], &view);
+                assert_eq!(c.quills.len(), on.quills.len(), "{off} {k}");
+                for (q, r) in c.quills.iter().zip(&on.quills) {
+                    assert!(q[1].distance(r[1]) < 1e-6, "{off} {k}: {q:?} against {r:?}");
+                }
+                // The same at the other end, and mirrored.
+                let mut back = curve(c1).map(|q| v(-q.x, q.y));
+                back.reverse();
+                let c = comb(&[b(back)], &view);
+                let q = c.quills[c.quills.len() - 1];
+                assert!((q[1] - v(-tip.x, tip.y)).length() < 1e-6, "{off} {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_that_bends_back_is_marked_where_it_does() {
+        let view = CombView::all(4.0);
+        let marks = |p: [DVec2; 4]| comb(&[b(p)], &view).inflections;
+        // A pen segment's missing handle is a third of the way to the other: no curvature at
+        // that end, and none crossed.
+        let mut pen = [v(0.0, 0.0), v(20.0, 20.0), v(60.0, 60.0), v(100.0, 0.0)];
+        assert!(marks(pen).is_empty());
+        // The other handle raised, there is a bend back by the corner.
+        pen[2].y = 80.0;
+        let found = marks(pen);
+        assert_eq!(found.len(), 1);
+        let (before, after) = (0.112, 0.115);
+        assert!(curvature_at(&b(pen), before) * curvature_at(&b(pen), after) < 0.0);
+        let [from, to] = [before, after].map(|t| bezier_point(&pen, t));
+        assert!(found[0].distance(from) < from.distance(to), "{found:?}");
+        // The comb crosses the curve there.
+        let strips = comb(&[b(pen)], &view).strips;
+        let cross = strips[0].iter().skip(1).find(|[base, tip]| base == tip);
+        assert!(cross.unwrap()[0].distance(found[0]) < 0.01);
+        // Reversed, the same place; and the wave has one, a loop none.
+        let [p0, p1, p2, p3] = pen;
+        assert!(marks([p3, p2, p1, p0])[0].distance(found[0]) < 1e-9);
+        assert_eq!(marks(wave()).len(), 1);
+        assert!(marks([v(0.0, 0.0), v(100.0, 50.0), v(0.0, 50.0), v(100.0, 0.0)]).is_empty());
+        // A straight run wavering by rounding has none, nor has one out of the window.
+        assert!(
+            marks([
+                v(1e3, 7e2),
+                v(2e3, 1.4e3 + 1e-10),
+                v(3e3, 2.1e3 - 1e-10),
+                v(4e3, 2.8e3)
+            ])
+            .is_empty()
+        );
+        let aside = CombView {
+            window: Some([v(60.0, 0.0), v(100.0, 60.0)]),
+            ..view
+        };
+        assert!(comb(&[b(pen)], &aside).inflections.is_empty());
     }
 
     #[test]

@@ -368,11 +368,13 @@ impl DriftApp {
                         );
                         if !release.notes.trim().is_empty() {
                             ui.add_space(4.0);
-                            egui::ScrollArea::vertical()
-                                .max_height(180.0)
-                                .show(ui, |ui| {
+                            theme::scroll(
+                                ui,
+                                egui::ScrollArea::vertical().max_height(180.0),
+                                |ui| {
                                     ui.label(egui::RichText::new(release.notes.trim()).small());
-                                });
+                                },
+                            );
                         }
                         if !installable {
                             ui.add_space(4.0);

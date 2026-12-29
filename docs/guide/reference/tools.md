@@ -28,7 +28,7 @@ leaves it.
 
 | Tool | Key | What it does |
 |---|---|---|
-| **Select** | S | Pick, drag and box-select. Its top bar shows the **Selection filter** control (one button that opens a list of **Points**, **Edges**, **Fills**, **Areas**, **Blocks**, **Text** and **Annotations**, which combine; Alt-click or double-click one for that kind alone; **Pick everything**. **Blocks** is short for blocks and groups; Shift+Q for the same kinds in a pie, and flick to one) or, with something picked, the selection's layer, stroke, fill, **Construction**, **Actions** and **Delete**. G moves the selection, R rotates it. See [Editing](../tutorials/04-editing.md). |
+| **Select** | S | Pick, drag and box-select. Its top bar shows the **Selection filter** control (one button that opens a list of **Points**, **Edges**, **Fills**, **Areas**, **Blocks**, **Text** and **Annotations**, which combine; Alt-click or double-click one for that kind alone; **Pick everything**. **Blocks** is short for blocks and groups; Shift+Q for the same kinds in a pie, and flick to one), with the **Curve \| Chain** switch left of it (whether a click takes one curve or all it is joined to; Shift+Alt+C) and, with something picked, the selection's layer, stroke, fill, **Construction**, **Actions** and **Delete**. G moves the selection, R rotates it. See [Editing](../tutorials/04-editing.md). |
 
 ## Draw
 
@@ -38,8 +38,8 @@ become dimensions when **Auto relations** is on.
 
 | Tool | Key | Steps | Typed values |
 |---|---|---|---|
-| **Line** | L | Click point after point; Enter, Esc or right-click ends the chain. X / Y lock the segment to an axis. A switches to a tangent arc from the last point, L back to lines. | Length, Tab, angle. |
-| **Pen** | P | Click for a corner point, press and drag for a smooth one (Alt while dragging breaks the handle). Click the first point to close; Enter or Esc ends an open path. Alt-click a point between two curves to make it smooth or a corner. Top bar: **Curvature combs**. | — |
+| **Line** | L | Click point after point; Enter, Esc or right-click ends the chain. X / Y lock the segment to an axis (the coordinate base's, with one set). A switches to a tangent arc from the last point, L back to lines. | Length, Tab, angle. |
+| **Pen** | P | Click for a corner point, press and drag for a smooth one (Alt while dragging breaks the handle). Click the first point to close; Enter or Esc ends an open path. Alt-click a point between two curves (one may be a line or an arc) to make it smooth or a corner. Top bar: **Curvature combs** (see [How smoothly curves meet](#how-smoothly-curves-meet)). | — |
 | **Rectangle** | R | Two opposite corners. (With a selection and the **Select** tool, R rotates instead.) | Width, Tab, height. |
 | **Polygon** | K | Centre, then a corner (or the middle of a side, circumscribed). X switches inscribed / circumscribed. Top bar: **Sides** (3 to 64) and **Inscribed** / **Circumscribed**. | Radius (centre to corner; centre to the middle of a side when circumscribed), Tab, sides. It becomes the construction circle's diameter dimension, or a centre-to-side distance. |
 | **Circle** | C | Centre, then a point on the circle. | Diameter. |
@@ -112,7 +112,7 @@ and circular arrays (the **Inspector**'s **Array** section, previewed on the can
 applied; they repeat picked block copies, texts and notes too), arrange (Ctrl+] and Ctrl+[), clear relations and dimensions, check
 sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Simplify** (cleans up
 faulty geometry, as below), **Join corners** (an area
-fill's corners that touch but aren't one point), **Edit fill** (a shape's fill on its own),
+fill's corners that touch but aren't one point), **Even curvature** (below), **Edit fill** (a shape's fill on its own),
 **Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
 
@@ -153,3 +153,31 @@ and in the command palette (Ctrl+K). With the **Select** tool and nothing in pro
 or Space repeats the last one.
 
 ![The Modify menu: Move, Rotate, Scale, the arrays, offset and the curve edits](../images/menu-modify.png)
+
+## How smoothly curves meet
+
+With **View → Curvature combs** on, a picked pen curve or ellipse shows a comb: quills on the
+outside of the bend, as long as the curve is tight there. Arcs and circles picked with one of
+those show theirs too; on their own they don't. Where the curve starts to bend the other way
+the comb crosses to its other side, and a small ring marks the place.
+
+Where a curve with a comb meets one other curve, a tag says how smoothly they run on:
+
+| Tag | What it means | The combs there |
+|---|---|---|
+| **G0** | They meet at a corner. | Point different ways |
+| **G1** | They run on in one direction. A line into a tangent arc is G1. | Step from one height to another |
+| **G2** | They have the same curvature too. | Meet at one height |
+| **G3** | The curvature changes at the same rate as well. | Meet with no corner |
+
+Pick just the point where they meet, and the **Inspector**'s **Joint** says the same, with the
+radius on either side.
+
+To make a corner G1, pick the point and add **Smooth** (or **Tangent**, where one of the curves
+is a line or an arc), or Alt-click it with the Pen. The relation stays on the drawing.
+
+To make it G2, pick the point, or the curves that meet, and choose **Even curvature** (on the
+bar by the pick, in **Modify**, or in the command palette). It moves the handles beside the
+point until the curvature matches, once: no relation is stored, so moving a handle later can
+put it off again. The point itself stays, and so do lines, arcs, fixed or dimensioned
+handles and the curve you picked last. Where the curves can't match, Drift says why and changes nothing.

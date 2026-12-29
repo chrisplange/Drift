@@ -173,7 +173,7 @@ impl Side {
 
     /// Its column and row, the front view at the middle, or `None` for one that goes after
     /// the others.
-    fn cell(self, angle: Angle) -> Option<(i32, i32)> {
+    pub fn cell(self, angle: Angle) -> Option<(i32, i32)> {
         let side = if angle == Angle::Third { 1 } else { -1 };
         match self {
             Side::Front => Some((0, 0)),
@@ -470,9 +470,12 @@ fn hatched(
         .collect()
 }
 
+/// The room between two views laid out side by side, of the model's longest side.
+pub const VIEW_GAP: f64 = 0.35;
+
 fn lay_out(set: &mut ViewSet, drawn: Vec<(Side, DVec2, Drawn)>, angle: Angle, longest: f64) {
     // Room for dimensions between the views.
-    let gap = longest * 0.35;
+    let gap = longest * VIEW_GAP;
     // The others after the last column, in the front view's row.
     let mut last = drawn
         .iter()
@@ -629,6 +632,26 @@ pub struct Placement {
     /// The curves, and the hatch of each piece cut (none for one without an area).
     pub curves: Vec<EntityId>,
     pub fills: Vec<Option<FillId>>,
+}
+
+/// Curves drawn from a model (all that is seen of it, no hidden lines or sections), each
+/// moved by its own `DVec2`, as a drawing to import: on the layer [`add_to_document`] puts
+/// them on.
+pub fn edges(shapes: impl IntoIterator<Item = (Shape, DVec2)>) -> DxfImport {
+    let [visible, ..] = own_layers();
+    let on = |(shape, by): (Shape, DVec2)| DxfEntity {
+        layer: VISIBLE_LAYER.into(),
+        shape: shifted(&shape, by),
+        line_type: None,
+        color: None,
+        weight: None,
+    };
+    DxfImport {
+        entities: shapes.into_iter().map(on).collect(),
+        layers: vec![visible],
+        says_unit: true,
+        ..Default::default()
+    }
 }
 
 /// Add the views to a document, moved by `at`, inside the caller's transaction: curves, a hatch

@@ -47,7 +47,7 @@ fn polyline(ed: &mut Editor, at: &[DVec2]) -> (Vec<EntityId>, Vec<EntityId>) {
 }
 
 /// Where the hole's copies are, in order.
-fn centers(ed: &Editor, id: ArrayId) -> Vec<DVec2> {
+pub(crate) fn centers(ed: &Editor, id: ArrayId) -> Vec<DVec2> {
     let a = ed.doc.array(id).unwrap();
     let mut out: Vec<_> = (a.made.curves.iter())
         .filter_map(|((k, _), c)| match ed.doc.shape(*c) {

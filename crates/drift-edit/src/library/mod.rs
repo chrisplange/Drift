@@ -184,6 +184,27 @@ impl Entry {
         }
     }
 
+    /// The drawing the entry is a size of: its block when that has types, else its family
+    /// (a door's, whose sizes are blocks of their own). Furniture that isn't parametric is
+    /// a piece by itself: a dining chair and a task chair are of one family, not sizes of one
+    /// chair.
+    pub fn shape(&self) -> &str {
+        if self.block.is_parametric() {
+            &self.block.name
+        } else if self.category == Category::Furniture {
+            &self.name
+        } else {
+            self.family
+        }
+    }
+
+    /// Which size of its [`Self::shape`] the entry is: its block's type (Queen), else the
+    /// type within its family (`36"`).
+    pub fn size(&self) -> &str {
+        let ty = self.block.sets.get(&self.set);
+        ty.map_or(&self.type_name, |t| &t.name)
+    }
+
     /// The curves and fills a copy of the entry is drawn with.
     pub fn drawn(&self) -> (&[BlockItem], &[Fill]) {
         self.block.drawn(self.set)
@@ -241,6 +262,35 @@ pub fn end_index(ends: [bool; 2]) -> usize {
 /// The library entry of a name ("Family – Type").
 pub fn entry(name: &str) -> Option<&'static Entry> {
     all().iter().find(|e| e.name == name)
+}
+
+/// `entries` by [`Entry::shape`]: the sizes of each drawing together, in the order the first
+/// of each comes.
+pub fn by_shape<'a>(entries: &[&'a Entry]) -> Vec<Vec<&'a Entry>> {
+    let mut at = std::collections::HashMap::new();
+    let mut shapes: Vec<Vec<&'a Entry>> = Vec::new();
+    for e in entries {
+        let i = *at.entry(e.shape()).or_insert(shapes.len());
+        if i == shapes.len() {
+            shapes.push(Vec::new());
+        }
+        shapes[i].push(e);
+    }
+    shapes
+}
+
+/// The sizes a plain block comes in, each a block of its own: the entries of its family, or
+/// none when it has no other size, or isn't in the library under this name. (A parametric
+/// block has types instead.)
+pub fn sizes_of(name: &str) -> Vec<&'static Entry> {
+    let Some(this) = entry(name).filter(|e| !e.block.is_parametric()) else {
+        return Vec::new();
+    };
+    let sizes: Vec<_> = all()
+        .iter()
+        .filter(|e| !e.block.is_parametric() && e.shape() == this.shape())
+        .collect();
+    if sizes.len() > 1 { sizes } else { Vec::new() }
 }
 
 /// A length in inches as it's named: `36"`, `17-1/2"`, `8'`.
@@ -568,6 +618,42 @@ mod tests {
         assert_eq!(inches(17.5), "17-1/2\"");
         assert_eq!(inches(4.75), "4-3/4\"");
         assert_eq!(inches(1.999), "2\"");
+    }
+
+    /// Each drawing's sizes are together, whatever is listed between them, and told apart.
+    #[test]
+    fn a_drawings_sizes_are_listed_together() {
+        let lib: Vec<&Entry> = all().iter().collect();
+        let shapes = by_shape(&lib);
+        assert_eq!(shapes.iter().map(Vec::len).sum::<usize>(), lib.len());
+        let names: BTreeSet<&str> = shapes.iter().map(|s| s[0].shape()).collect();
+        assert_eq!(names.len(), shapes.len());
+        for sizes in &shapes {
+            assert!(sizes.iter().all(|e| e.shape() == sizes[0].shape()));
+            assert!(sizes.iter().all(|e| e.category == sizes[0].category));
+            let named: BTreeSet<&str> = sizes.iter().map(|e| e.size()).collect();
+            assert_eq!(named.len(), sizes.len(), "{}", sizes[0].shape());
+            // Two blocks with types are never one drawing.
+            if sizes[0].block.is_parametric() {
+                assert!(sizes.iter().all(|e| e.block.name == sizes[0].block.name));
+            }
+        }
+        let doors: Vec<_> = shapes
+            .iter()
+            .filter(|s| s[0].category == Category::Doors)
+            .collect();
+        assert_eq!(doors.len(), 9);
+        // A door's sizes are blocks of their own; a bed's are types of its block.
+        assert!(sizes_of("Door – Single Swing – 36\"").len() > 3);
+        assert!(sizes_of("Bed – Queen").is_empty());
+        assert!(sizes_of("Shed").is_empty());
+        // Chairs are of one family and drawn apart: none is a size of another.
+        for chair in ["Dining", "Lounge", "Task", "Desk"] {
+            let name = format!("Chair – {chair}");
+            assert!(sizes_of(&name).is_empty());
+            let sizes = shapes.iter().find(|s| s[0].name == name).expect(&name);
+            assert_eq!(sizes.len(), 1, "{name}");
+        }
     }
 
     #[test]

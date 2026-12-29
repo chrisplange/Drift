@@ -743,15 +743,13 @@ impl DriftApp {
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_width(150.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for c in choices {
-                                    if ui.selectable_label(edit.text == c, c.as_str()).clicked() {
-                                        chosen = Some(c);
-                                    }
+                        theme::scroll(ui, egui::ScrollArea::vertical().max_height(220.0), |ui| {
+                            for c in choices {
+                                if ui.selectable_label(edit.text == c, c.as_str()).clicked() {
+                                    chosen = Some(c);
                                 }
-                            });
+                            }
+                        });
                     });
                 });
             over_list = ctx

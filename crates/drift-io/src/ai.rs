@@ -572,7 +572,9 @@ impl Writer<'_> {
                     self.part(&part);
                 }
             }
-            Prim::Line(..) | Prim::Bezier { .. } | Prim::Insert { .. } => {}
+            // (A picture isn't written into an Illustrator file yet: left out, as DXF and
+            // DWG leave it.)
+            Prim::Line(..) | Prim::Bezier { .. } | Prim::Insert { .. } | Prim::Picture(_) => {}
         }
     }
 

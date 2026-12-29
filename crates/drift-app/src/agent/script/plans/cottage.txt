@@ -46,3 +46,7 @@ place base2 "Base cabinet single door" left of stove with Width = 18 in
 place base3 "Base cabinet single door" right of stove with Width = 15 in
 place fridge "Refrigerator" right of base3
 place dine "Dining table 4 seats 48 x 30" at 7.1 m,2.5 m
+
+# Rows outside: openings, walls, overall.
+dim plan
+dim living

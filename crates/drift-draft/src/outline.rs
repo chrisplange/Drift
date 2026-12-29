@@ -76,6 +76,16 @@ pub fn font_known(family: &str) -> Option<bool> {
         .map(|font| font.is_some())
 }
 
+/// Forget the fonts recorded as missing, so they are looked for again: more have become
+/// available.
+pub fn forget_missing_fonts() {
+    for registry in [registry(), bold_registry()] {
+        if let Ok(mut fonts) = registry.write() {
+            fonts.retain(|_, font| font.is_some());
+        }
+    }
+}
+
 /// The bytes of a built-in font (the sans, or the monospaced one).
 pub fn builtin_font(mono: bool) -> Arc<Vec<u8>> {
     font_data(if mono {

@@ -254,6 +254,28 @@ pub fn screen_cap_correction() -> f32 {
     }
 }
 
+/// Fetch the fonts the browser build needs before it starts: Liberation Sans, which drawings are
+/// measured and set in, and the families the preset styles are set in. The app mustn't start
+/// without the first (an error); the others are asked for again later.
+#[cfg(target_arch = "wasm32")]
+pub async fn load_fonts() -> Result<(), String> {
+    use drift_platform::fonts::web;
+
+    let standard = web::fetch([
+        "fonts/standard/LiberationSans-Regular.ttf",
+        "fonts/standard/LiberationSans-Bold.ttf",
+    ]);
+    // (All are sent for before any is waited for.)
+    let presets = web::fetch_first();
+    let standard = standard.await?;
+    presets.await;
+    if drift_draft::font::set_standard_font(standard) {
+        Ok(())
+    } else {
+        Err("the standard font's files aren't fonts".to_owned())
+    }
+}
+
 /// Forget that the renderer has a drawing font (a new window starts without one).
 pub(crate) fn reset_screen() {
     ON_SCREEN.with(|s| s.set((false, false)));

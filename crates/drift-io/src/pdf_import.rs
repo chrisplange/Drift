@@ -1667,7 +1667,7 @@ impl<'a> Reader<'a> {
                     if !paths.is_empty() && (strokes || fills) {
                         self.segments += paths.iter().map(|s| s.segs.len()).sum::<usize>();
                         let (stroke_parts, fill_parts, clipped) = clip_paint(&paths, &gs.clips);
-                        self.clipping.add(clipped);
+                        self.clipping.add_painted(clipped, fills);
                         let scale = gs.scale();
                         let stroke = strokes.then(|| Stroke {
                             color: gs.stroke,
@@ -2380,6 +2380,26 @@ mod tests {
         assert!((ends[1].1.x - 612.0).abs() < 1e-6, "{:?}", ends[1]);
         assert_eq!(art.clipping.trimmed, 2);
         assert_eq!(art.clipping.hidden, 1);
+    }
+
+    #[test]
+    fn only_a_filled_path_is_said_to_cross_a_clip_whole() {
+        // An L-shaped clip, which fills can't be cut to, and a shape painted across it.
+        let whole = |paint: &str| {
+            let content = format!(
+                "0 0 m 100 0 l 100 40 l 40 40 l 40 100 l 0 100 l h W n \
+                 20 20 m 80 20 l 80 80 l {paint}"
+            );
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            assert_eq!(art.clipping.trimmed, 1, "{paint}");
+            let noted = art.notes.iter().any(|n| n.contains("too intricate"));
+            assert_eq!(noted, art.clipping.whole > 0, "{paint}");
+            art.clipping.whole
+        };
+        assert_eq!(whole("S"), 0);
+        assert_eq!(whole("f"), 1);
+        assert_eq!(whole("B"), 1);
     }
 
     /// A one-page PDF (612 × 792 points) drawing `content` with `resources`.

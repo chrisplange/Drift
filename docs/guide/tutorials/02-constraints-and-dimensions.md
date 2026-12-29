@@ -252,6 +252,8 @@ Drift doesn't add a dimension that would over-define the sketch. Instead it asks
 
 A **driven** (reference) dimension shows a measurement but doesn't constrain anything. It's
 grey with its value in parentheses, like `(100)`, and it updates as the geometry changes.
+(The parentheses are a setting of the drawing: **File → Drawing settings… → Drafting → Values →
+In brackets**. They start off in the Architectural style, as on architects' drawings.)
 
 The prompt's other choice, **Swap**, makes the new dimension the one that drives and turns
 the dimension in its way (here the bottom's 100) into a reference, in one undo step: type

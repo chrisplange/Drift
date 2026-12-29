@@ -54,6 +54,7 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   parallel a b | perpendicular a b | equal a b [c…] | collinear a b | tangent a b | concentric a b | coincident p q
   horizontal l (or p q) | vertical l | symmetric p q about axis | midpoint p of l | on p curve | fix p [at 0,0]
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim angle a to b at p = 60°    (points: about p, counter-clockwise from a to b, up to 360°) | dim x ref
+  dim plan [south east north west]   |   dim bed    (a floor plan's rows of dimensions outside it: openings, walls, overall; and a room's clear width and depth inside it. Prefer these to dimensioning a plan's walls one by one)
   label bed \"BEDROOM 1\" [centred]    (a room's goes where it covers nothing, near the middle, once all else is drawn: don't work out a place for it with `text`)
   text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
   hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
@@ -134,7 +135,7 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             &mut size,
         );
         if !out.is_error {
-            let n = size.map_or(1.0, |b| suiting(b, &s.editor.doc));
+            let n = size.map_or(1.0, |b| suiting(b, dims_plan(&statements), &s.editor.doc));
             let n = (n > 1.0).then_some(n);
             return run_at(s, &statements, n, [check, explain, render], &mut None);
         }
@@ -144,20 +145,29 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
 
 /// Whether there is nothing in a drawing yet, and it is at the scale it started at.
 fn untouched(doc: &drift_core::Document) -> bool {
+    blank(doc) && doc.draft_style().scale == 1.0
+}
+
+/// Whether there is nothing in a drawing yet.
+fn blank(doc: &drift_core::Document) -> bool {
     doc.is_empty()
         && doc.instances().next().is_none()
         && doc.texts().next().is_none()
         && doc.underlays().next().is_none()
         && doc.sheets().next().is_none()
-        && doc.draft_style().scale == 1.0
 }
 
 /// Whether a statement asks for text or dimensions, sized for the drawing's scale.
 fn annotates(st: &parse::Stmt) -> bool {
-    use parse::Stmt::{Dim, Grid, Label, Text};
+    use parse::Stmt::{Dim, DimPlan, DimRoom, Grid, Label, Text};
     matches!(
         st,
-        Label { height: None, .. } | Text { height: None, .. } | Grid { .. } | Dim { .. }
+        Label { height: None, .. }
+            | Text { height: None, .. }
+            | Grid { .. }
+            | Dim { .. }
+            | DimPlan { .. }
+            | DimRoom { .. }
     )
 }
 
@@ -228,15 +238,28 @@ fn scale_first(statements: &[parse::Statement]) -> Result<(), errors::ScriptErro
     })
 }
 
-/// The scale at which something of size `b` goes on a letter or A4 page, either way up.
-fn suiting(b: drift_core::Bounds, doc: &drift_core::Document) -> f64 {
+/// Whether a script puts rows of dimensions round a plan.
+fn dims_plan(statements: &[parse::Statement]) -> bool {
+    let rows = |st: &parse::Statement| matches!(st.stmt, parse::Stmt::DimPlan { .. });
+    statements.iter().any(rows)
+}
+
+/// The scale at which something of size `b` goes on a letter or A4 page, either way up, with
+/// room for a plan's rows of dimensions round it (`rows`).
+fn suiting(b: drift_core::Bounds, rows: bool, doc: &drift_core::Document) -> f64 {
     if b.is_empty() {
         return 1.0;
     }
+    // (Three rows on each side.)
+    let round = if rows { 66.0 } else { 0.0 };
     let imperial = !doc.units().length.is_metric();
     [(270.0, 180.0), (180.0, 270.0)]
         .map(|(w, h)| {
-            drift_core::sheets::fit_scale(b.size(), drift_core::DVec2::new(w, h), imperial)
+            drift_core::sheets::fit_scale(
+                b.size(),
+                drift_core::DVec2::new(w - round, h - round),
+                imperial,
+            )
         })
         .into_iter()
         .fold(f64::MAX, f64::min)
@@ -254,6 +277,7 @@ fn run_at(
     let before = s.editor.history.recorded();
     s.to_write = Some(Vec::new());
     let result = {
+        let new = blank(&s.editor.doc);
         let mut r = run::Runner::new(s);
         r.sources = statements
             .iter()
@@ -261,6 +285,10 @@ fn run_at(
             .collect();
         r.note_uses(statements);
         let mut outcome = Ok(());
+        // (A new drawing of a floor plan is drawn as architects draw them.)
+        if new && dims_plan(statements) {
+            let _ = r.architectural();
+        }
         if let Some(n) = scale {
             // (A drawing with nothing in it takes any scale.)
             let _ = r.scale(0, n, &drift_core::sheets::scale_label(n, false));
@@ -275,7 +303,7 @@ fn run_at(
         }
         if outcome.is_ok() {
             r.check_layout();
-            if let Err((line, m)) = r.place_labels() {
+            if let Err((line, m)) = r.place_dims().and_then(|()| r.place_labels()) {
                 let st = statements.iter().find(|st| st.line == line);
                 outcome = Err(st.map_or_else(
                     || errors::ScriptError::new(line, "", m.clone()),

@@ -454,6 +454,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         };
         if version >= 1 {
             assert_eq!(doc.draft_style().standard, want, "{}", at("the standard"));
+            // (54.27) Brackets on driven dimensions: before, as what it is drawn by has them.
+            let want =
+                (version, addition) >= (54, 27) || want != drift_core::Standard::Architectural;
+            assert_eq!(doc.draft_style().brackets, want, "{}", at("brackets"));
         }
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
@@ -2624,8 +2628,10 @@ fn fixture_drawing() -> Document {
     .unwrap();
     drift_geom::arrays::regenerate(&mut doc);
     // (54.22) Drawn by architectural practice, not a mechanical standard: its sizes are its own.
+    // (54.27) But with its driven dimensions in brackets, as that has none.
     doc.set_draft_style(drift_core::DraftStyle {
         standard: drift_core::Standard::Architectural,
+        brackets: true,
         ..doc.draft_style()
     });
     // (54.24) How high the walls are, one of them lower, and the door up a step.

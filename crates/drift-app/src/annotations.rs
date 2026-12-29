@@ -1681,7 +1681,8 @@ pub struct DimOwn {
     pub spot: Option<drift_core::LabelSpot>,
 }
 
-/// The full label of a dimension: value (measured, in parentheses, if driven; marked Σ if
+/// The full label of a dimension: value (measured if driven, and in brackets where the
+/// drawing's style says so; marked Σ if
 /// linked to an expression), prefix, suffix, tolerance and alternate units.
 pub fn dimension_label(doc: &Document, id: Option<ConstraintId>, c: &Constraint) -> DimText {
     dimension_label_own(doc, id, c, None)
@@ -1792,7 +1793,7 @@ pub(crate) fn dimension_label_own(
             }
         }
     };
-    if driven {
+    if driven && style.brackets {
         text.before = format!("({}", text.before);
         text.after = format!("{})", text.after);
     }

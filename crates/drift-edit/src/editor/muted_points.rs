@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use drift_core::IdMap;
+
 use super::*;
 
 /// What a muted point is, for the Inspector.
@@ -32,7 +34,7 @@ impl MutedKind {
 pub(crate) struct MutedPoints {
     /// Each muted point: what it is, and the entities that light it up (the fillet's arc
     /// and lines).
-    of: HashMap<EntityId, (MutedKind, Vec<EntityId>)>,
+    of: IdMap<(MutedKind, Vec<EntityId>)>,
     /// The muted points each entity lights up.
     by: HashMap<EntityId, Vec<EntityId>>,
 }

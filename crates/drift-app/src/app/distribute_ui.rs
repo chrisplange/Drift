@@ -7,11 +7,14 @@ use crate::commands::{Command, Even};
 use crate::*;
 use drift_core::{EntityId, GroupId, InstanceId, TextId};
 use drift_edit::distribute::{Axis, Distributed, Spacing};
+use drift_edit::picks_at::PicksAt;
 
 /// Whether the picks can be distributed, kept from frame to frame, and the window's state.
 #[derive(Default)]
 pub(crate) struct DistributeUi {
     offered: Option<(Picks, bool)>,
+    /// Where many picks were when it was found.
+    at: Option<PicksAt>,
     /// How many times that was found out (tests).
     pub(crate) made: usize,
     open: bool,
@@ -73,7 +76,16 @@ impl DistributeUi {
         match &self.offered {
             Some((picks, offered)) if picks.are(ed) => *offered,
             _ => {
+                // (Many picks moved as one are as they were to each other, #253.)
+                if let Some((picks, offered)) = &mut self.offered
+                    && picks.open_group == ed.edit_group()
+                    && self.at.as_ref().is_some_and(|at| at.moved(ed).is_some())
+                {
+                    picks.revision = ed.doc.revision();
+                    return *offered;
+                }
                 self.made += 1;
+                self.at = PicksAt::of(ed);
                 let offered = ed.can_distribute();
                 self.offered = Some((Picks::of(ed), offered));
                 offered

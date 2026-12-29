@@ -22,6 +22,7 @@ impl Editor {
         self.index = SceneIndex::default();
         self.solid_cache.take();
         self.kept_picks = None;
+        self.many_box = None;
         self.area_maps.take();
         self.chain_cache.take();
         self.underlay_cache = Default::default();

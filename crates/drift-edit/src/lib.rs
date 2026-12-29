@@ -100,6 +100,7 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod picks_at;
 pub mod point_angles;
 pub mod prefs;
 pub mod rooms;

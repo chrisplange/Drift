@@ -225,13 +225,12 @@ impl Editor {
             .map(|(rank, (l, _))| (l, rank))
             .collect();
         ranks.sort_unstable();
-        let mut by_rank: Vec<Vec<(EntityId, &drift_core::Entity)>> =
-            vec![Vec::new(); ranks.len().max(1)];
-        if let [only] = by_rank.as_mut_slice() {
-            only.reserve_exact(self.doc.len());
-        }
+        // (All on one layer: in the order they come.)
+        let one = ranks.len() < 2;
+        let as_they_come = one.then(|| self.doc.iter()).into_iter().flatten();
+        let mut by_rank: Vec<Vec<(EntityId, &drift_core::Entity)>> = vec![Vec::new(); ranks.len()];
         let mut last: Option<(drift_core::LayerId, usize)> = None;
-        for (id, e) in self.doc.iter() {
+        for (id, e) in (!one).then(|| self.doc.iter()).into_iter().flatten() {
             let rank = match last {
                 Some((l, r)) if l == e.layer => r,
                 _ => {
@@ -244,7 +243,7 @@ impl Editor {
             };
             by_rank[rank].push((id, e));
         }
-        by_rank.into_iter().flatten()
+        as_they_come.chain(by_rank.into_iter().flatten())
     }
 
     /// One entity's item, if it shows. `layer_of` remembers the last layer looked up.
@@ -280,6 +279,17 @@ impl Editor {
         entity.kind.is_point() && look.shown_ends.hides(self.index.role(id), id)
     }
 
+    /// What the analysis says of an entity, as its item shows it: a conflict always, how far
+    /// it is defined only with `status_colors`.
+    pub(crate) fn shown_dof(&self, id: EntityId, status_colors: bool) -> DofState {
+        match self.analysis().definitions.get(&id) {
+            Some(Definition::Over) => DofState::Over,
+            Some(Definition::Under) if status_colors => DofState::Under,
+            Some(Definition::Full) if status_colors => DofState::Full,
+            _ => DofState::Unknown,
+        }
+    }
+
     fn entity_item_with<'a>(
         &'a self,
         look: &ItemLook,
@@ -291,18 +301,15 @@ impl Editor {
         if look.hidden.contains(&id) {
             return None;
         }
-        let role = self.index.role(id);
+        // (A curve has none.)
+        let role = (entity.kind.is_point())
+            .then(|| self.index.role(id))
+            .flatten();
         // End and centre points of untouched curves stay out of the way.
         if ends && entity.kind.is_point() && look.shown_ends.hides(role, id) {
             return None;
         }
         let shape = self.index.shape(id)?;
-        let dof = match self.analysis().definitions.get(&id) {
-            Some(Definition::Under) => DofState::Under,
-            Some(Definition::Full) => DofState::Full,
-            Some(Definition::Over) => DofState::Over,
-            None => DofState::Unknown,
-        };
         let layer = match *layer_of {
             Some((l, layer)) if l == entity.layer => layer,
             _ => {
@@ -320,14 +327,9 @@ impl Editor {
                 .or(layer.color)
                 .map(|c| contrast(c.0, look.dark))
         };
-        let dof = if look.status_colors || dof == DofState::Over {
-            dof
-        } else {
-            DofState::Unknown
-        };
         let mut item = SketchItem::new(*shape)
             .with_kind(entity.style)
-            .with_dof(dof)
+            .with_dof(self.shown_dof(id, look.status_colors))
             .with_look(
                 color.flatten(),
                 look_of.weight.unwrap_or(layer.weight).0,

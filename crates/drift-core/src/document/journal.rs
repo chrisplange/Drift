@@ -282,7 +282,7 @@ fn change_bytes(before: &Option<Record>, after: &Option<Record>) -> usize {
 pub(super) struct Journal {
     /// Keys first touched since the transaction began (or was reopened), and their
     /// pre-images. None of them is in `lower`.
-    open: HashMap<Key, Option<Record>>,
+    open: HashMap<Key, Option<Record>, crate::IdBuild>,
     /// The step reopened: its changes, sorted by key (before and after).
     lower: Vec<(Key, Option<Record>, Option<Record>)>,
     /// Keys of `lower` touched again since the reopen.
@@ -660,6 +660,29 @@ impl Document {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// Every entity the open transaction touched, in id order, each as it was when the
+    /// transaction began (None: made in it): [`entities_touched_in_transaction`] with
+    /// [`entity_before_transaction`] of each, in one pass (#253: a drag of a big drawing asks
+    /// for all of them every frame).
+    ///
+    /// [`entities_touched_in_transaction`]: Self::entities_touched_in_transaction
+    /// [`entity_before_transaction`]: Self::entity_before_transaction
+    pub fn entities_before_in_transaction(&self) -> Vec<(EntityId, Option<&Entity>)> {
+        let Some(journal) = &self.journal else {
+            return Vec::new();
+        };
+        let mut out: Vec<(EntityId, Option<&Entity>)> = journal
+            .iter()
+            .filter_map(|(k, before)| match (k, before) {
+                (Key::Entity(id), Some(Record::Entity(e))) => Some((*id, Some(e))),
+                (Key::Entity(id), _) => Some((*id, None)),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable_by_key(|(id, _)| *id);
+        out
     }
 
     /// The walls the open transaction added, changed or removed, and the paths it touched

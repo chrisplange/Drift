@@ -84,6 +84,8 @@ pub(crate) enum Picking {
     BlockVersion { of: u64, id: drift_core::BlockId },
     /// Keynotes for the drawing's list (Keynotes → Import…).
     Keynotes,
+    /// A picture to place on the drawing (Insert picture…).
+    Picture,
     /// A drawing to place as a block that follows it (Link a file…).
     Linked,
     /// The file a linked block of drawing `of` follows from now on (Relink…).
@@ -119,6 +121,7 @@ impl Picking {
             Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
+            Picking::Picture => crate::app::underlays_ui::PICTURE_FILE,
             Picking::Model { .. } => crate::app::model_update::MODEL_FILE,
         }
     }
@@ -1139,6 +1142,7 @@ impl DriftApp {
                 .map(|n| format!("Imported {n} hatch pattern(s) from {name}")),
             Picking::TitleBlock => self.load_title_block(&String::from_utf8_lossy(&contents)),
             Picking::Keynotes => self.import_keynotes(name, &contents),
+            Picking::Picture => self.begin_picture(name, &contents),
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
                 match self.use_block_file(name, &contents, now) {
@@ -1213,6 +1217,14 @@ impl DriftApp {
                     }
                     if lower.ends_with(".pat") {
                         self.use_picked(Picking::Patterns, &name, None, contents, now);
+                        continue;
+                    }
+                    // A dropped picture (by how it starts or its name) is placed on the
+                    // drawing in front.
+                    if drift_io::picture::is_picture(&contents)
+                        || drift_io::picture::is_picture_name(&name)
+                    {
+                        self.use_picked(Picking::Picture, &name, None, contents, now);
                         continue;
                     }
                     // A drawing that is open already comes to the front as it is.

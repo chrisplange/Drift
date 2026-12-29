@@ -15,7 +15,7 @@
     {"id":"j48","rev":"B","date":"2026-12-23","description":"For permit"}
   ],
   "fonts": {"drawing":"Fixture Sans","embedded":[{"family":"Fixture Sans","regular":{"data":"bm90IGEgcmVhbCBmb250"}}]},
-  "drafting": {"standard":"iso","text_height":3.5,"arrow":"closed","arrow_size":2.5,"extension_gap":0.8,"extension_overshoot":2.0,"aligned_text":true,"trailing_zeros":false,"leading_zero":true,"scale":50.0,"mark":"caption","text_at":"below","line_weight":0.25,"extensions":"end","extension_length":6.0,"text_mask":false,"practice":"architectural","brackets":true},
+  "drafting": {"standard":"iso","text_height":3.5,"arrow":"closed","arrow_size":2.5,"extension_gap":0.8,"extension_overshoot":2.0,"aligned_text":true,"trailing_zeros":false,"leading_zero":true,"scale":50.0,"mark":"caption","text_at":"below","line_weight":0.25,"extensions":"end","extension_length":6.0,"text_mask":false,"practice":"architectural"},
   "layers": [
     {"id":"l0","name":"0","weight":0.25,"linetype":"continuous"},
     {"id":"l1","name":"Walls","color":"#303030","fill":"#d0c0a0","weight":0.5,"linetype":"continuous"},
@@ -340,7 +340,7 @@
     {"id":"e136","copy":"i7","spot":"insert"}
   ],
   "underlays": [
-    {"id":"u16","name":"survey.pdf","source":"survey.pdf","at":[0.0,0.0],"scale":1.0,"opacity":0.6,"layer":"l1","order":-2,"prims":[{"l":[0.0,0.0,4200.0,0.0]},{"c":[3600.0,2400.0,150.0]}],"images":[{"at":[0.0,3000.0],"across":[100.0,0.0],"down":[0.0,-100.0],"png":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAF0lEQVR4nGP5z8DwnxFIsDAy/AdCBgYANV4FBjbky/sAAAAASUVORK5CYII="}],"glyphs":[{"p":[100.0,100.0,130.0,100.0,115.0,140.0,100.0,100.0]}]}
+    {"id":"u16","name":"survey.pdf","source":"survey.pdf","at":[0.0,0.0],"scale":1.0,"opacity":0.6,"layer":"l1","order":-2,"prims":[{"l":[0.0,0.0,4200.0,0.0]},{"c":[3600.0,2400.0,150.0]}],"images":[{"at":[0.0,3000.0],"across":[100.0,0.0],"down":[0.0,-100.0],"png":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAF0lEQVR4nGP5z8DwnxFIsDAy/AdCBgYANV4FBjbky/sAAAAASUVORK5CYII="}],"glyphs":[{"p":[100.0,100.0,130.0,100.0,115.0,140.0,100.0,100.0]}],"jpegs":[{"at":[200.0,3000.0],"across":[200.0,-0.0],"down":[0.0,-100.0],"jpeg":"/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD+Rb4g/wDI/eN/+xv8S/8Ap6va/wC076Cf/KEP0N/+0Vfo8/8Aro+EDy/pm/8AKYP0rv8AtJTx0/8AXocUn//Z"}],"crop":[0.0,2900.0,350.0,3000.0]}
   ],
   "texts": [
     {"id":"t12","text":"LIVING","at":[1800.0,1200.0],"height":200.0,"bold":true,"italic":true}

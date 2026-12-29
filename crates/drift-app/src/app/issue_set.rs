@@ -7,7 +7,7 @@ use drift_core::{Sheet, SheetId};
 use drift_draft::page::Drawing;
 use eframe::egui;
 
-use crate::app::sheets_ui::{Output, PDF_FILE, SVG_FILE};
+use crate::app::sheets_ui::{AI_FILE, Output, PDF_FILE, SVG_FILE};
 use crate::sheet_notes::SheetFields;
 use crate::*;
 
@@ -186,6 +186,7 @@ impl DriftApp {
                 format!("{name}.svg"),
                 drift_io::svg::write(&page).into_bytes(),
             ),
+            Output::Ai => (format!("{name}.ai"), drift_io::ai::write(&page)),
             Output::Pdf | Output::Print => {
                 let title = page
                     .sheet
@@ -202,10 +203,10 @@ impl DriftApp {
     pub(crate) fn export_set(&mut self, painter: &egui::Painter, kind: Output) {
         let sheets = self.chosen_sheets();
         let mut files = self.sheet_files(painter, &sheets, kind);
-        let file = if kind == Output::Svg {
-            SVG_FILE
-        } else {
-            PDF_FILE
+        let file = match kind {
+            Output::Svg => SVG_FILE,
+            Output::Ai => AI_FILE,
+            Output::Pdf | Output::Print => PDF_FILE,
         };
         if files.len() < 2 {
             if let Some((name, bytes)) = files.pop() {

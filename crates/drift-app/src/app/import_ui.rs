@@ -4,7 +4,9 @@
 //! and whether edges that only bound a fill print), then the import and its report.
 //!
 //! An Illustrator file is read through the PDF copy of its artwork that Illustrator saves in
-//! it (its own data is private), one page an artboard.
+//! it (its own data is private), one page an artboard; one in the PostScript form
+//! (Illustrator 8 and earlier, and what other programs export) is read as it is
+//! ([`drift_io::ai`]).
 
 use drift_io::dxf::DxfImport;
 use drift_io::vector::{Artwork, ImportOptions, ScaleGuess};
@@ -14,6 +16,9 @@ use crate::*;
 pub(crate) enum ImportSource {
     Svg(String),
     Pdf(Vec<u8>),
+    /// An Illustrator file in its PostScript form (Illustrator 8 and earlier, and what other
+    /// programs export as `.ai`).
+    Ai(Vec<u8>),
     /// A DXF drawing's text.
     Dxf(String),
     /// A DWG drawing's bytes.
@@ -153,6 +158,7 @@ impl PendingImport {
         reading(|| match &self.source {
             ImportSource::Svg(text) => drift_io::svg_import::read(text, &stem),
             ImportSource::Pdf(bytes) => drift_io::pdf_import::read_artwork(bytes, self.page, &stem),
+            ImportSource::Ai(bytes) => drift_io::ai::read(bytes, &stem),
             ImportSource::Dxf(_) | ImportSource::Dwg(_) => {
                 Err("a CAD drawing has no artwork".into())
             }
@@ -166,7 +172,9 @@ impl PendingImport {
             ImportSource::Dwg(bytes) => {
                 drift_edit::underlays::read_dwg_at(bytes, self.unit_mm, drawn_at)
             }
-            ImportSource::Svg(_) | ImportSource::Pdf(_) => Err("not a CAD drawing".into()),
+            ImportSource::Svg(_) | ImportSource::Pdf(_) | ImportSource::Ai(_) => {
+                Err("not a CAD drawing".into())
+            }
         })
     }
 
@@ -289,17 +297,15 @@ impl DriftApp {
         }
         let lower = name.to_ascii_lowercase();
         let illustrator = lower.ends_with(".ai");
-        if illustrator && !bytes.starts_with(b"%PDF") {
-            let why = if bytes.starts_with(b"%!PS") {
-                "it's from Illustrator 8 or earlier, which saved PostScript: open it in a newer \
-                 Illustrator and save it again, or save it as PDF or SVG"
-            } else {
-                "it isn't an Illustrator file Drift can read"
-            };
+        let postscript = drift_io::ai::is_postscript(&bytes);
+        if illustrator && !postscript && !bytes.starts_with(b"%PDF") {
+            let why = "it isn't an Illustrator file Drift can read";
             self.set_status(format!("Could not import {name}: {why}"), true, now);
             return;
         }
-        let (source, pages) = if bytes.starts_with(b"%PDF") {
+        let (source, pages) = if postscript {
+            (ImportSource::Ai(bytes), 1)
+        } else if bytes.starts_with(b"%PDF") {
             match drift_io::pdf_import::page_count(&bytes) {
                 Ok(0) => {
                     self.set_status(format!("{name} has no pages"), true, now);
@@ -587,7 +593,7 @@ impl DriftApp {
                     scale,
                     pending.images,
                 ),
-                ImportSource::Svg(_) => match pending.art() {
+                ImportSource::Svg(_) | ImportSource::Ai(_) => match pending.art() {
                     Ok(art) => {
                         let art = art.clone();
                         self.drawing.editor.import_svg_underlay(&name, &art, scale)
@@ -612,6 +618,7 @@ impl DriftApp {
         let label = match pending.source {
             ImportSource::Svg(_) => "Import SVG",
             ImportSource::Pdf(_) => "Import PDF",
+            ImportSource::Ai(_) => "Import Illustrator file",
             ImportSource::Dxf(_) => "Import DXF",
             ImportSource::Dwg(_) => "Import DWG",
         };

@@ -303,7 +303,17 @@ impl Frame {
                     (across.perp_dot(q) / det) as f32,
                 ]
             };
-            let poly = clip_polygon(&px, half);
+            // (A cropped picture: the part of it to draw, where in the picture as before.)
+            let poly = match &image.region {
+                Some(region) => {
+                    let region: Vec<DVec2> = region
+                        .iter()
+                        .map(|p| camera.world_to_view(*p) * ppp)
+                        .collect();
+                    clip_polygon(&region, half)
+                }
+                None => clip_polygon(&px, half),
+            };
             if poly.len() < 3 {
                 continue;
             }

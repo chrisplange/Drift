@@ -1669,7 +1669,7 @@ pub(crate) struct DraftRecord {
     /// know is read as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     practice: Option<String>,
-    /// Whether a driven dimension's value is in brackets (54.26), where that isn't as what it
+    /// Whether a driven dimension's value is in brackets (54.27), where that isn't as what it
     /// is drawn by has it: with them, but by architectural practice without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brackets: Option<bool>,

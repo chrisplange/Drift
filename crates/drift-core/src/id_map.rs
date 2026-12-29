@@ -34,9 +34,10 @@ impl std::hash::Hasher for IdHasher {
 
     fn write_u64(&mut self, n: u64) {
         let block = (self.0.rotate_left(5) ^ (n >> 4)).wrapping_mul(SPREAD);
-        // (Each of a block in the tag too, the top bits: a look-up of an id that isn't there
-        // would otherwise stop at each of the 16.)
-        self.0 = ((block << 4) | (n & 15)) ^ ((n & 15) << 57);
+        // (Each of a block in the tag too, the top seven bits, of 64 or on wasm of 32: a
+        // look-up of an id that isn't there would otherwise stop at each of the 16.)
+        let one = n & 15;
+        self.0 = ((block << 4) | one) ^ (one << 57) ^ (one << 25);
     }
 
     // (What an enum's variant is hashed by, before the id it holds: spread over all the bits,
@@ -84,8 +85,10 @@ mod tests {
             "{tags:?}"
         );
         // Sixteen neighbors have sixteen tags.
-        let block: HashSet<u64> = (32..48).map(|n| hash(n) >> 57).collect();
-        assert_eq!(block.len(), 16);
+        for top in [57, 25] {
+            let block: HashSet<u64> = (32..48).map(|n| (hash(n) >> top) & 127).collect();
+            assert_eq!(block.len(), 16);
+        }
     }
 
     /// The same numbers as ids of different kinds, as the journal has them, hash apart.

@@ -36,7 +36,7 @@ impl PicksAt {
             lineage: ed.doc.lineage(),
             make_up: ed.doc.make_up(),
             last: Cell::new((ed.doc.revision(), DVec2::ZERO)),
-            reach: reach(ed),
+            reach: reach(picks(ed)),
             picks: (ed.selection.iter())
                 .map(|&id| (id, ed.index.shape(id).copied()))
                 .collect(),
@@ -46,15 +46,12 @@ impl PicksAt {
     /// [`moved`](Self::moved), and about as far from the origin as they were (within twice):
     /// for what goes by a tolerance that grows with that.
     pub fn moved_nearby(&self, ed: &Editor) -> bool {
-        self.moved(ed).is_some_and(|by| {
-            let near = |a: f64, b: f64| a <= 2.0 * b.max(1.0);
-            // (No farther off than they moved, so a short move needs no look.)
-            let most = by.abs().max_element();
-            2.0 * most <= self.reach || {
-                let now = reach(ed);
-                near(now, self.reach) && near(self.reach, now)
-            }
-        })
+        self.moved(ed)
+            // (Moved by no more than half of it, they are: no need to look.)
+            .is_some_and(|by| {
+                2.0 * by.abs().max_element() <= self.reach
+                    || within_twice(reach(picks(ed)), self.reach)
+            })
     }
 
     /// How far `ed`'s picks are from here, if they are the same ones, all moved by one offset
@@ -100,15 +97,25 @@ impl PicksAt {
     }
 }
 
-/// How far from the origin the picks reach.
-fn reach(ed: &Editor) -> f64 {
-    let shapes = ed.selection.iter().filter_map(|id| ed.index.shape(*id));
+/// The shapes of the picks that show.
+fn picks(ed: &Editor) -> impl Iterator<Item = &Shape> {
+    ed.selection.iter().filter_map(|id| ed.index.shape(*id))
+}
+
+/// How far from the origin the farthest of `shapes` is.
+pub(crate) fn reach<'a>(shapes: impl Iterator<Item = &'a Shape>) -> f64 {
     shapes
         .map(|s| {
             let b = s.bounds();
             b.min.abs().max(b.max.abs()).max_element()
         })
         .fold(0.0, f64::max)
+}
+
+/// Whether two [`reach`]es are within twice of each other. A tolerance that grows with the
+/// distance from the origin then finds the same at both, but for what is within twice of it.
+pub(crate) fn within_twice(a: f64, b: f64) -> bool {
+    a <= 2.0 * b.max(1.0) && b <= 2.0 * a.max(1.0)
 }
 
 #[cfg(test)]
@@ -370,5 +377,39 @@ mod tests {
         ed.doc.move_points(&points, DVec2::new(70.0, 5.0));
         ed.sync();
         assert!(std::rc::Rc::ptr_eq(&stack, &ed.stack()), "made again");
+    }
+    /// Curves nearly on each other overlap by a tolerance that grows with the distance from
+    /// the origin: after a move far out, or back, the overlaps are looked for again, however
+    /// many moves it takes to get there.
+    #[test]
+    fn overlaps_are_found_again_after_a_long_move() {
+        let mut ed = Editor::new(drift_core::Document::new());
+        ed.doc.begin();
+        for k in 0..1000 {
+            for (n, off) in [0.0, 0.05].into_iter().enumerate() {
+                if n == 1 && k % 100 != 0 {
+                    continue;
+                }
+                let at = DVec2::new(0.0, f64::from(k) * 20.0 + off);
+                let a = ed.doc.add_point(at);
+                let b = ed.doc.add_point(at + DVec2::new(500.0, 300.0));
+                ed.doc.add_line(a, b).unwrap();
+            }
+        }
+        assert!(ed.commit("Lines"));
+        assert!(ed.overlapping().is_empty());
+        let mut found = Vec::new();
+        for x in [1e6, -1e6, 1e4, 2e4, 4e4, 1e5, 2e5, 4e5, 8e5, -1.575e6] {
+            let points: Vec<_> = (ed.doc.iter())
+                .filter_map(|(id, _)| Some((id, ed.doc.point(id).ok()?)))
+                .collect();
+            ed.doc.begin();
+            ed.doc.move_points(&points, DVec2::new(x, 0.0));
+            assert!(ed.commit("Move"));
+            let fresh = Editor::new(ed.doc.clone());
+            assert_eq!(ed.overlapping(), fresh.overlapping(), "moved by {x}");
+            found.push(ed.overlapping().len());
+        }
+        assert!(found.contains(&0) && found.contains(&10), "{found:?}");
     }
 }

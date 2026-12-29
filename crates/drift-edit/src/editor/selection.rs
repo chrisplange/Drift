@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::build::BuildObject;
+use crate::picks_at::{reach, within_twice};
 use drift_core::LayerId;
 
 /// The curves drawn on top of earlier ones ([`Editor::overlapping`]), kept from one revision
@@ -21,6 +22,8 @@ pub(crate) struct Overlaps {
     /// Every curve of a big drawing where it was at `revision`: moved from there all by one
     /// offset, they overlap as they did (#253). Empty when not known.
     curves: Vec<(EntityId, Shape)>,
+    /// How far from the origin they reached when all of them were last looked at.
+    reach: f64,
     found: std::rc::Rc<Vec<EntityId>>,
 }
 
@@ -317,6 +320,7 @@ impl Editor {
                         c.curves.push((id, *shape));
                     }
                 }
+                c.reach = reach(c.curves.iter().map(|(_, s)| s));
                 c.found = std::rc::Rc::new(c.over.keys().copied().collect());
                 let found = c.found.clone();
                 *cache = Some(c);
@@ -326,7 +330,8 @@ impl Editor {
     }
 
     /// Whether every curve of the drawing, the same ones, is where `c` had it but for one
-    /// offset, with the same of them walls'.
+    /// offset, with the same of them walls', and about as far from the origin as when they were
+    /// looked through (curves lie on each other by a tolerance that grows with that).
     fn moved_as_one(&self, c: &Overlaps) -> bool {
         let Some((first, was)) = c.curves.first() else {
             return false;
@@ -346,7 +351,9 @@ impl Editor {
             was.next()
                 .is_some_and(|(w, s)| *w == id && crate::fills::moved_by(s, now, by))
         });
-        same && was.next().is_none() && c.walled == self.walled()
+        // (Against where they were looked through, not the last move: many short ones add up.)
+        let far = reach(c.curves.iter().filter_map(|(id, _)| self.index.shape(*id)));
+        same && was.next().is_none() && within_twice(far, c.reach) && c.walled == self.walled()
     }
 
     /// Block copies placed on another copy of the same block with the same turn, scale and

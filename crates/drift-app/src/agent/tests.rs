@@ -801,6 +801,76 @@ fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// In an Illustrator file each copy of a block is a group, and so is each group of the drawing
+/// (at every place of an array of it), with its fill and under its name. What is loose isn't.
+#[test]
+fn block_copies_and_groups_are_groups_in_an_illustrator_file() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-groups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let sides = desk(&mut s);
+    ok(
+        &mut s,
+        "add_fill",
+        json!({ "at": [50, 25], "kind": "solid", "color": "#ccaa88" }),
+    );
+    ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "make", "ids": sides, "name": "Desk 100", "base": [0, 0] }),
+    );
+    let place = |s: &mut Session, at: [i32; 2], angle: i32| {
+        let v = ok(
+            s,
+            "blocks",
+            json!({ "op": "place", "block": "Desk 100", "at": at, "angle": angle }),
+        );
+        str_at(&v, &["copy", "id"]).to_owned()
+    };
+    place(&mut s, [100, 0], 0);
+    place(&mut s, [300, 0], 30);
+    // One desk loose again, as a group, in an array of three; and a loose line.
+    let copy = place(&mut s, [0, 200], 0);
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "explode", "copies": [copy], "to_group": true }),
+    );
+    let members = v["groups"][0]["members"].clone();
+    let group = v["groups"][0]["id"].as_str().unwrap().to_owned();
+    let id = drift_core::GroupId(group.trim_start_matches('g').parse().unwrap());
+    s.editor.doc.rename_group(id, "Bench");
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": members, "count": 3, "by": [150, 0] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 400], "to": [500, 400] }] }),
+    );
+    ok(&mut s, "export", json!({ "path": "desks.ai" }));
+    let bytes = std::fs::read(dir.join("desks.ai")).unwrap();
+    let ai = String::from_utf8(bytes.clone()).unwrap();
+    let named = |name: &str| ai.matches(&format!("({name}) ; (AI10_ArtUID)")).count();
+    assert_eq!((named("Desk_100"), named("Bench")), (3, 3), "{ai}");
+    let groups: Vec<&str> = ai
+        .split("\r\nu\r\n")
+        .skip(1)
+        .filter_map(|g| Some(g.split_once("\r\nU\r\n")?.0))
+        .collect();
+    assert_eq!(groups.len(), 6);
+    for g in &groups {
+        // Its fill, then its outline as one closed path.
+        let ends = |op: &str| g.matches(&format!("\r\n{op}")).count();
+        assert_eq!((ends("f"), ends("s")), (1, 1), "{g}");
+    }
+    let art = drift_io::ai::read(&bytes, "desks").unwrap();
+    assert_eq!(art.paths.len(), 13);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #245: the export tool's `placement` for a PDF with no sheets: `fit` (the default, as before)
 /// fits the drawing to an A3 sheet; `true-scale` prints it at 1 : 1 on a page of its size.
 #[test]

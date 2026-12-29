@@ -199,6 +199,7 @@ fn drawing() -> Drawing {
                 prim: Prim::Line(DVec2::ZERO, DVec2::new(900.0, 0.0)),
                 clip: None,
                 hatch: false,
+                group: None,
             },
             Item {
                 layer: "0".into(),
@@ -212,6 +213,7 @@ fn drawing() -> Drawing {
                 },
                 clip: None,
                 hatch: false,
+                group: None,
             },
         ],
     });
@@ -462,6 +464,7 @@ fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
         prim,
         clip: None,
         hatch: false,
+        group: None,
     };
     let mut d = Drawing::new(DVec2::new(1000.0, 1000.0));
     let top = drift_geom::regions::Region::rectangle(DVec2::ZERO, DVec2::new(600.0, 400.0));
@@ -554,6 +557,7 @@ fn bold_text_has_a_bold_text_style() {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         });
     };
     text("PLAIN", false, None);

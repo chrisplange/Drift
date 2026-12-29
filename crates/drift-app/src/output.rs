@@ -3,7 +3,7 @@
 //! are exact (true arcs, clipped hatch lines); dimensions and notes are drawn by the same code
 //! as on screen, through a [`Recorder`](crate::annotations::Recorder).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::{
     Bounds, DVec2, EntityId, FillKind, LayerId, LayerLook, LeftOut, LineKind, LineType, PlacedView,
@@ -11,8 +11,8 @@ use drift_core::{
 };
 use drift_draft::Placement;
 use drift_draft::page::{
-    Align, CAP_HEIGHT, Drawing, HATCH_LIMIT, HatchPrim, Item, LIGHT_FILL, LayerInfo, Pen, Prim,
-    on_paper,
+    Align, CAP_HEIGHT, Drawing, Group, HATCH_LIMIT, HatchPrim, Item, LIGHT_FILL, LayerInfo, Pen,
+    Prim, on_paper,
 };
 use drift_render::Camera;
 use eframe::egui::{self, Color32, Pos2};
@@ -79,6 +79,8 @@ struct Space<'a> {
     round: bool,
     /// Grid lines that end short of where they do, at a bubble inside the view's crop.
     grids: Option<&'a BTreeMap<EntityId, Shape>>,
+    /// Which of its groups, and which copy of a block, what is drawn is part of.
+    groups: Option<&'a Groups>,
     /// How the view has some layers look (`None`: every one as it is).
     looks: Option<&'a Looks>,
     /// Whether fills and hatches, and the model's text, are drawn.
@@ -91,6 +93,65 @@ struct Space<'a> {
     /// What is on layers of its own, for sheets' views to draw themselves (DWG and DXF R2018).
     #[cfg(feature = "dwg")]
     apart: Option<&'a cad_sheets::Apart>,
+}
+
+/// The drawing's groups and its copies of blocks, by what is in them.
+#[derive(Debug, Default)]
+struct Groups {
+    curves: HashMap<EntityId, Group>,
+    fills: HashMap<drift_core::FillId, Group>,
+    copies: HashMap<drift_core::InstanceId, Group>,
+}
+
+impl Groups {
+    fn of(ed: &Editor) -> Self {
+        let doc = &ed.doc;
+        let copies = doc
+            .instances()
+            .filter_map(|(id, copy)| {
+                let name = block_def_name(doc.block(copy.block)?, copy.set);
+                Some((id, Group::new(&name)))
+            })
+            .collect();
+        let index = doc.group_index();
+        if index.is_empty() {
+            return Self {
+                copies,
+                ..Self::default()
+            };
+        }
+        // An array's copy of a group is a group at each place.
+        let mut at: HashMap<(Option<(drift_core::ArrayId, u32)>, drift_core::GroupId), Group> =
+            HashMap::new();
+        let mut of = |place, id| {
+            let name = || Group::new(doc.group(id).map_or("", |g| &g.name));
+            at.entry((place, id)).or_insert_with(name).clone()
+        };
+        let mut curves: HashMap<EntityId, Group> =
+            index.iter().map(|(e, id)| (*e, of(None, *id))).collect();
+        for (array, a) in doc.arrays() {
+            for ((place, source), made) in &a.made.curves {
+                if let Some(id) = index.get(source) {
+                    curves.insert(*made, of(Some((array, *place)), *id));
+                }
+            }
+        }
+        // A shape's fill goes with its outline, when all of that is in one group.
+        let fills = doc
+            .fills()
+            .filter_map(|(id, _)| {
+                let outline = ed.shape_outline(id)?;
+                let group = curves.get(outline.first()?)?;
+                let whole = |c| curves.get(c).is_some_and(|g| g.is(group));
+                outline.iter().all(whole).then(|| (id, group.clone()))
+            })
+            .collect();
+        Self {
+            curves,
+            fills,
+            copies,
+        }
+    }
 }
 
 /// The layers a view has look otherwise than they do, as they look in it.
@@ -299,6 +360,15 @@ impl Space<'_> {
         name
     }
 
+    /// What was drawn from item `from` on is in the group `of` finds it.
+    fn together(&self, d: &mut Drawing, from: usize, of: impl Fn(&Groups) -> Option<&Group>) {
+        if let Some(group) = self.groups.and_then(of) {
+            for it in d.items.iter_mut().skip(from) {
+                it.group = Some(group.clone());
+            }
+        }
+    }
+
     /// How the view has something look, by `of` what it is.
     fn thing(&self, of: impl Fn(&ThingLooks) -> Option<&LayerLook>) -> Option<&LayerLook> {
         self.thing_looks.and_then(of)
@@ -326,6 +396,7 @@ fn item(layer: &str, pen: Pen, prim: Prim, clip: Option<Bounds>) -> Item {
         prim,
         clip,
         hatch: false,
+        group: None,
     }
 }
 
@@ -378,7 +449,9 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
         let pen = s.on_layer(e.layer, pen_for(e.style, e.appearance, layer));
         let pen = restyled(s.thing(|l| l.entities.get(&id)), pen);
         let on = s.layer_name(e.layer, &layer.name, |o| o.entities.contains(&id));
+        let from = d.items.len();
         d.items.push(item(on, pen, prim, s.clip));
+        s.together(d, from, |g| g.curves.get(&id));
     }
 }
 
@@ -629,7 +702,10 @@ fn block_symbol(
         mirror: false,
     };
     let pen = pen_for(LineKind::Solid, Default::default(), on);
-    one.items.push(item(ANNOTATION_LAYER, pen, insert, None));
+    one.items.push(Item {
+        group: Some(Group::new(&block_def_name(b, set))),
+        ..item(ANNOTATION_LAYER, pen, insert, None)
+    });
     let placed = one.exploded().into_owned().items;
     d.items
         .extend(placed.into_iter().filter(|i| prim_is_finite(&i.prim)));
@@ -741,6 +817,7 @@ fn copy_curves(
     let Some((items, _)) = ed.doc.drawn_block(copy) else {
         return;
     };
+    let from = d.items.len();
     // (Each curve is placed only if it is drawn now: copies with curves under their fills
     // are gone through twice.)
     for it in items {
@@ -767,6 +844,7 @@ fn copy_curves(
             }
         }
     }
+    s.together(d, from, |g| g.copies.get(&id));
 }
 
 /// The curves under copies' fills, before those fills are drawn (copies written as inserts
@@ -877,7 +955,9 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
                 {
                     let c = &copy_fills[at];
                     let look = s.thing(|l| l.copies.get(&instance));
+                    let from = d.items.len();
                     fill(ed, patterns, s, (&c.fill, look), &c.region, d);
+                    s.together(d, from, |g| g.copies.get(&instance));
                 }
             }
             None => {}
@@ -1007,7 +1087,9 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
             .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
         {
             let look = s.thing(|l| l.copies.get(&c.instance));
+            let from = d.items.len();
             fill(ed, patterns, s, (&c.fill, look), &c.region, d);
+            s.together(d, from, |g| g.copies.get(&c.instance));
         }
     };
     // (Those under the curves under copies' fills beneath those curves.)
@@ -1058,6 +1140,7 @@ fn own_fill(
             it.layer = on.to_owned();
         }
     }
+    s.together(d, from, |g| g.fills.get(&id));
 }
 
 /// A fill or hatch as printed, with how the view has it look.
@@ -1769,6 +1852,7 @@ fn paper_space(out: &LeftOut, k: f64) -> Space<'_> {
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2051,6 +2135,12 @@ fn view(
 
 /// The drawing itself, without its annotations.
 fn linework(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) {
+    // (With inserts, copies are in blocks, and CAD's groups aren't written.)
+    let groups = (!s.inserts).then(|| Groups::of(ed));
+    let s = &Space {
+        groups: groups.as_ref(),
+        ..*s
+    };
     if ed.doc.rules().stacked_fills {
         stacked(ed, patterns, s, d);
     } else {
@@ -2222,6 +2312,7 @@ fn views_onto(
             no_layer: false,
             round: v.is_round(),
             grids: None,
+            groups: None,
             looks: looks.as_ref(),
             fills: v.fills,
             texts: v.texts,
@@ -2344,6 +2435,7 @@ fn model_space<'a>(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2540,6 +2632,7 @@ fn model_page_for(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2591,6 +2684,7 @@ pub fn view_drawing(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,

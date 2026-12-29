@@ -881,9 +881,13 @@ impl Spec {
             return true;
         }
         if let Command::Tool(kind) = self.command {
-            return crate::app::sheet_draw::works_on_sheet(kind);
+            // (The paper has one arc, from its centre: the other two arcs are it, under
+            // names that say otherwise.)
+            return crate::app::sheet_draw::works_on_sheet(kind)
+                && !matches!(kind, ToolKind::ThreePointArc | ToolKind::TangentArc);
         }
         // These work on what is picked in the model, or start a tool of the model's.
+        // (A block from a file goes on the paper as a symbol, so it stays.)
         !matches!(
             self.when,
             W::Model
@@ -909,7 +913,7 @@ impl Spec {
         ) && !matches!(
             self.command,
             Command::Move
-                | Command::InsertBlock
+                | Command::ZoomToSelection
                 | Command::InsertPicture
                 | Command::HideAnnotations
                 | Command::AnnotationsOffSheets
@@ -3164,6 +3168,7 @@ fn table() -> Vec<Spec> {
             "Tag all doors",
             "A tag with its mark for each door the picked view shows that has none",
         )
+        .menu("Doors")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark schedule label"),
@@ -3174,6 +3179,7 @@ fn table() -> Vec<Spec> {
             "Tag all windows",
             "A tag with its mark for each window the picked view shows that has none",
         )
+        .menu("Windows")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark schedule label"),
@@ -3184,6 +3190,7 @@ fn table() -> Vec<Spec> {
             "Tag all openings",
             "A tag with its mark for each cased opening the picked view shows that has none",
         )
+        .menu("Openings")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark label"),
@@ -3194,6 +3201,7 @@ fn table() -> Vec<Spec> {
             "Tag all blocks",
             "A tag with its type for each block the picked view shows that has none",
         )
+        .menu("Blocks")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("symbol type label"),
@@ -3204,6 +3212,7 @@ fn table() -> Vec<Spec> {
             "Tag all walls",
             "A tag with its thickness for each wall the picked view shows that has none",
         )
+        .menu("Walls")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("thickness label"),
@@ -3214,6 +3223,7 @@ fn table() -> Vec<Spec> {
             "Tag all fills",
             "A tag with its area for each fill the picked view shows that has none",
         )
+        .menu("Fills")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("area hatch label"),
@@ -3225,6 +3235,7 @@ fn table() -> Vec<Spec> {
             "A tag with its number, name and area for each room the picked view shows that has \
              none",
         )
+        .menu("Rooms")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("area space label"),

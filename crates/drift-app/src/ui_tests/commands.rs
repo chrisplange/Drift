@@ -138,10 +138,17 @@ fn every_menu_item_comes_from_the_registry() {
 fn menus_leave_out_what_the_canvas_cannot_do() {
     let Some(mut h) = harness() else { return };
     let has = |h: &mut Harness<'_, DriftApp>, menu: &str, item: &str| {
+        // (Only what the menu brings: the status bar and the Inspector have buttons of the
+        // same names.)
+        let count = |h: &Harness<'_, DriftApp>| {
+            h.query_all_by(|n| n.label().is_some_and(|l| is_item(&l, item)))
+                .count()
+        };
+        let before = count(h);
         h.get_all_by_label(menu).next().unwrap().click();
         h.run();
         h.run();
-        let found = items(h).iter().any(|l| is_item(l, item));
+        let found = count(h) > before;
         press(h, Key::Escape);
         found
     };
@@ -149,6 +156,8 @@ fn menus_leave_out_what_the_canvas_cannot_do() {
     assert!(!has(&mut h, "Draw", "Tables"));
     assert!(!has(&mut h, "Annotate", "North arrow"));
     assert!(!has(&mut h, "File", "Sheet setup…"));
+    assert!(has(&mut h, "View", "Grid"));
+    assert!(!has(&mut h, "View", "Sheet guides"));
     h.get_by_label("Add a sheet").click();
     h.run();
     h.state_mut().show_newest_sheet();
@@ -158,6 +167,10 @@ fn menus_leave_out_what_the_canvas_cannot_do() {
     assert!(has(&mut h, "Draw", "Tables"));
     assert!(has(&mut h, "Annotate", "North arrow"));
     assert!(has(&mut h, "File", "Sheet setup…"));
+    assert!(has(&mut h, "File", "Insert block from file…"));
+    assert!(!has(&mut h, "Draw", "3-point arc"));
+    assert!(!has(&mut h, "View", "Grid"));
+    assert!(has(&mut h, "View", "Sheet guides"));
     // Nothing of these works on a sheet: their names stay, greyed.
     for menu in ["Build", "Modify"] {
         assert!(

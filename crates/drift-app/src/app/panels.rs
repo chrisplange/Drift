@@ -1051,6 +1051,14 @@ impl DriftApp {
                 pending |= parts;
                 continue;
             }
+            // (A sheet's Draw menu has one tool of most families: one rule, before its
+            // tables and legends.)
+            let parts = if category == Category::Draw && self.menus_for_sheet() {
+                pending = false;
+                spec.command == TABLE_MENU[0]
+            } else {
+                parts
+            };
             if (parts || pending) && !first {
                 ui.separator();
             }
@@ -1406,32 +1414,43 @@ impl DriftApp {
                 self.checked_menu_item(ui, command);
             }
             ui.separator();
-            self.command_item(ui, C::Toggle(ViewFlag::Grid));
-            self.grid_menu(ui);
-            self.bar_items(
-                ui,
-                &[
-                    Some(C::Toggle(ViewFlag::Snap)),
-                    Some(C::Toggle(ViewFlag::Axes)),
-                    None,
-                    Some(C::Toggle(ViewFlag::Thin)),
-                    Some(C::Toggle(ViewFlag::Status)),
-                    Some(C::Toggle(ViewFlag::Endpoints)),
-                    Some(C::Toggle(ViewFlag::Free)),
-                    Some(C::Toggle(ViewFlag::Combs)),
-                ],
-            );
-            self.relations_menu(ui);
-            self.bar_items(
-                ui,
-                &[
-                    None,
-                    Some(C::Toggle(ViewFlag::Dimensions)),
-                    Some(C::Toggle(ViewFlag::Hidden)),
-                    Some(C::Toggle(ViewFlag::Crops)),
-                    Some(C::Toggle(ViewFlag::SheetGuides)),
-                ],
-            );
+            // (The canvas's own switches: none of them shows anything on a sheet, whose
+            // guide lines are its only one, with what is hidden.)
+            if self.menus_for_sheet() {
+                self.bar_items(
+                    ui,
+                    &[
+                        Some(C::Toggle(ViewFlag::Hidden)),
+                        Some(C::Toggle(ViewFlag::SheetGuides)),
+                    ],
+                );
+            } else {
+                self.command_item(ui, C::Toggle(ViewFlag::Grid));
+                self.grid_menu(ui);
+                self.bar_items(
+                    ui,
+                    &[
+                        Some(C::Toggle(ViewFlag::Snap)),
+                        Some(C::Toggle(ViewFlag::Axes)),
+                        None,
+                        Some(C::Toggle(ViewFlag::Thin)),
+                        Some(C::Toggle(ViewFlag::Status)),
+                        Some(C::Toggle(ViewFlag::Endpoints)),
+                        Some(C::Toggle(ViewFlag::Free)),
+                        Some(C::Toggle(ViewFlag::Combs)),
+                    ],
+                );
+                self.relations_menu(ui);
+                self.bar_items(
+                    ui,
+                    &[
+                        None,
+                        Some(C::Toggle(ViewFlag::Dimensions)),
+                        Some(C::Toggle(ViewFlag::Hidden)),
+                        Some(C::Toggle(ViewFlag::Crops)),
+                    ],
+                );
+            }
             ui.separator();
             self.checked_menu_item(ui, C::Palette);
             let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));

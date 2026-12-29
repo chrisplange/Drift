@@ -264,7 +264,8 @@ fn unsealed() -> Vec<ToolSpec> {
             name: "set_scale",
             description: "Set the drawing's scale, which dimension text, arrows and new text are sized for (a new drawing is at 1:1, where a house plan's are too small to read: 1:50 or 1/4\" = 1'-0\" suits one). The geometry stays full size, and so does text already there. One undo step. In a script, write `scale 1:50` first.",
             schema: object(
-                json!({ "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }], "description": "\"1:50\", \"1/4\\\" = 1'-0\\\"\", or the n of 1:n" } }),
+                json!({ "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }], "description": "\"1:50\", \"1/4\\\" = 1'-0\\\"\", or the n of 1:n" },
+                    "style": { "type": "string", "enum": ["iso", "asme", "architectural"], "description": "What dimensions and notes are drawn by (default: as it is): `architectural` is ticks, smaller text and no brackets on reference dimensions, for floor plans" } }),
                 &["scale"],
             ),
             read_only: false,
@@ -473,7 +474,12 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
                         "value": value(),
                         "driven": { "type": "boolean" },
                         "hidden": { "type": "boolean", "description": "Not drawn, on the canvas or in print; it still drives (default false)" },
-                        "label_offset": { "description": "Where the label sits, as an offset in mm from the measured thing", "type": "array", "items": { "type": "number" } }
+                        "if_free": { "type": "boolean", "description": "Leave it out, rather than fail, where the sketch already holds that size (`already_held` says which)" },
+                        "label_offset": { "description": "Where the label sits, as an offset in mm from the measured thing", "type": "array", "items": { "type": "number" } },
+                        "arrows": { "type": "string", "enum": ["closed", "open", "tick", "dot", "heavy_tick", "open_dot", "box", "triangle", "loop", "none"], "description": "How its ends are drawn (default: the drawing's way)" },
+                        "text_at": { "type": "string", "enum": ["above", "in_line", "below", "horizontal"], "description": "Where its number goes on its line (default: the drawing's way)" },
+                        "extension_starts": { "type": "array", "items": { "type": ["number", "null"] }, "description": "How far from each measured point its extension line starts, in mm toward the dimension line (null: just off the point)" },
+                        "label_spot": { "type": "array", "items": { "type": "number" }, "description": "Its number off its line: [along, across] from the line's middle, in mm on paper" }
                     }, "required": ["type"] } }
                 }),
                 &["dimensions"],
@@ -482,9 +488,14 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "set_dimension",
-            description: "Change a dimension's value (or expression), make it driven/driving, or hide or show it (a hidden one still drives).",
+            description: "Change a dimension's value (or expression), make it driven/driving, hide or show it (a hidden one still drives), move its label or change how it is drawn.",
             schema: object(
-                json!({ "id": id("Dimension id, e.g. c7"), "value": value(), "driven": { "type": "boolean" }, "hidden": { "type": "boolean" } }),
+                json!({ "id": id("Dimension id, e.g. c7"), "value": value(), "driven": { "type": "boolean" }, "hidden": { "type": "boolean" },
+                        "label_offset": { "description": "Where the label sits, as an offset in mm from the measured thing", "type": "array", "items": { "type": "number" } },
+                        "arrows": { "type": "string", "enum": ["closed", "open", "tick", "dot", "heavy_tick", "open_dot", "box", "triangle", "loop", "none"], "description": "How its ends are drawn (default: the drawing's way)" },
+                        "text_at": { "type": "string", "enum": ["above", "in_line", "below", "horizontal"], "description": "Where its number goes on its line (default: the drawing's way)" },
+                        "extension_starts": { "type": "array", "items": { "type": ["number", "null"] }, "description": "How far from each measured point its extension line starts, in mm toward the dimension line (null: just off the point)" },
+                        "label_spot": { "type": "array", "items": { "type": "number" }, "description": "Its number off its line: [along, across] from the line's middle, in mm on paper" } }),
                 &["id"],
             ),
             read_only: false,

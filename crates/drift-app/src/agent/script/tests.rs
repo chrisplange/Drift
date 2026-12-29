@@ -3927,3 +3927,678 @@ fn what_cant_stay_an_array_is_plain() {
     run(&mut s, example);
     assert_eq!(s.editor.doc.arrays().count(), 6);
 }
+
+/// The dimensions shown on a side of what is drawn: how far out each one's line is, and what
+/// it measures, by line and then along it.
+fn shown_rows(s: &Session, side: &str) -> Vec<Vec<f64>> {
+    use drift_core::Constraint::{HorizontalDistance, VerticalDistance};
+    let doc = &s.editor.doc;
+    let b = doc
+        .walls()
+        .flat_map(|(_, w)| w.made.points.values())
+        .filter_map(|p| doc.point(*p).ok())
+        .fold(drift_core::Bounds::EMPTY, |mut b, p| {
+            b.include(p);
+            b
+        });
+    let mut found: Vec<(i64, f64, f64)> = Vec::new();
+    for (id, c) in doc.constraints() {
+        let (p, q) = match *c {
+            HorizontalDistance { a, b, .. } | VerticalDistance { a, b, .. } => {
+                (doc.point(a).unwrap(), doc.point(b).unwrap())
+            }
+            _ => continue,
+        };
+        let shown = doc.shown(drift_core::AnnotationRef::Dimension(id));
+        if !shown.canvas {
+            continue;
+        }
+        let at = (p + q) / 2.0 + doc.model_placement(id).unwrap();
+        let level = matches!(c, HorizontalDistance { .. });
+        let (out, along) = match side {
+            "south" if level => (b.min.y - at.y, [p.x, q.x]),
+            "north" if level => (at.y - b.max.y, [p.x, q.x]),
+            "west" if !level => (b.min.x - at.x, [p.y, q.y]),
+            "east" if !level => (at.x - b.max.x, [p.y, q.y]),
+            _ => continue,
+        };
+        if out > 0.0 {
+            found.push((
+                out.round() as i64,
+                along[0].min(along[1]),
+                (along[0] - along[1]).abs(),
+            ));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    let mut last = None;
+    for (line, _, value) in found {
+        if last.is_none_or(|l| line - l > 1) {
+            rows.push(Vec::new());
+        }
+        last = Some(line);
+        rows.last_mut().unwrap().push((value * 10.0).round() / 10.0);
+    }
+    rows
+}
+
+/// `dim plan` puts rows on each side: openings, walls and the whole, from the building's own
+/// outline, and leaves out one that would repeat another.
+#[test]
+fn a_plan_is_dimensioned_in_rows() {
+    let mut s = Session::new();
+    let v = run(&mut s, include_str!("plans/cottage.txt"));
+    assert_eq!(warnings(&v), Vec::<String>::new());
+    assert_eq!(
+        shown_rows(&s, "south"),
+        [
+            vec![750.0, 1070.0, 1930.0, 1200.0, 1725.0, 1500.0, 1275.0],
+            // (To the faces of the wall between the rooms, not where two walls go on.)
+            vec![5550.0, 3750.0],
+            vec![9450.0],
+        ]
+    );
+    assert_eq!(
+        shown_rows(&s, "north")[1..],
+        [vec![3750.0, 1650.0, 3750.0], vec![9450.0]]
+    );
+    assert_eq!(
+        shown_rows(&s, "west")[1..],
+        [vec![4950.0, 3750.0], vec![8850.0]]
+    );
+    for side in ["south", "north"] {
+        assert_eq!(shown_rows(&s, side)[0].iter().sum::<f64>(), 9450.0);
+    }
+    // A side with nothing in it has the whole only, and one asked for alone is alone.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 4 m x 3 m at 0,0 walls 200 fixed\ndoor d 900 in a.south centred\n\
+         dim plan south east",
+    );
+    assert_eq!(shown_rows(&s, "south").len(), 2);
+    assert_eq!(shown_rows(&s, "east"), [vec![3400.0]]);
+    assert!(shown_rows(&s, "north").is_empty() && shown_rows(&s, "west").is_empty());
+}
+
+/// Steps, courts and buildings apart: each side is what is seen from it.
+#[test]
+fn a_plan_that_steps_is_dimensioned_as_seen() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:100\nroom a 6 m x 4 m at 0,0 walls 200 fixed\nroom b 3 m x 7 m right of a walls 200\n\
+         room far 3 m x 3 m at 30 m,0 walls 200 fixed\ndim plan north",
+    );
+    // a's face as far as b's, which stands further north; and the other building's own.
+    let rows = shown_rows(&s, "north");
+    let all: Vec<f64> = rows.concat();
+    for want in [6200.0, 3400.0, 9600.0] {
+        assert!(all.contains(&want), "{want}: {rows:?}");
+    }
+    // (The other building's own row is lower than this one's top, so isn't among those.)
+    let own = (s.editor.doc.constraints())
+        .filter(|(id, c)| {
+            s.editor.doc.is_driven(*id)
+                && matches!(c, drift_core::Constraint::HorizontalDistance { value, .. }
+                    if (value - 3400.0).abs() < 1e-6)
+        })
+        .count();
+    assert_eq!(own, 2);
+}
+
+/// The rows follow the walls and stay in line; what they say in place of is hidden and still
+/// drives.
+#[test]
+fn a_plans_rows_follow_it() {
+    let script = "scale 1:50\nlet W = 4 m\nlet T = 200 mm\nroom a W x 3 m at 0,0 walls T fixed\n\
+                  room b 3 m x 3 m right of a walls T\nwindow w 1200 in a.south centred\ndim plan";
+    let mut s = Session::new();
+    run(&mut s, script);
+    let hidden = |s: &Session| {
+        let doc = &s.editor.doc;
+        let ids = doc.constraints().map(|(id, _)| id);
+        ids.filter(|id| !doc.shown(drift_core::AnnotationRef::Dimension(*id)).canvas)
+            .count()
+    };
+    assert!(hidden(&s) >= 3, "the rooms' own sizes");
+    assert_eq!(shown_rows(&s, "south")[2], [7600.0]);
+    run(&mut s, "let W = 5 m\nlet T = 300 mm");
+    let rows = shown_rows(&s, "south");
+    assert_eq!(rows.len(), 3, "still three lines: {rows:?}");
+    assert_eq!(rows[2], [8900.0]);
+    assert_eq!(rows[0].iter().sum::<f64>(), 8900.0);
+}
+
+/// Asked for again, it adds nothing; after the plan has changed, it leaves what is there and
+/// says which.
+#[test]
+fn a_plan_dimensioned_twice_has_its_rows_once() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in a.south centred\ndim plan",
+    );
+    let count = |s: &Session| s.editor.doc.constraints().count();
+    let before = count(&s);
+    let v = run(&mut s, "dim plan");
+    assert_eq!(count(&s), before);
+    assert!(v.get("notes").is_none(), "{v}");
+    let wall = s.editor.doc.walls().next().unwrap().0;
+    ok(
+        &mut s,
+        "add_openings",
+        json!({ "openings": [{ "kind": "window", "wall": wall.to_string(), "segment": 0, "width": 800, "at": { "from": "start", "offset": 600 } }] }),
+    );
+    let before = count(&s);
+    let v = run(&mut s, "dim plan");
+    assert_eq!(count(&s), before, "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("south side has rows from before the plan changed"),
+        "{notes}"
+    );
+}
+
+/// `dim den` puts a room's clear sizes inside it, off its furniture and its walls.
+#[test]
+fn a_rooms_sizes_are_inside_it() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "scale 1:50\nroom den 5 m x 4 m at 0,0 walls 200 fixed\nlabel den \"DEN\"\ndim den\n\
+         place b \"Bed 160 x 200 cm\" against den.west",
+    );
+    let doc = &s.editor.doc;
+    let bed = s.editor.instance_bounds(doc.instances().next().unwrap().0);
+    let mut seen = Vec::new();
+    for (id, c) in doc.constraints() {
+        if !c.is_dimension() || !doc.shown(drift_core::AnnotationRef::Dimension(id)).canvas {
+            continue;
+        }
+        // (The room's own: they can be typed into.)
+        assert!(!doc.is_driven(id));
+        let at = drift_edit::labels::dimension_anchor(doc, c).unwrap()
+            + doc.model_placement(id).unwrap();
+        assert!(
+            at.x > 0.0 && at.x < 5000.0 && at.y > 0.0 && at.y < 4000.0,
+            "{at}"
+        );
+        let value = c.value().unwrap();
+        if value == 5000.0 {
+            assert!(at.y < bed.min.y || at.y > bed.max.y, "{at} {bed:?}");
+        } else {
+            assert!(at.x > bed.max.x, "{at} {bed:?}");
+        }
+        seen.push(value);
+    }
+    seen.sort_by(f64::total_cmp);
+    assert_eq!(seen, [4000.0, 5000.0]);
+    assert_eq!(warnings(&v), Vec::<String>::new());
+}
+
+/// What `dim plan` and `dim den` say when they can't, and how they are written.
+#[test]
+fn plan_dimensions_say_what_is_wrong() {
+    for (script, why) in [
+        ("dim plan", "no walls to dimension"),
+        (
+            "wall w from 0,0 to 4 m,0 thick 200\ndim plan up",
+            "south west",
+        ),
+        ("rect plan 4 m x 3 m at 0,0\ndim plan", "called plan"),
+        (
+            "rect r 4 m x 3 m at 0,0\ndim r",
+            "a dimension needs `= <value>`",
+        ),
+        (
+            "room a 4 m x 3 m at 0,0\ndim a.south",
+            "a dimension needs `= <value>`",
+        ),
+    ] {
+        let mut s = Session::new();
+        let e = run_err(&mut s, script);
+        let text = e["error"].as_str().unwrap();
+        assert!(text.contains(why), "{script}: {text}");
+        assert!(s.editor.doc.is_empty());
+    }
+    // A shape called plan still has its sides dimensioned.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "rect plan about 4 m x 3 m at 0,0\ndim plan.south = 5 m",
+    );
+}
+
+/// The rows replay as a batch, drawn the same.
+#[test]
+fn plan_dimensions_replay() {
+    for script in [
+        include_str!("plans/cottage.txt"),
+        include_str!("plans/office.txt"),
+    ] {
+        let mut s = Session::new();
+        let v = ok(
+            &mut s,
+            "run_script",
+            json!({ "script": script, "explain": true }),
+        );
+        assert_eq!(s.editor.history.undo_depth(), 1);
+        let mut twin = Session::new();
+        ok(&mut twin, "batch", json!({ "calls": v["calls"] }));
+        let drawn = |s: &Session| -> Vec<_> {
+            let doc = &s.editor.doc;
+            doc.constraints()
+                .filter(|(_, c)| c.is_dimension())
+                .map(|(id, c)| {
+                    let r = drift_core::AnnotationRef::Dimension(id);
+                    (
+                        (id, *c, doc.is_driven(id), doc.placement(id)),
+                        (doc.shown(r), doc.style_override(r)),
+                        (doc.label_spot(id), doc.extension_starts(id)),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(drawn(&s), drawn(&twin));
+    }
+}
+
+/// How a dimension's number reads in a drawing.
+fn reads(s: &Session, driven: bool) -> Vec<String> {
+    let doc = &s.editor.doc;
+    doc.constraints()
+        .filter(|(id, c)| c.is_dimension() && doc.is_driven(*id) == driven)
+        .map(|(id, c)| {
+            let t = crate::annotations::dimension_label(doc, Some(id), c);
+            format!("{}{}", t.before, t.after)
+        })
+        .collect()
+}
+
+/// A new drawing that is dimensioned as a plan is drawn by architectural practice, without
+/// brackets; one with something in it keeps its own style, and the result says so.
+#[test]
+fn a_new_plan_is_drawn_as_architects_draw() {
+    use drift_core::Standard;
+    let plan = "room a 6 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in a.south centred\ndim plan";
+    for script in [plan.to_owned(), format!("scale 1:50\n{plan}")] {
+        let mut s = Session::new();
+        let v = run(&mut s, &script);
+        let style = s.editor.doc.draft_style();
+        assert_eq!(
+            (style.standard, style.scale),
+            (Standard::Architectural, 50.0)
+        );
+        assert!(!style.brackets);
+        let all = reads(&s, true);
+        assert!(
+            all.len() > 6 && all.iter().all(|t| !t.contains('(')),
+            "{all:?}"
+        );
+        assert!(!v["notes"].to_string().contains("brackets"), "{v}");
+        assert_eq!(s.editor.history.undo_depth(), 1);
+    }
+    // Other scripts leave a new drawing's style alone.
+    let mut s = Session::new();
+    run(&mut s, "room a 6 m x 4 m at 0,0 walls 200 fixed");
+    assert_eq!(s.editor.doc.draft_style().standard, Standard::Iso);
+    let v = run(&mut s, "scale 1:50\ndim plan");
+    assert_eq!(s.editor.doc.draft_style().standard, Standard::Iso);
+    assert!(reads(&s, true).iter().all(|t| t.starts_with('(')));
+    assert!(v["notes"].to_string().contains("in brackets"), "{v}");
+    // The setting is the drawing's, whatever its style, and driving ones never have them.
+    let mut style = s.editor.doc.draft_style();
+    style.brackets = false;
+    s.editor.doc.set_draft_style(style);
+    assert!(reads(&s, true).iter().all(|t| !t.contains('(')));
+    assert!(reads(&s, false).iter().all(|t| !t.contains('(')));
+}
+
+/// The driving dimensions that show, and those that don't.
+fn driving(s: &Session) -> [Vec<f64>; 2] {
+    let doc = &s.editor.doc;
+    let mut all = [Vec::new(), Vec::new()];
+    for (id, c) in doc.constraints() {
+        if c.is_dimension() && !doc.is_driven(id) {
+            let shown = doc.shown(drift_core::AnnotationRef::Dimension(id)).canvas;
+            all[usize::from(!shown)].push(c.value().unwrap());
+        }
+    }
+    all.iter_mut().for_each(|v| v.sort_by(f64::total_cmp));
+    all
+}
+
+/// Walls of different layers and thicknesses are measured to where they are drawn: opposite
+/// sides agree.
+#[test]
+fn a_plan_of_two_kinds_of_wall_is_measured_as_drawn() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "scale 1:100\nlayer Brick\nroom a 4 m x 4 m at 0,0 walls 300 fixed\nlayer Timber\n\
+         room b 3 m x 4 m right of a walls 150\ndim plan",
+    );
+    let rows = |side| shown_rows(&s, side);
+    for (side, other, whole) in [("south", "north", true), ("west", "east", false)] {
+        let (one, two) = (rows(side), rows(other));
+        assert!(!one.is_empty() && !two.is_empty(), "{side}: {v}");
+        if whole {
+            assert_eq!(one.last(), two.last(), "{one:?} {two:?}");
+        }
+    }
+    // The extents of what is drawn, not of walls that were never there.
+    let doc = &s.editor.doc;
+    let points = (doc.walls()).flat_map(|(_, w)| w.made.points.values());
+    let mut b = drift_core::Bounds::EMPTY;
+    points.for_each(|p| b.include(doc.point(*p).unwrap()));
+    let whole = |side| rows(side).last().unwrap().iter().sum::<f64>();
+    assert!(
+        (whole("south") - b.size().x).abs() < 0.1,
+        "{:?}",
+        rows("south")
+    );
+    assert!(
+        (whole("west") - b.size().y).abs() < 0.1,
+        "{:?}",
+        rows("west")
+    );
+}
+
+/// Another building near, or a dimension of the user's own, is no row of this one's.
+#[test]
+fn a_plans_rows_are_its_own() {
+    for (at, side, want) in [
+        ("8 m,0", "north", 2),
+        ("0,5.5 m", "north", 2),
+        ("8 m,0", "east", 2),
+    ] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "scale 1:100\nroom a 6 m x 4 m at 0,0 walls 200 fixed\n\
+                 room far 3 m x 3 m at {at} walls 200 fixed\ndim plan {side}"
+            ),
+        );
+        assert!(!v["notes"].to_string().contains("before the plan"), "{v}");
+        let doc = &s.editor.doc;
+        let rows = doc
+            .constraints()
+            .filter(|(id, _)| doc.is_driven(*id))
+            .count();
+        assert_eq!(rows, want, "{at} {side}");
+        // Nor is it when it is asked again.
+        let before = s.editor.doc.constraints().count();
+        let v = run(&mut s, &format!("dim plan {side}"));
+        assert_eq!(s.editor.doc.constraints().count(), before, "{v}");
+    }
+    // One the user drew their own way beyond the wall.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:100\nroom a 6 m x 4 m at 0,0 walls 200 fixed\nroom b 3 m x 4 m right of a walls 200",
+    );
+    let doc = &s.editor.doc;
+    let at = |x: f64, y: f64| {
+        let all = (doc.walls()).flat_map(|(_, w)| w.made.points.values().copied());
+        let near = |e: &drift_core::EntityId| {
+            doc.point(*e)
+                .unwrap()
+                .distance(drift_core::DVec2::new(x, y))
+        };
+        all.min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap()
+            .to_string()
+    };
+    let (a, b) = (at(-200.0, -200.0), at(6000.0, 0.0));
+    ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "horizontal", "a": a, "b": b, "driven": true, "label_offset": [0, -1500] }] }),
+    );
+    let v = run(&mut s, "dim plan south");
+    assert!(!v["notes"].to_string().contains("before the plan"), "{v}");
+    assert!(shown_rows(&s, "south").concat().contains(&9600.0), "{v}");
+}
+
+/// Each row is further out than the one it adds up, on a side without openings too.
+#[test]
+fn the_whole_is_the_outside_row() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:100\nroom a 4 m x 4 m at 0,0 walls 200 fixed\nroom b 3 m x 4 m right of a walls 200\n\
+         dim plan south",
+    );
+    assert_eq!(
+        shown_rows(&s, "south"),
+        [vec![4200.0, 3200.0], vec![7600.0]]
+    );
+}
+
+/// A corner cut off is measured to where the building ends.
+#[test]
+fn a_cut_corner_does_not_shorten_the_whole() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "scale 1:100\nwall a from 0,0 to 6 m,0 thick 200\nwall b from a.end to 6 m,3 m thick 200\nwall c from b.end to 5 m,4 m thick 200\nwall d from c.end to 0,4 m thick 200\nwall e from d.end to a.start thick 200\ndim plan",
+    );
+    for (side, want) in [
+        ("south", 6200.0),
+        ("north", 6200.0),
+        ("west", 4200.0),
+        ("east", 4200.0),
+    ] {
+        let rows = shown_rows(&s, side);
+        assert_eq!(rows.last().unwrap(), &[want], "{side} {rows:?} {v}");
+    }
+    assert!(v["notes"].to_string().contains("at an angle"), "{v}");
+}
+
+/// A wall standing free in a room is no building.
+#[test]
+fn a_wall_inside_a_room_has_no_rows() {
+    let count = |more: &str| {
+        let mut s = Session::new();
+        run(
+            &mut s,
+            &format!("scale 1:100\nroom a 6 m x 5 m at 0,0 walls 200 fixed\n{more}dim plan"),
+        );
+        let doc = &s.editor.doc;
+        doc.constraints()
+            .filter(|(id, _)| doc.is_driven(*id))
+            .count()
+    };
+    assert_eq!(count(""), 4);
+    assert_eq!(count("wall w from 2 m,2 m to 4 m,2 m thick 100\n"), 4);
+}
+
+/// Only the sizes the rows say are hidden, and one from an earlier script is named.
+#[test]
+fn a_size_no_row_says_still_shows() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\ndim plan south",
+    );
+    let [shown, hidden] = driving(&s);
+    assert!(
+        shown.contains(&4000.0) && !shown.contains(&6000.0),
+        "{shown:?}"
+    );
+    assert!(hidden.contains(&6000.0), "{hidden:?}");
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed",
+    );
+    let v = run(&mut s, "dim plan");
+    assert_eq!(driving(&s)[0], [4000.0, 6000.0]);
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("sizes from before that still show"),
+        "{v}"
+    );
+}
+
+/// A small room's sizes keep off each other, or are left out, which it says; and a room beside
+/// another has each size once.
+#[test]
+fn a_small_rooms_sizes_do_not_collide() {
+    for (size, all) in [("3 m x 2.5 m", true), ("700 x 600", false)] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!("scale 1:50\nroom wc {size} at 0,0 walls 100 fixed\ndim wc"),
+        );
+        let said = v["notes"].to_string().contains("too small to show");
+        assert_eq!(said, !all, "{size}: {v}");
+    }
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 4 m x 3 m at 0,0 walls 200 fixed\nroom b 3.5 m x 3 m right of a walls 200\ndim b",
+    );
+    let doc = &s.editor.doc;
+    let widths = (doc.constraints())
+        .filter(|(_, c)| c.is_dimension() && c.value() == Some(3500.0))
+        .count();
+    assert_eq!(widths, 1);
+}
+
+/// A shape called plan is dimensioned as any is, and a style the user gave is kept.
+#[test]
+fn plan_dimensions_leave_what_is_the_users() {
+    for line in [
+        "dim plan.south ref",
+        "dim plan.sw to plan.se = 5 m horizontal",
+    ] {
+        let mut s = Session::new();
+        run(&mut s, &format!("rect plan about 4 m x 3 m at 0,0\n{line}"));
+    }
+    let mut s = Session::new();
+    run(&mut s, "circle plan r 500 at 0,0\ndim plan ref");
+    let mut s = Session::new();
+    let mut style = s.editor.doc.draft_style();
+    style.text_height = 5.0;
+    s.editor.doc.set_draft_style(style);
+    run(
+        &mut s,
+        "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\ndim plan",
+    );
+    let now = s.editor.doc.draft_style();
+    assert_eq!((now.text_height, now.standard), (5.0, style.standard));
+}
+
+/// Rows from before the plan changed are left as they are, and all of them named, whatever
+/// changed; and they are known again where the building has grown past them.
+#[test]
+fn old_rows_are_all_named_and_none_are_added() {
+    let shell = "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\ndim plan";
+    let wing = "wall x from 6.1 m,500 to 10 m,500 thick 200\nwall y from x.end to 10 m,3.5 m thick 200\n\
+                wall z from y.end to 6.1 m,3.5 m thick 200";
+    for (change, sides) in [
+        (
+            "wall p from 3 m,0 to 3 m,4 m thick 100",
+            vec!["south", "north"],
+        ),
+        (wing, vec!["south", "north", "east"]),
+    ] {
+        let mut s = Session::new();
+        run(&mut s, shell);
+        run(&mut s, change);
+        let old: Vec<_> = (s.editor.doc.constraints())
+            .filter(|(id, c)| c.is_dimension() && s.editor.doc.is_driven(*id))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(old.len(), 4);
+        let v = run(&mut s, "dim plan");
+        let notes = v["notes"].to_string();
+        for side in sides {
+            let said = format!("{side} side has rows from before the plan changed");
+            assert!(notes.contains(&said), "{side}: {notes}");
+        }
+        // All of them gone, it has new ones, without a word of the old.
+        let ids: Vec<String> = old.iter().map(ToString::to_string).collect();
+        ok(&mut s, "remove_constraints", json!({ "ids": ids }));
+        let v = run(&mut s, "dim plan");
+        assert!(!v["notes"].to_string().contains("before the plan"), "{v}");
+        let rows = shown_rows(&s, "south");
+        assert!(rows.len() >= 2 || change == wing, "{rows:?}");
+    }
+}
+
+/// Another scale is no change of the plan.
+#[test]
+fn rows_are_known_at_another_scale() {
+    for (one, other) in [("1:20", "1:200"), ("1:200", "1:20")] {
+        let mut s = Session::new();
+        run(
+            &mut s,
+            &format!(
+                "scale {one}\nroom a 4 m x 4 m at 0,0 walls 300 fixed\n\
+                 room b 3 m x 4 m right of a walls 300\ndim plan south"
+            ),
+        );
+        let before = s.editor.doc.constraints().count();
+        let v = run(&mut s, &format!("scale {other}\ndim plan south"));
+        assert_eq!(s.editor.doc.constraints().count(), before, "{v}");
+        assert!(!v["notes"].to_string().contains("before the plan"), "{v}");
+    }
+}
+
+/// A thick wall elsewhere doesn't hide those near a corner.
+#[test]
+fn a_thick_wall_elsewhere_changes_no_row() {
+    for thick in [
+        "",
+        "wall x from 0,2 m to 6 m,2 m thick 600\n",
+        "wall x from 0,2 m to 6 m,2 m thick 800\n",
+    ] {
+        let mut s = Session::new();
+        run(
+            &mut s,
+            &format!(
+                "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 100 fixed\n\
+                 room b 500 x 4 m right of a walls 100\n{thick}dim plan south"
+            ),
+        );
+        assert_eq!(shown_rows(&s, "south")[0], [6100.0, 600.0], "{thick}");
+    }
+}
+
+/// A room's sizes that were asked for aren't said to be in the way, and are there once.
+#[test]
+fn a_rooms_sizes_are_there_once_and_as_asked() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\ndim plan\ndim a",
+    );
+    let v = run(&mut s, "dim plan");
+    assert!(!v["notes"].to_string().contains("from before"), "{v}");
+    let count = |dims: &str| {
+        let mut s = Session::new();
+        run(
+            &mut s,
+            &format!(
+                "scale 1:50\nroom a 6 m x 4 m at 0,0 walls 200 fixed\n\
+                 room b 3 m x 4 m right of a walls 200\n{dims}"
+            ),
+        );
+        s.editor.doc.constraints().count()
+    };
+    assert_eq!(count("dim b"), count("dim b\ndim b"));
+    let e = run_err(
+        &mut Session::new(),
+        "room a 4 m x 3 m at 0,0 walls 200\ndim plan south, west",
+    );
+    assert!(
+        e["error"].as_str().unwrap().contains("dim plan south west"),
+        "{e}"
+    );
+}

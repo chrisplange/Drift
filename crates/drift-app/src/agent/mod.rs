@@ -28,6 +28,7 @@ mod lettering;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
+mod plan_dims;
 pub(crate) mod raster;
 mod regions;
 mod render;

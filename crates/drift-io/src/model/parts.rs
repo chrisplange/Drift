@@ -7,9 +7,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use super::mesh::{Mesh, WELD, read_obj, read_stl};
-use super::solids::Solids;
+use super::solids::{KeptSolids, Solids};
 
 /// More parts or materials than this aren't told apart: those past it are one more, together.
 const MOST_NAMES: usize = 5_000;
@@ -37,6 +38,8 @@ pub struct Model {
     pub materials: Vec<String>,
     /// What each triangle of the mesh is of.
     of: Vec<Of>,
+    /// (So its mesh isn't to be changed once it has been drawn.)
+    solids: KeptSolids,
 }
 
 impl From<Mesh> for Model {
@@ -51,6 +54,7 @@ impl From<Mesh> for Model {
             parts: vec![String::new()],
             materials: Vec::new(),
             mesh,
+            solids: KeptSolids::default(),
         }
     }
 }
@@ -69,6 +73,7 @@ impl Model {
             mesh,
             parts,
             materials,
+            solids: KeptSolids::default(),
         }
     }
 
@@ -110,6 +115,7 @@ impl Model {
             parts: self.parts.clone(),
             materials: self.materials.clone(),
             of: self.of.iter().copied().filter(shown).collect(),
+            solids: KeptSolids::default(),
         })
     }
 
@@ -144,9 +150,10 @@ impl Model {
         flat.map(|(part, _)| part).collect()
     }
 
-    /// Its solids, to cut each by itself.
-    pub(super) fn solids(&self) -> Solids {
-        Solids::new(&self.mesh, &self.of)
+    /// The solids of `shown`, which is this without the parts named, to cut each by itself.
+    pub(super) fn solids(&self, shown: &Model, left_out: &BTreeSet<String>) -> Arc<Solids> {
+        self.solids
+            .without(left_out, || Solids::new(&shown.mesh, &shown.of))
     }
 }
 

@@ -6,7 +6,8 @@
 //! shells of a part that have gaps are one solid together: which of them close each other's
 //! gaps isn't known.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use drift_core::DVec3;
 
@@ -128,41 +129,29 @@ fn parts(mesh: &Mesh, sides: &[OwnSide], of: &[Of]) -> Vec<u32> {
 
 /// The shell each triangle is of, by its first triangle. Those with gaps are one to each part.
 fn shells(mesh: &Mesh, sides: &[OwnSide], part: &[u32]) -> Vec<u32> {
-    let same_place = |t: u32, u: u32| {
-        let [t, u] = [t, u].map(|t| mesh.triangles[t as usize]);
-        t.iter().all(|v| u.contains(v))
-    };
     let mut one = Joined::new(part.len());
     let mut open: Vec<u32> = Vec::new();
     // Where only two meet they go on into each other. Most shells are whole by that alone, and
     // it then shows which is which where more meet: along an edge two solids share.
+    let mut alike = true;
     for edge in edges(sides) {
-        if let [(.., a), (.., b)] = *edge {
+        if let [(p, q, a), (.., b)] = *edge {
             // (Of one part: two that each end here are one.)
             one.join(a, b);
+            alike &= End::new(mesh, (p, q), a).up != End::new(mesh, (p, q), b).up;
         }
     }
     for edge in edges(sides).filter(|e| e.len() != 2) {
-        // Those that end there go on into each other two by two, as the file has them: it has all of
-        // one solid before the next.
-        let mut ends = borders(edge, |t| one.first(t));
-        ends.sort_by_key(|(_, t)| part[*t as usize]);
-        for own in ends.chunk_by_mut(|a, b| part[a.1 as usize] == part[b.1 as usize]) {
-            for i in (1..own.len()).step_by(2) {
-                // (But not into another in the same place: that is the wall of the solid beside it, or
-                // the back of the same triangle in a file that has both sides of each.)
-                if same_place(own[i - 1].1, own[i].1) {
-                    if i + 1 < own.len() {
-                        own.swap(i, i + 1);
-                    } else if i > 1 {
-                        own.swap(i - 1, i - 2);
-                    }
-                }
-            }
+        let (p, q, _) = edge[0];
+        let ends = borders(edge, |t| one.first(t)).into_iter();
+        let mut ends: Vec<End> = ends.map(|(_, t)| End::new(mesh, (p, q), t)).collect();
+        ends.sort_by_key(|end| part[end.of as usize]);
+        for own in ends.chunk_by_mut(|a, b| part[a.of as usize] == part[b.of as usize]) {
+            pair(own, |a, b| a.against(b, alike));
             for two in own.chunks(2) {
-                match *two {
-                    [(a, _), (b, _)] => one.join(a, b),
-                    _ => open.push(two[0].1),
+                match two {
+                    [a, b] => one.join(a.of, b.of),
+                    _ => open.push(two[0].of),
                 }
             }
         }
@@ -174,6 +163,84 @@ fn shells(mesh: &Mesh, sides: &[OwnSide], part: &[u32]) -> Vec<u32> {
         }
     }
     (0..part.len() as u32).map(|t| one.first(t)).collect()
+}
+
+/// A shell's end at an edge.
+#[derive(Clone, Copy)]
+struct End {
+    /// The triangle it ends with.
+    of: u32,
+    /// Whether that goes round by way of the edge from its lower vertex to its higher.
+    up: bool,
+    /// The way it goes from the edge, square to it.
+    out: DVec3,
+}
+
+impl End {
+    fn new(mesh: &Mesh, (a, b): (u32, u32), of: u32) -> Self {
+        let t = mesh.triangles[of as usize];
+        let past = t.into_iter().find(|v| *v != a && *v != b).unwrap_or(a);
+        let [p, q, past] = [a, b, past].map(|v| mesh.vertices[v as usize]);
+        Self {
+            of,
+            up: (0..3).any(|k| (t[k], t[(k + 1) % 3]) == (a, b)),
+            out: (past - p)
+                .reject_from((q - p).normalize_or_zero())
+                .normalize_or_zero(),
+        }
+    }
+
+    /// How much there is against its going on into `o` over the edge. `alike` is whether the
+    /// mesh's triangles are all wound one way with those beside them.
+    fn against(&self, o: &End, alike: bool) -> u32 {
+        // Back over itself: that is the wall of the solid beside it, or the back of the same
+        // triangle in a file that has both sides of each.
+        let back = self.out.distance(o.out) < SAME_WAY;
+        // Two that go on into each other go opposite ways along the edge.
+        2 * u32::from(back) + u32::from(alike && self.up == o.up)
+    }
+}
+
+/// Two ways this near each other are one (0.006°).
+const SAME_WAY: f64 = 1e-4;
+
+/// How many pairs to each side are looked through for one to change with.
+const NEAR: usize = 50;
+
+/// Put the ends at an edge two by two, each with the one it goes on into, as far as that can be
+/// told: as the file has them, since it has all of one solid before the next, but for those
+/// there is something `against`. An odd one is last.
+fn pair(ends: &mut [End], against: impl Fn(&End, &End) -> u32) {
+    let both = |two: &[End]| two.get(1).map_or(0, |b| against(&two[0], b));
+    for i in (0..ends.len()).step_by(2) {
+        for off in (1..=NEAR).flat_map(|n| [i.checked_add(2 * n), i.checked_sub(2 * n)]) {
+            let now = both(&ends[i..ends.len().min(i + 2)]);
+            if now == 0 {
+                break;
+            }
+            let Some(j) = off.filter(|j| *j < ends.len()) else {
+                continue;
+            };
+            let there = now + both(&ends[j..ends.len().min(j + 2)]);
+            // Its second with the other's first, or its first.
+            let changed = [i + 1, i].map(|k| {
+                let mut four = [
+                    ends[i],
+                    ends[i + 1],
+                    ends[j],
+                    ends[ends.len().min(j + 2) - 1],
+                ];
+                four.swap(k - i, 2);
+                let rest = if j + 1 < ends.len() { 4 } else { 3 };
+                (both(&four[..2]) + both(&four[2..rest]), k)
+            });
+            let [second, first] = changed;
+            let (least, k) = if first.0 < second.0 { first } else { second };
+            if least < there {
+                ends.swap(k, j);
+            }
+        }
+    }
 }
 
 /// A shell as a whole.
@@ -282,42 +349,100 @@ fn voids(mesh: &Mesh, part: &[u32], of: &[u32]) -> HashMap<u32, u32> {
 }
 
 /// Which of the shells `within` a surface are wholly inside it: where all their ends are, by how
-/// often the way from each along x goes through the surface.
+/// often the ways from each along x, back and on, go through the surface.
 fn inside(
     shells: &[Shell],
     within: &[usize],
     surface: impl Iterator<Item = [DVec3; 3]>,
     clear: f64,
 ) -> Vec<usize> {
-    // (An end, which of `within` it is of, and whether the way from it goes through an odd number of
-    // times; or it is on the surface.)
-    let mut ends: Vec<(DVec3, usize, bool, bool)> = Vec::new();
-    for (k, i) in within.iter().enumerate() {
-        ends.extend(shells[*i].ends.map(|p| (p, k, false, false)));
+    /// An end of one of them.
+    struct Tip {
+        at: DVec3,
+        /// Which of `within` it is of.
+        of: usize,
+        /// Whether the way back from it, and the way on, go through an odd number of times.
+        odd: [bool; 2],
+        /// Whether it is on the surface.
+        on: bool,
     }
-    ends.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut tips: Vec<Tip> = Vec::new();
+    for (of, i) in within.iter().enumerate() {
+        tips.extend(shells[*i].ends.map(|at| Tip {
+            at,
+            of,
+            odd: [false; 2],
+            on: false,
+        }));
+    }
+    tips.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
     for t in surface {
         let [a, b, c] = t;
         let (low, high) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
-        let from = ends.partition_point(|e| e.0.y < low);
+        let from = tips.partition_point(|tip| tip.at.y < low);
         let normal = (b - a).cross(c - a);
-        for (p, _, odd, on) in ends[from..].iter_mut().take_while(|e| e.0.y <= high) {
+        for tip in tips[from..].iter_mut().take_while(|tip| tip.at.y <= high) {
+            let p = tip.at;
             let past = [(a, b), (b, c), (c, a)].into_iter().filter(|(a, b)| {
                 // (The same way along a side for the triangle on each side of it.)
                 let (a, b) = if a.y < b.y { (a, b) } else { (b, a) };
                 a.y <= p.y && p.y < b.y && a.z + (b.z - a.z) * ((p.y - a.y) / (b.y - a.y)) > p.z
             });
             if past.count() % 2 == 1 {
-                let off = normal.dot(a - *p) / normal.x;
-                *on |= off.abs() <= clear;
-                *odd ^= off > 0.0;
+                let off = normal.dot(a - p) / normal.x;
+                tip.on |= off.abs() <= clear;
+                tip.odd[usize::from(off > 0.0)] ^= true;
             }
         }
     }
-    let mut out = vec![true; within.len()];
-    for (_, k, odd, on) in ends {
-        out[k] &= odd && !on;
+    // An end is outside if both ways say so. (Where they differ, one went through a gap in the
+    // surface, and that end says nothing.)
+    let mut out: Vec<(bool, bool)> = vec![(false, true); within.len()];
+    for tip in tips {
+        let (some, none_out) = &mut out[tip.of];
+        *some |= tip.odd == [true; 2];
+        *none_out &= tip.odd != [false; 2] && !tip.on;
     }
-    let inside = within.iter().zip(out).filter(|(_, inside)| *inside);
+    let inside = within.iter().zip(out).filter(|(_, o)| *o == (true, true));
     inside.map(|(i, _)| *i).collect()
+}
+
+/// The solids a model was last cut as, and the parts that were left out then: they are the same
+/// wherever it is cut, and a cut that is dragged draws it again at each move.
+#[derive(Debug, Default)]
+pub(super) struct KeptSolids(Mutex<Option<(BTreeSet<String>, Arc<Solids>)>>);
+
+impl KeptSolids {
+    /// Those with these parts left out: `found` now if they aren't kept.
+    pub fn without(
+        &self,
+        left_out: &BTreeSet<String>,
+        found: impl FnOnce() -> Solids,
+    ) -> Arc<Solids> {
+        let Ok(mut kept) = self.0.lock() else {
+            return found().into();
+        };
+        match &*kept {
+            Some((of, solids)) if of == left_out => solids.clone(),
+            _ => {
+                let solids = Arc::new(found());
+                *kept = Some((left_out.clone(), solids.clone()));
+                solids
+            }
+        }
+    }
+}
+
+impl Clone for KeptSolids {
+    fn clone(&self) -> Self {
+        let kept = self.0.lock().ok().and_then(|kept| kept.clone());
+        Self(Mutex::new(kept))
+    }
+}
+
+impl PartialEq for KeptSolids {
+    /// (What is kept says nothing of the model that its mesh and parts don't.)
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }

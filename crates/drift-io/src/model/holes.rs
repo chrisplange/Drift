@@ -2,7 +2,7 @@
 //! whatever is wholly inside that, which it leaves to be hatched on its own. So where a hole of
 //! one solid is wholly inside another (a peg a hair thicker than its hole, a sleeve cast into a
 //! slab), nothing would be hatched in it, though the other solid is there: that takes a piece
-//! of its own.
+//! of its own. But only where no third solid fills the hole, as a pipe does its sleeve's.
 
 use drift_core::{Bounds, DVec2, Shape};
 
@@ -31,6 +31,13 @@ impl Around {
         self.bounds.contains(&Bounds::from_point(p)) && inside(p, self.sides.iter().copied())
     }
 
+    /// Whether all of it is inside `o` or within `tol` of its sides.
+    fn within(&self, o: &Around, tol: f64) -> bool {
+        let near = |p: DVec2| o.sides.iter().any(|side| apart(p, *side) <= tol);
+        let mut points = self.sides.iter().flat_map(|(a, b)| [*a, (*a + *b) * 0.5]);
+        points.all(|p| o.has(p) || near(p))
+    }
+
     /// Whether they cross, or come within `tol` of each other.
     fn meets(&self, o: &Around, tol: f64) -> bool {
         let near = Bounds {
@@ -47,13 +54,9 @@ impl Around {
         o.sides.iter().filter(there).any(|(p, q)| {
             self.sides.iter().any(|(a, b)| {
                 let side = |p: DVec2, q: DVec2, x: DVec2| (q - p).perp_dot(x - p) > 0.0;
-                let to = |p: DVec2, (a, b): (DVec2, DVec2)| {
-                    let along = (p - a).dot(b - a) / a.distance_squared(b).max(f64::MIN_POSITIVE);
-                    p.distance(a.lerp(b, along.clamp(0.0, 1.0)))
-                };
                 (side(*p, *q, *a) != side(*p, *q, *b) && side(*a, *b, *p) != side(*a, *b, *q))
-                    || to(*p, (*a, *b)).min(to(*q, (*a, *b))) <= tol
-                    || to(*a, (*p, *q)).min(to(*b, (*p, *q))) <= tol
+                    || apart(*p, (*a, *b)).min(apart(*q, (*a, *b))) <= tol
+                    || apart(*a, (*p, *q)).min(apart(*b, (*p, *q))) <= tol
             })
         })
     }
@@ -62,6 +65,12 @@ impl Around {
     fn in_clear(&self, o: &Around, tol: f64) -> bool {
         self.sides.first().is_some_and(|(p, _)| o.has(*p)) && !self.meets(o, tol)
     }
+}
+
+/// How far a point is from a straight side.
+fn apart(p: DVec2, (a, b): (DVec2, DVec2)) -> f64 {
+    let along = (p - a).dot(b - a) / a.distance_squared(b).max(f64::MIN_POSITIVE);
+    p.distance(a.lerp(b, along.clamp(0.0, 1.0)))
 }
 
 /// The pieces to hatch besides those a section cuts, each with which of those it is more of.
@@ -74,13 +83,29 @@ pub(super) fn covered(cut: &[Piece], solid: &[u32], size: f64) -> Vec<(usize, Pi
     let tol = size * 1e-5;
     let around = |piece: &Piece| piece.iter().map(|l| Around::new(l, tol)).collect();
     let loops: Vec<Vec<Around>> = cut.iter().map(around).collect();
-    let mut out = Vec::new();
+    let mut out: Vec<(usize, Piece)> = Vec::new();
+    // (And their loops, so that what two solids have the same hole of is hatched once.)
+    let mut taken: Vec<Vec<Around>> = Vec::new();
     for (i, own) in loops.iter().enumerate() {
         for (k, hole) in own.iter().enumerate().skip(1) {
-            for (j, other) in loops.iter().enumerate() {
-                if solid[i] == solid[j]
-                    || !other[0].bounds.contains(&hole.bounds)
-                    || !hole.in_clear(&other[0], tol * 3.0)
+            // Of those it is wholly inside, the inmost.
+            let mut inmost: Option<(usize, Piece)> = None;
+            let mut filled = false;
+            for (j, other) in loops.iter().chain(&taken).enumerate() {
+                if !other[0].bounds.intersects(&hole.bounds) {
+                    continue;
+                }
+                let outer = &other[0];
+                if !hole.in_clear(outer, tol * 3.0) {
+                    // One that fits it, or fills some of it from side to side, isn't left out by
+                    // a hatch here: the two would be one over the other.
+                    let fits = hole.within(outer, tol * 3.0) || outer.within(hole, tol * 3.0);
+                    filled |= j != i && fits && outer.meets(hole, tol * 3.0);
+                    continue;
+                }
+                let further = |(j, _): &(usize, Piece)| !outer.in_clear(&loops[*j][0], tol);
+                if solid.get(j).is_none_or(|of| *of == solid[i])
+                    || inmost.as_ref().is_some_and(further)
                 {
                     continue;
                 }
@@ -96,8 +121,14 @@ pub(super) fn covered(cut: &[Piece], solid: &[u32], size: f64) -> Vec<(usize, Pi
                     }
                 }
                 if clear {
-                    out.push((j, piece));
+                    inmost = Some((j, piece));
                 }
+            }
+            if let Some((j, piece)) = inmost
+                && !filled
+            {
+                taken.push(around(&piece));
+                out.push((j, piece));
             }
         }
     }

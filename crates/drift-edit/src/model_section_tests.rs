@@ -64,6 +64,25 @@ fn turned(mut m: Mesh) -> Mesh {
     m
 }
 
+/// Made-up numbers below the one asked for, the same ones each time.
+fn random(mut seed: u64) -> impl FnMut(u64) -> u64 {
+    move |n| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    }
+}
+
+/// A pipe on end, 20 long.
+fn pipe(outer: f64, inner: f64) -> Mesh {
+    let ring = |r: f64| -> Vec<DVec2> {
+        let turn = |i: u32| DVec2::from_angle(2.0 * PI * f64::from(i) / 64.0);
+        (0..64).map(|i| turn(i) * r).collect()
+    };
+    holed(&ring(outer), &ring(inner), 20.0)
+}
+
 #[test]
 fn a_rod_through_an_unbored_plate_is_hatched_and_so_is_the_plate() {
     let whole = boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
@@ -200,6 +219,130 @@ fn a_hole_with_another_solid_all_round_it_is_hatched_as_that() {
     hatches(&set, &[100.0, 300.0, 5600.0]);
 }
 
+/// What fills a hole of another solid is hatched there, not the solid that both are in.
+#[test]
+fn a_hole_that_is_filled_is_hatched_once() {
+    let ring = |outer: f64, inner: f64| (outer * outer - inner * inner) * PI;
+    let slab = || boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
+    let around = 6000.0 - ring(20.0, 0.0);
+    let sleeve = || pipe(20.0, 15.0);
+    // In a sleeve cast into a slab: a pipe that fits it, a rod that does and one a hair too thick
+    // (whole, in two), and a square bar with its corners on it.
+    let bar = {
+        let r = 15.0 * 0.5f64.sqrt();
+        boxed(V(-r, -r, 0.0), V(r, r, 20.0))
+    };
+    let cases: [(Mesh, Vec<f64>); 4] = [
+        // (The slab goes on through the pipe's bore.)
+        (
+            pipe(15.0, 12.0),
+            vec![ring(15.0, 12.0), ring(12.0, 0.0), ring(20.0, 15.0), around],
+        ),
+        (rod(), vec![ring(20.0, 15.0), ring(15.0, 0.0), around]),
+        (
+            shaft(&[(-10.0, 16.0)], 30.0, 64),
+            vec![ring(16.0, 15.0), ring(20.0, 16.0), ring(15.0, 0.0), around],
+        ),
+        (bar, vec![450.0, ring(20.0, 15.0), around]),
+    ];
+    for (inmost, areas) in cases {
+        let mut parts = [
+            ("Slab", "Stone", slab()),
+            ("Sleeve", "Brass", sleeve()),
+            ("Inmost", "Steel", inmost),
+        ];
+        for _ in 0..2 {
+            let meshes = parts.clone().map(|(.., mesh)| mesh);
+            hatches(&cut(&together(&meshes), Side::SectionPlan), &areas);
+            let mut o = Options::new("m.stl");
+            o.sides = [Side::SectionPlan].into();
+            hatches(&obj(&parts).views(&o).unwrap(), &areas);
+            parts.reverse();
+        }
+    }
+    // Two sleeves in one place, one thicker: the slab is hatched in their bore once.
+    let twice = together(&[slab(), sleeve(), pipe(18.0, 15.0)]);
+    let set = cut(&twice, Side::SectionPlan);
+    assert_eq!(set.views[0].cut.len(), 4);
+}
+
+/// Solids side by side in a file that has their triangles in any order.
+#[test]
+fn boxes_side_by_side_are_told_apart_in_any_order() {
+    let row = |n: u32| {
+        let cube = |i: u32| {
+            let cube = boxed(DVec3::ZERO, DVec3::splat(20.0));
+            cube.mapped(|v| v + DVec3::X * 20.0 * f64::from(i))
+        };
+        together(&(0..n).map(cube).collect::<Vec<_>>())
+    };
+    let mut random = random(1);
+    for (n, times) in [(2, 60), (6, 30)] {
+        let mut m = row(n);
+        for _ in 0..times {
+            for i in (1..m.triangles.len()).rev() {
+                m.triangles.swap(i, random(i as u64 + 1) as usize);
+            }
+            let set = cut(&m, Side::SectionPlan);
+            hatches(&set, &vec![400.0; n as usize]);
+            assert!(set.notes.is_empty());
+        }
+    }
+    // By the way they face.
+    let mut m = row(2);
+    let at = m.vertices.clone();
+    m.triangles.sort_by_key(|t| {
+        let [a, b, c] = t.map(|i| at[i as usize]);
+        let n = (b - a).cross(c - a).normalize();
+        [n.x, n.y, n.z].map(|x| x.round() as i64)
+    });
+    for side in [Side::SectionPlan, Side::SectionFront] {
+        let set = cut(&m, side);
+        hatches(&set, &[400.0, 400.0]);
+        assert!(set.notes.is_empty());
+    }
+}
+
+/// A void is one still where the solid round it has a gap somewhere.
+#[test]
+fn a_void_in_a_solid_with_a_gap_stays_blank() {
+    let cube = |from: f64, to: f64| boxed(DVec3::splat(from), DVec3::splat(to));
+    let mut body = cube(0.0, 30.0);
+    // Its sides in squares of 10, so that a gap is a small one.
+    let from = std::mem::take(&mut body);
+    for t in &from.triangles {
+        let [a, b, c] = t.map(|i| from.vertices[i as usize]);
+        let at = |i: u32, j: u32| a + (b - a) * f64::from(i) / 10.0 + (c - a) * f64::from(j) / 10.0;
+        for i in 0..10 {
+            for j in 0..10 - i {
+                let mut add = |t: [DVec3; 3]| {
+                    let first = body.vertices.len() as u32;
+                    body.vertices.extend(t);
+                    body.triangles.push([first, first + 1, first + 2]);
+                };
+                add([at(i, j), at(i + 1, j), at(i, j + 1)]);
+                if i + j < 9 {
+                    add([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                }
+            }
+        }
+    }
+    assert_eq!(body.triangles.len(), 1200);
+    let void = turned(cube(10.0, 20.0));
+    let ends =
+        |t: &[u32; 3]| [0.0, 30.0].map(|x| t.iter().all(|i| body.vertices[*i as usize].x == x));
+    let gaps = (0..1200).filter(|gap| ends(&body.triangles[*gap]).contains(&true));
+    for gap in gaps {
+        let mut body = body.clone();
+        body.triangles.remove(gap);
+        let set = cut(&together(&[body, void.clone()]), Side::SectionPlan);
+        // (Where the gap is cut there is a note of it.)
+        if set.notes.is_empty() {
+            assert_eq!(set.views[0].cut.len(), 1, "without {gap}");
+        }
+    }
+}
+
 #[test]
 fn a_peg_flush_with_its_plate_is_a_piece_of_it() {
     let flush = shaft(&[(0.0, 15.0)], 20.0, 64);
@@ -233,13 +376,7 @@ fn what_two_solids_overlap_before_does_not_show_through() {
 /// out: each box cut is hatched once, and out to its own outline.
 #[test]
 fn every_box_of_a_heap_is_hatched_whole() {
-    let mut seed = 5u64;
-    let mut random = move |n: u64| {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (seed >> 33) % n
-    };
+    let mut random = random(5);
     let mut cuts = 0;
     for _ in 0..40 {
         let mut boxes: Vec<(DVec3, DVec3, bool)> = Vec::new();

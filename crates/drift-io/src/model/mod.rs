@@ -35,6 +35,7 @@ mod turn;
 mod update;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use drift_core::{
     Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, FillKind, Hatch, Layer, LayerId,
@@ -335,7 +336,7 @@ impl Frame {
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
     let mut posed = Posed::new(mesh, mesh, options)?;
     if options.sides.iter().any(|s| s.is_section()) {
-        posed.solids = Solids::new(mesh, &[]);
+        posed.solids = Solids::new(mesh, &[]).into();
     }
     Ok(posed.views(&[], options))
 }
@@ -347,12 +348,12 @@ impl Model {
         Ok(self.posed(&shown, options)?.views(&self.materials, options))
     }
 
-    /// Ready to draw `shown`, which is all of it or some of its parts.
+    /// Ready to draw `shown`, which is it without the parts `options` leaves out.
     fn posed(&self, shown: &Model, options: &Options) -> Result<Posed, String> {
         let mut posed = Posed::new(&self.mesh, &shown.mesh, options)?;
         posed.parts = shown.part_of();
         if options.sides.iter().any(|s| s.is_section()) {
-            posed.solids = shown.solids();
+            posed.solids = self.solids(shown, &options.left_out);
         }
         Ok(posed)
     }
@@ -363,7 +364,7 @@ struct Posed {
     /// What is drawn.
     mesh: Mesh,
     /// How it is cut, and which part each triangle is of.
-    solids: Solids,
+    solids: Arc<Solids>,
     parts: Vec<u32>,
     /// The size of the whole model, whatever is left out, and where it is from.
     size: DVec3,
@@ -392,7 +393,7 @@ impl Posed {
         }
         Ok(Self {
             mesh,
-            solids: Solids::default(),
+            solids: Arc::default(),
             parts: Vec::new(),
             size: hi - lo,
             across,

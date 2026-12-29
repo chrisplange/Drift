@@ -108,8 +108,8 @@ impl Editor {
             ..Default::default()
         };
         let held = self.held_shapes(&dragged.iter().map(|p| p.entity()).collect());
-        let report = drift_solver::solve(&mut self.doc, &options);
-        self.keep_held_shapes(&held);
+        let mut report = drift_solver::solve(&mut self.doc, &options);
+        self.keep_held_shapes(&held, &mut report);
         report
     }
 

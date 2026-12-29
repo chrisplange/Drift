@@ -13,7 +13,8 @@
 
 use drift_core::{LinkId, LinkSource, LinkedViewId};
 use drift_geom::links::{
-    Broken, Names, in_place, is_blocked, regenerate_with, source_roots, wanted,
+    Broken, Makers, Names, in_place, is_blocked, regenerate_with, source_roots, source_starts,
+    wanted,
 };
 
 use super::*;
@@ -82,6 +83,17 @@ enum Unmet {
     Refused,
     /// They could be, but for sizes the target had before.
     ForOthers,
+}
+
+/// A target that couldn't follow before an edit.
+pub(super) struct Held {
+    scope: Scope,
+    own: HashSet<EntityId>,
+    /// Where it is, and what of it was nothing there already.
+    shape: Geometry,
+    collapsed: HashSet<EntityId>,
+    /// The edit adds or changes a relation on it.
+    related: bool,
 }
 
 /// What solving some targets came to.
@@ -155,20 +167,15 @@ impl Editor {
                 on
             })
             .collect();
-        // The parts the offsets each part is joined to are made from.
+        // The parts that what is generated beside each part is made from.
+        let makers = Makers::of(doc);
         let made_from: Vec<BTreeSet<usize>> = parts
             .iter()
-            .map(|p| {
-                let joined: HashSet<&EntityId> = p.beside.iter().collect();
-                doc.offsets()
-                    .filter(|(_, o)| o.made.entities().any(|m| joined.contains(&m)))
-                    .flat_map(|(_, o)| parts_of(&mut o.source.iter().copied()))
-                    .collect()
-            })
+            .map(|p| parts_of(&mut makers.roots(doc, p.beside.iter().copied()).into_iter()))
             .collect();
-        // The views a part waits for: those whose guides it is on, or what an offset it is
-        // joined to is made from is on. (A part joined to its own offset waits for nothing more
-        // by that.)
+        // The views a part waits for: those whose guides it is on, or that what an offset or an
+        // array's copy it is joined to is made from is on. (A part joined to its own offset waits
+        // for nothing more by that.)
         let waits_for = |part: usize| -> BTreeSet<LinkedViewId> {
             let mut seen = BTreeSet::new();
             let mut ask = vec![part];
@@ -184,7 +191,7 @@ impl Editor {
         // What each view follows, in views.
         let mut follows: BTreeMap<LinkedViewId, BTreeSet<LinkedViewId>> = BTreeMap::new();
         for (_, l) in doc.links() {
-            let roots = parts_of(&mut source_roots(doc, &l.source).into_iter());
+            let roots = parts_of(&mut makers.roots(doc, source_starts(doc, &l.source)).into_iter());
             let from = roots.into_iter().flat_map(waits_for);
             follows.entry(l.view).or_default().extend(from);
         }
@@ -643,7 +650,7 @@ impl Editor {
 
     /// The targets that couldn't follow before this edit, and where they are, but for those
     /// `working` is on: for [`keep_held_shapes`](Self::keep_held_shapes).
-    pub(super) fn held_shapes(&self, working: &HashSet<EntityId>) -> Vec<(Scope, Geometry)> {
+    pub(super) fn held_shapes(&self, working: &HashSet<EntityId>) -> Vec<Held> {
         let known = &self.analysis().conflicts;
         if known.is_empty() || !self.doc.has_links() {
             return Vec::new();
@@ -656,27 +663,64 @@ impl Editor {
             .filter_map(|id| order.target_of.get(&id).copied())
             .filter(|k| order.targets[*k].own.is_disjoint(working))
             .collect();
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let related: HashSet<EntityId> = (self.doc.constraints_touched_in_transaction())
+            .into_iter()
+            .filter_map(|id| self.doc.constraint(id))
+            .flat_map(|c| c.entities())
+            .collect();
+        let collapsed: HashSet<EntityId> = drift_solver::degenerate_entities(&self.doc)
+            .into_iter()
+            .collect();
         held.into_iter()
             .map(|k| {
-                let scope = order.targets[k].scope.clone();
-                let shape = self.geometry_of(&order.targets[k].own);
-                (scope, shape)
+                let target = &order.targets[k];
+                Held {
+                    scope: target.scope.clone(),
+                    own: target.own.clone(),
+                    shape: self.geometry_of(&target.own),
+                    collapsed: target.own.intersection(&collapsed).copied().collect(),
+                    related: !target.own.is_disjoint(&related),
+                }
             })
             .collect()
     }
 
-    /// After a solve of more than the plan: the [held shapes](Self::held_shapes) that still
-    /// can't be met are put back (a solve that fails leaves a compromise).
-    pub(super) fn keep_held_shapes(&mut self, held: &[(Scope, Geometry)]) {
-        for (scope, shape) in held {
-            let order = self.link_order();
-            let target = scope.iter().find_map(|id| order.target_of.get(id));
-            let relations = self.relations_of(|id| {
-                let k = order.target_of.get(id);
-                k.is_some() && k == target
-            });
-            if !self.meets(scope, &relations) {
-                self.restore_geometry(shape);
+    /// After a solve of more than the plan, which came to `report`: the
+    /// [held shapes](Self::held_shapes) are put back. A solve leaves a compromise of one that
+    /// can't be met, and nothing of one whose guides came to one place.
+    ///
+    /// One the edit relates nothing to is none of the edit's: what it doesn't meet goes from the
+    /// report, or each solve's own compromise would read as a conflict the edit made. One that it
+    /// does relate something to stays as solved where that stands.
+    pub(super) fn keep_held_shapes(&mut self, held: &[Held], report: &mut SolveReport) {
+        for h in held {
+            if h.related {
+                let relations = self.relations_of(|id| h.own.contains(id));
+                if !self.stands(&h.scope, &relations, &h.collapsed) {
+                    self.restore_geometry(&h.shape);
+                }
+                continue;
+            }
+            self.restore_geometry(&h.shape);
+            if report.converged {
+                continue;
+            }
+            let doc = &self.doc;
+            let its = |id: &ConstraintId| {
+                let c = doc.constraint(*id);
+                c.is_some_and(|c| c.entities().any(|e| h.own.contains(&e)))
+            };
+            report.conflicts.retain(|id| !its(id));
+            report.exposed.retain(|id| !h.own.contains(id));
+            report.broken.retain(|id| !h.own.contains(id));
+            // (A part that fails names a conflict or broken geometry: with none left, what
+            // failed was held.)
+            if report.conflicts.is_empty() && report.exposed.is_empty() && !report.unwritten {
+                report.converged = true;
+                report.unsourced_failure = false;
             }
         }
     }

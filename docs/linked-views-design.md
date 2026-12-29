@@ -221,7 +221,8 @@ source's **roots**: the point; an edge's curve and its points; an offset's sourc
 points, through offsets of offsets. A part holding a link's guide and any root of its source is
 refused.
 
-**The tie rule (decision 11), as built.** The proof found that a target refused at commit could
+**The tie rule (decision 11), as the prototype built it.** (Slice 3 judges it by view, which is
+simpler and refuses more: §5.8.) The proof found that a target refused at commit could
 still drag the plan on a later edit (the centreline moved about 110 mm, with no notice). So the
 tie is refused when it is made: a commit whose edit puts a curve of a guide-held part on a plan
 point, or a relation (not a reference dimension) to plan geometry, is rolled back with *"This
@@ -230,8 +231,8 @@ already, and allowed. The Project tool also refuses anything drawn on the view's
 offset from it (*"This is drawn on this view's guides: it can't be projected into it"*), and a
 guide can't be offset.
 
-Chains of links follow round by round. Longer cycles are caught only by a round cap in the
-prototype; the full walk through parts is slice 3. Variables don't cause cycles: they are
+Chains of links follow round by round. Longer cycles were caught only by a round cap in the
+prototype; slice 3 walks the parts instead (§5.8). Variables don't cause cycles: they are
 evaluated before any solve.
 
 ### 5.4 Walls (#313)
@@ -343,8 +344,31 @@ What follows from them:
   chain of lines goes across: its lines each keep their direction.)
 - **What walls and offsets make is taken to be moving** in a commit that touches a wall, an
   opening or the offset, until it has been made again; what is drawn on its guides waits for that.
+- **A held target stands in the way of nothing else.** A solve of the whole drawing puts it back
+  where it was, and what it doesn't meet is no conflict of an edit that relates nothing to it.
+- **Ties are judged by view, not by link** (§5.3 has them by link): nothing drawn on a view's
+  guides may be joined or related to anything the view follows. That also refuses projecting a
+  part of an elevation into itself. Geometry on a locked layer ties nothing.
+- **What an offset or an array makes counts as what it is made from:** the offset's source; the
+  array's source, the points it is tied to and the path it goes along. So joining the plan to a
+  copy of what is drawn on its guides, or to a copy that such a thing places, is a tie.
 - **A corner that a fillet or chamfer rounds away is kept for the guide that follows it,** where
   its sides cross, as it is for a dimension.
+
+Known limits:
+
+- **A slider and a drag show the plan moving, not its guides;** the guides, and what is drawn on
+  them, follow on release (§7).
+- **A relation to plan geometry that *no* link follows is allowed:** nothing marks it as plan.
+- **A tie already in a file** leaves its view's guides where they are, broken (*its view follows
+  what is drawn on its own guides*), and those of views that follow it; no later edit is refused
+  for it.
+- **The check for guides moved by hand stays before the guides follow;** a second one after it
+  looks at locked geometry alone.
+- **A chain of lines across two guides that change sides** doesn't turn over with them: each line
+  keeps its direction, and the chain may be held where a single line would follow.
+- **An array that can't be made of what a view has become is left as it was,** with a notice; the
+  edit of the plan stands. (Without links between, the edit is refused.)
 
 Left out: §6.1's rows for a trim with the tool, for blocks and groups exploded, and for a mark
 that moves (nothing to do: the view has its own places) have no test of their own. What is joined
@@ -437,8 +461,8 @@ to whatever is near.
 - The room range is found by rays from the mark, so an L-shaped room wider ahead is cropped at
   the mark's side walls. A room region of wall faces would do it properly.
 
-**Unchanged from the first note (not exercised).** Drag shows guides moving and solves targets
-on release (#253's budget). Guides alone aren't copied; a target copied without its link loses
+**Unchanged from the first note (not exercised).** A drag moves neither guides nor targets until
+release (§5.8; #253's budget). Guides alone aren't copied; a target copied without its link loses
 its relations to guides; **Duplicate view** gives the copy a link of its own; in another drawing
 guides arrive as plain construction lines, with a notice. A mirrored target is plain. No links
 into or out of a block's sketch. Options re-evaluate or carry links like any edit. Export treats

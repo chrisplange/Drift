@@ -392,6 +392,9 @@ struct Drawing {
     /// The model that comes back from Blender.
     #[cfg(not(target_arch = "wasm32"))]
     model_follow: app::model_follow::ModelFollow,
+    /// The files of its imported models, looked at as they change.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_watch: app::model_watch::ModelWatch,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1715,6 +1718,8 @@ impl eframe::App for DriftApp {
         self.follow_linked_files(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_model(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.watch_models(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

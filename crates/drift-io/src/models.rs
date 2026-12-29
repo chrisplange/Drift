@@ -34,6 +34,9 @@ pub(crate) struct ModelRecord {
     /// As sixteen hex digits.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     hash: String,
+    /// (54.28) Where the file was, from the drawing's folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    relative: String,
     unit: f64,
     turn: [[f64; 3]; 3],
     middle: [f64; 3],
@@ -143,6 +146,7 @@ fn record(doc: &Document, id: ModelId, m: &ModelSource) -> ModelRecord {
             0 => String::new(),
             hash => format!("{hash:016x}"),
         },
+        relative: m.relative.clone(),
         unit: m.unit_mm,
         turn: m.turn.map(|v| v.to_array()),
         middle: m.middle.to_array(),
@@ -384,6 +388,7 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
             16 => u64::from_str_radix(&r.hash, 16).unwrap_or(0),
             _ => 0,
         },
+        relative: r.relative,
         unit_mm: r.unit,
         turn: r.turn.map(DVec3::from_array),
         middle: DVec3::from_array(r.middle),

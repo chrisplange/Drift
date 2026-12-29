@@ -151,6 +151,7 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for Drift's add-on for Blender: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
 | Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
 | From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the add-on. See below. |
+| From Blender | Model of a scene (`.drift-model.obj`) | Any Blender scene or one collection of it, written beside the .blend by **Send Scene to Drift**. Import it as any 3D model; the drawing keeps where it is, and Drift offers to update its views when it has changed. |
 | From Blender | Which .blend follows (`.drift-blend.json`) | Written beside the drawing by the add-on when a .blend with its plan is saved: **Open in Blender** opens that .blend again, unless Blender still has it open. Delete it to start from a new Blender. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See

@@ -395,7 +395,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // (54.25) Where views of a 3D model came from.
         let models: Vec<_> = doc.models().map(|(_, m)| m.clone()).collect();
         if (version, addition) >= (54, 25) {
-            assert_eq!(models, [fixture_model(&doc)], "{}", at("a model's views"));
+            let mut want = fixture_model(&doc);
+            // (54.28) Where its file was.
+            if (version, addition) < (54, 28) {
+                want.relative = String::new();
+            }
+            assert_eq!(models, [want], "{}", at("a model's views"));
         } else {
             assert_eq!(models, [], "{}", at("no models"));
         }
@@ -2748,6 +2753,7 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
     drift_core::ModelSource {
         file: "house.obj".into(),
         hash: 0x1f2e_3d4c_5b6a_7988,
+        relative: "models/house.obj".into(),
         unit_mm: 25.4,
         // (Y up, as OBJ files are.)
         turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],

@@ -23,6 +23,11 @@ SHAPE = "drift_shape"
 
 GONE = "gone"
 
+#: Beside a drawing, the .blend that follows it: what Drift's Open in Blender opens again.
+BLEND_FORMAT = "drift-blend"
+BLEND_END = "-blend.json"
+LINK_END = "-link.json"
+
 #: How long a file that couldn't be opened is left alone (seconds): another program may have
 #: it for a moment.
 RETRY = 1.0
@@ -98,6 +103,14 @@ def followed(objects, scene):
     return [o for o in objects if scene_of(o, scene).drift_auto_reload]
 
 
+def profiles_from(path):
+    """Whether any profile here follows the profiles file at ``path``."""
+    path = os.path.normpath(os.path.abspath(path))
+    return any(
+        o.type == "CURVE" and SOURCE in o and path_of(o) == path for o in local(bpy.data.objects)
+    )
+
+
 def failed(path, objects, stamp, error):
     """The file couldn't be read or used. One that isn't as it should be won't be until it
     changes; one that couldn't be opened may be in a moment."""
@@ -117,6 +130,36 @@ def remember_relative(obj, blend):
         except ValueError:  # On another drive.
             pass
     obj[RELATIVE] = relative
+
+
+def remember_blend(links, blend):
+    """The .blend at ``blend`` was saved with plans that follow the link files ``links``: say so
+    beside each drawing (``Plan.drift-blend.json``), for Drift to open this .blend again and not a
+    new one. Where two .blends follow one drawing, it is the one saved last. Never raises."""
+    if not blend:
+        return
+    for link in set(links):
+        if not link.endswith(LINK_END) or not os.path.isfile(link):
+            continue
+        relative = ""
+        try:
+            relative = os.path.relpath(blend, os.path.dirname(link)).replace("\\", "/")
+        except ValueError:  # On another drive.
+            pass
+        said = {"format": BLEND_FORMAT, "version": 1, "blend": blend, "relative": relative}
+        text = json.dumps(said, indent=1, ensure_ascii=False) + "\n"
+        path = link[: -len(LINK_END)] + BLEND_END
+        try:
+            with open(path, encoding="utf-8") as f:
+                if f.read() == text:
+                    continue
+        except (OSError, UnicodeDecodeError):
+            pass
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError:
+            pass
 
 
 @persistent

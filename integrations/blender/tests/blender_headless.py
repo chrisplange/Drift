@@ -281,6 +281,7 @@ class Layout:
 
     def __init__(self, shown):
         self.shown = shown
+        self.active = True
 
     def box(self):
         return Layout(self.shown)
@@ -288,10 +289,16 @@ class Layout:
     def row(self, align=False):
         return Layout(self.shown)
 
+    def column(self, align=False):
+        return Layout(self.shown)
+
+    def separator(self):
+        pass
+
     def label(self, text="", icon="NONE"):
         self.shown.append(text)
 
-    def prop(self, data, name, text=""):
+    def prop(self, data, name, text="", toggle=False, invert_checkbox=False):
         assert name in data.bl_rna.properties, name
         self.shown.append(text or data.bl_rna.properties[name].name)
 
@@ -301,24 +308,37 @@ class Layout:
         self.shown.append(text)
         return Layout(self.shown)
 
-    def menu(self, idname, text="", translate=True):
+    def menu(self, idname, text="", icon="NONE", translate=True):
         assert hasattr(bpy.types, idname), idname
         self.shown.append(text)
 
 
-def panel(obj):
-    """What the Drift tab says with ``obj`` active."""
-    ui.select(bpy.context, [obj])
-    cls = ui.DRIFT_PT_profiles
+def drawn(cls, shown):
+    """Draw a panel or a menu, header and all, into ``shown``."""
 
-    class Panel:
-        layout = Layout([])
+    class Drawn:
+        layout = Layout(shown)
 
     for name in dir(cls):
         if name.startswith("draw"):
-            setattr(Panel, name, getattr(cls, name))
-    Panel().draw(bpy.context)
-    return Panel.layout.shown
+            setattr(Drawn, name, getattr(cls, name))
+    for part in ("draw_header", "draw_header_preset", "draw"):
+        if hasattr(Drawn, part):
+            getattr(Drawn(), part)(bpy.context)
+    return shown
+
+
+def panel(obj, only=None):
+    """What Drift's panels say with ``obj`` active: those of the Drift tab, and the one with the
+    object's own properties. Or ``only`` those of one of the two places."""
+    ui.select(bpy.context, [obj])
+    shown = []
+    for cls in ui.PANELS:
+        if only not in (None, cls.bl_space_type):
+            continue
+        if not hasattr(cls, "poll") or cls.poll(bpy.context):
+            drawn(cls, shown)
+    return shown
 
 
 def volume(obj):
@@ -448,7 +468,14 @@ def drawing():
     assert "Furnishings" in bpy.data.collections and "Furniture" not in bpy.data.collections
     rug = part("lines l1")
     assert rug.hide_viewport and rug[source.MISSING] and plan.gone(root) == [rug]
-    assert {"Walls", "Height", "W01 Sill", "Delete 1 Gone from Drift"} <= set(panel(house))
+    assert {"Height", "W01 Sill", "Delete 1 Gone from Drift"} <= set(panel(house))
+    # What is one object's is with its properties, and the plan's in the Drift tab.
+    assert {"Height", "W01 Sill"} <= set(panel(house, "PROPERTIES"))
+    assert not {"Height", "W01 Sill"} & set(panel(house, "VIEW_3D"))
+    assert {"Wall Height", "Plan.drift-link.json"} <= set(panel(house, "VIEW_3D"))
+    # Seldom needed, and so in the tab's menu.
+    menu = drawn(ui.DRIFT_MT_follow, [])
+    assert {"Import…", "Pause Following", "Reload All", "Reload Selected", "Relink…"} <= set(menu)
     assert {"Bed · Queen", "Model", "Wall Height", "Window Sill"} <= set(panel(bed))
     assert house.data == house_data and house.data.materials[0] == paint
     assert abs(volume(house) - (inside - 0.9 * 0.2 * 0.1)) < 1e-4
@@ -1253,6 +1280,7 @@ def stacked():
     assert at() == [0.0, 3.2, 5.7] and near(root("First").location, (1.0, 2.0, 3.2))
     said = panel(root("First"))
     assert {"Building", "Floor Level", "set here"} <= set(said), said
+    said = drawn(ui.DRIFT_PT_storeys, [])
     assert said[-5:] == ["Attic · 5.7 m", "First · 3.2 m", "", "", "Plan · 0 m"], said
     settings("First").own_level = False
     assert at() == [0.0, 3.0, 5.5]
@@ -2502,6 +2530,28 @@ def sent_on_saving():
     save = lambda: bpy.ops.wm.save_as_mainfile(filepath=blend)  # noqa: E731
     save()
     assert not os.path.exists(path), "not unless it is asked for"
+    # Which .blend follows the drawing is said beside it, for Drift to open again; once.
+    beside = os.path.join(f.dir, "Plan.drift-blend.json")
+    with open(beside, encoding="utf-8") as said:
+        said = json.load(said)
+    assert (said["format"], said["relative"]) == ("drift-blend", "Scene.blend"), said
+    assert os.path.samefile(said["blend"], blend)
+    stamp = os.stat(beside).st_mtime_ns
+    save()
+    assert os.stat(beside).st_mtime_ns == stamp
+    # Where Drift draws views from a model, one goes by itself once there is a mark to draw at…
+    f.root[plan.MODEL_WANTED] = True
+    assert f.root[plan.MARKS] == 3 and settings.send_model
+    f.drift(lambda data: data.update(marks=[]))
+    assert not settings.send_model
+    f.back()
+    assert settings.send_model
+    # …until it is said here, either way.
+    settings.send_model = False
+    assert not settings.send_model
+    save()
+    assert not os.path.exists(path)
+    del f.root[plan.MODEL_WANTED]
     settings.send_model = True
     save()
     first = Read(path).text
@@ -2589,6 +2639,67 @@ def sent_on_saving():
     shutil.rmtree(f.dir)
 
 
+def by_its_drawing():
+    """A drawing stands for the files Drift keeps beside it: picked, dropped, or relinked to."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    tmp = tempfile.mkdtemp()
+    drawing = os.path.join(tmp, "Plan.drift")
+    with open(drawing, "w", encoding="utf-8"):
+        pass
+    assert convert.is_drawing(drawing) and convert.beside(drawing) == (None, None)
+    try:
+        bpy.ops.import_curve.drift_profiles(filepath=drawing)
+        raise AssertionError("imported a drawing that isn't linked")
+    except RuntimeError as e:
+        assert "isn't linked to Blender yet" in str(e), e
+    link = drawing + "-link.json"
+    shutil.copy(PLAN, link)
+    assert convert.beside(drawing) == (link, None)
+    assert bpy.ops.import_curve.drift_profiles(filepath=drawing) == {"FINISHED"}
+    (root,) = plan.roots()
+    assert root.name == "Plan" and source.path_of(root) == os.path.normpath(link)
+    assert bpy.context.scene.drift_auto_reload
+    # Its profiles come with it, where it has any: asked about once.
+    shutil.copy(FIXTURE, drawing + "-profiles.json")
+    assert convert.beside(drawing) == (link, drawing + "-profiles.json")
+    assert not source.profiles_from(drawing + "-profiles.json")
+    ui.import_profiles(bpy.context, drawing + "-profiles.json", {"b2": "XY"})
+    assert source.profiles_from(drawing + "-profiles.json")
+    assert bpy.ops.import_curve.drift_profiles(filepath=drawing) == {"FINISHED"}
+    assert len(plan.roots()) == 1
+    # Dropped on the 3D view, a drawing is imported; the file browser shows drawings.
+    handler = ui.DRIFT_FH_drawing
+    assert handler.bl_file_extensions == ".drift"
+    assert handler.bl_import_operator == ui.DRIFT_OT_import_profiles.bl_idname
+    assert "*.drift" in ui.FILTER.split(";") and all(len(g) <= 15 for g in ui.FILTER.split(";"))
+    # Relinked by the drawing too: to the same kind of file beside it.
+    moved = os.path.join(tmp, "Moved.drift")
+    shutil.copy(link, moved + "-link.json")
+    ui.select(bpy.context, [root])
+    assert bpy.ops.drift.relink(filepath=moved) == {"FINISHED"}
+    assert source.path_of(root) == os.path.normpath(moved + "-link.json")
+    shutil.rmtree(tmp)
+
+
+def addon_zip(folder, version=None):
+    """The add-on as Drift has it to install: a .zip of its files, saying ``version`` if given."""
+    import re
+    import zipfile
+
+    source_dir = os.path.dirname(drift_profiles.__file__)
+    out = os.path.join(folder, "drift_profiles-{}.zip".format(version or "ours"))
+    with zipfile.ZipFile(out, "w") as z:
+        for name in sorted(os.listdir(source_dir)):
+            if not (name.endswith(".py") or name in ("blender_manifest.toml", "LICENSE")):
+                continue
+            with open(os.path.join(source_dir, name), encoding="utf-8") as f:
+                text = f.read()
+            if version and name == "blender_manifest.toml":
+                text = re.sub(r'(?m)^version = "[^"]*"$', 'version = "{}"'.format(version), text)
+            z.writestr(name, text)
+    return out
+
+
 def opened_from_drift():
     """File → Export → Open in Blender: what Drift has Blender run, with the add-on installed as
     the extension it is, too old, and not at all."""
@@ -2597,7 +2708,8 @@ def opened_from_drift():
     with open(OPEN_IN_BLENDER, encoding="utf-8") as f:
         script = compile(f.read(), "<--python-expr>", "exec")
     tmp = tempfile.mkdtemp()
-    path = os.path.join(tmp, "-it's a \"plan\", Büro 図.drift-link.json")
+    name = "-it's a \"plan\", Büro 図.drift-link.json"
+    path = os.path.join(tmp, name.replace('"', "") if os.name == "nt" else name)
     shutil.copy(PLAN, path)
     repos = bpy.context.preferences.extensions.repos
 
@@ -2615,9 +2727,9 @@ def opened_from_drift():
         repos.new(name=repo, module=repo, custom_directory=folder)
         return "bl_ext.{}.drift_profiles".format(repo)
 
-    def run_script():
+    def run_script(*more):
         """Run it as Blender does: what it says is wrong."""
-        argv, sys.argv = sys.argv, ["blender", "--python-expr", "…", "--", path]
+        argv, sys.argv = sys.argv, ["blender", "--python-expr", "…", "--", path, *more]
         said = io.StringIO()
         try:
             with contextlib.redirect_stderr(said):
@@ -2651,13 +2763,63 @@ def opened_from_drift():
     assert addon_utils.check(name)[1]
     assert bpy.context.scene.drift_auto_reload
 
+    def fresh():
+        """An empty .blend, with the preferences as they are."""
+        bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
+
+    fresh()
     rewrite(path, lambda data: data.update(version=99))
-    assert "update the Drift profiles add-on" in run_script()
+    assert "update the Drift add-on" in run_script()
     os.remove(path)
     assert "No such file" in run_script()
+    shutil.copy(PLAN, path)
+
+    # Opened again, Drift opens the .blend that follows the drawing: its plan is gone on with as
+    # it was left, not imported again (which would bring back what was deleted here).
+    fresh()
+    assert run_script() == ""
+    (root,) = plan.roots()
+    lines = next(o for o in bpy.data.objects if o.get(plan.PART, "").startswith("lines "))
+    bpy.data.objects.remove(lines)
+    count = len(bpy.data.objects)
+    bpy.context.scene.drift_auto_reload = False
+    assert plan.MODEL_WANTED not in root
+    assert run_script("wants-model") == ""
+    assert len(plan.roots()) == 1 and len(bpy.data.objects) == count
+    assert bpy.context.scene.drift_auto_reload, "it follows Drift again"
+    # Drift draws views from the model: one is sent by itself, until Drift says otherwise.
+    assert root[plan.MODEL_WANTED] and root.drift_plan_settings.send_model
+    assert run_script() == ""
+    assert plan.MODEL_WANTED not in root and not root.drift_plan_settings.send_model
     addon_utils.disable(name)
     repos.remove(repos["drift_new"])
-    shutil.rmtree(tmp)
+
+    # Drift brings its own add-on: installed where there is none, and put in place of an older
+    # one. (Where Blender keeps what is installed from a file: here, a folder of the test's.)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    repos = bpy.context.preferences.extensions.repos
+    user = next(r for r in repos if r.module == "user_default")
+    user.use_custom_directory, user.custom_directory = True, os.path.join(tmp, "user")
+    os.makedirs(user.custom_directory)
+    mine = "bl_ext.user_default.drift_profiles"
+    manifest = os.path.join(user.custom_directory, "drift_profiles", "blender_manifest.toml")
+
+    def version():
+        with open(manifest, encoding="utf-8") as f:
+            return next(line for line in f if line.startswith("version = ")).strip()
+
+    older, ours = addon_zip(tmp, "0.0.9"), addon_zip(tmp)
+    assert "isn't installed" in run_script("addon=" + os.path.join(tmp, "none.zip"))
+    assert run_script("addon=" + older) == ""
+    assert addon_utils.check(mine)[1] and version() == 'version = "0.0.9"'
+    assert len([o for o in bpy.data.objects if o.get("drift_part") == "root"]) == 1
+    assert run_script("addon=" + ours) == ""
+    assert addon_utils.check(mine)[1] and version() != 'version = "0.0.9"'
+    newest = version()
+    # A newer one here is left alone.
+    assert run_script("addon=" + older) == "" and version() == newest
+    addon_utils.disable(mine)
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def everything():
@@ -2683,6 +2845,7 @@ def everything():
         sent_as_shown()
         sent_as_rendered()
         sent_on_saving()
+        by_its_drawing()
     finally:
         drift_profiles.unregister()
     opened_from_drift()

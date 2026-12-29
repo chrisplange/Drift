@@ -5,6 +5,7 @@ use drift_core::BlockId;
 use drift_edit::block_files::{self, BlockFile, BlockReplacement, Placing};
 
 use super::blocks_ui::{Tile, tile_rows};
+use super::import_ui::{CAD, ImportAs, MODELS, SKETCH, is_one_of, joined};
 use crate::output::CadFormat;
 use crate::*;
 
@@ -12,21 +13,18 @@ use crate::*;
 /// (A 3D model, OBJ or STL, comes in as its plan, front and side to choose from.)
 pub(crate) const BLOCK_FILE: FileType = FileType {
     name: "Drift, DWG or DXF drawing, or 3D model",
-    extensions: &[drift_io::EXTENSION, "dwg", "dxf", "obj", "stl"],
+    extensions: &joined::<5>(&[&SKETCH, &CAD, &MODELS]),
 };
 
 /// The folder Export block library… makes in the one picked.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const LIBRARY_FOLDER: &str = "Drift library";
 
-/// Whether a file called `name` can come in as a block.
+/// Whether a file called `name` can come in as a block: those of a library folder that are
+/// shown.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn holds_blocks(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, ext)| {
-        BLOCK_FILE
-            .extensions
-            .iter()
-            .any(|e| ext.eq_ignore_ascii_case(e))
-    })
+    is_one_of(name, BLOCK_FILE.extensions)
 }
 
 /// What a block is saved as.
@@ -86,7 +84,26 @@ pub(crate) struct SaveBlock {
     pub set: u32,
 }
 
-/// A file with more than one thing to place: which is being chosen.
+/// The parts of a file as tiles to choose from, no higher than `room`: the one clicked. The
+/// room for a scroll bar is kept whether there is one or not, so nothing moves for it.
+pub(crate) fn part_tiles(ui: &mut egui::Ui, tiles: &[Tile<'_>], room: f32) -> Option<usize> {
+    let mut chosen = None;
+    let area = egui::ScrollArea::vertical()
+        .id_salt("part_tiles")
+        .max_height(room)
+        .auto_shrink([false, true]);
+    theme::scroll(ui, area, |ui| {
+        tile_rows(ui, tiles, 88.0, |i, response, _| {
+            if response.clicked() {
+                chosen = Some(i);
+            }
+        });
+    });
+    chosen
+}
+
+/// A sketch, or a 3D model, with more than one thing to place: which is being chosen. (A CAD
+/// drawing's is, in the import dialog.)
 pub(crate) struct InsertBlock {
     /// The file's name.
     pub name: String,
@@ -526,9 +543,14 @@ impl DriftApp {
     pub(crate) fn use_block_file(
         &mut self,
         name: &str,
+        path: Option<&std::path::Path>,
         contents: &[u8],
         now: f64,
     ) -> Result<(), String> {
+        if is_one_of(name, &CAD) {
+            self.import_path = path.map(std::path::Path::to_owned);
+            return self.begin_block(name, contents.to_vec(), ImportAs::Block, now);
+        }
         let units = self.drawing.editor.doc.units();
         let file = read_blocks(name, contents, units)?;
         if file.blocks.len() == 1 {
@@ -569,20 +591,21 @@ impl DriftApp {
         }
         let name = b.map(|b| b.name.clone()).unwrap_or_default();
         self.start_placing_type(id, set);
-        let left_out = if file.whole && which == 0 && !file.left_out.is_empty() {
-            format!(". Left out of the block: {}", file.left_out.join(", "))
-        } else if !file.notes.is_empty() {
-            // (A 3D model's size, and the unit it was read in: the file says none.)
-            format!(": {}", file.notes.join(", "))
-        } else {
+        // (A 3D model's size, and the unit it was read in: the file says none.)
+        let mut said = if file.notes.is_empty() {
             String::new()
+        } else {
+            format!(": {}", file.notes.join(", "))
         };
+        if file.whole && which == 0 && !file.left_out.is_empty() {
+            said += &format!(". Left out of the block: {}", file.left_out.join(", "));
+        }
         let follows = match link {
             Some(from) => format!(", which follows {}", drift_platform::file_name(&from.path)),
             None => String::new(),
         };
         self.set_status(
-            format!("Click to place \u{201c}{name}\u{201d}{follows}{left_out}"),
+            format!("Click to place \u{201c}{name}\u{201d}{follows}{said}"),
             false,
             now,
         );
@@ -626,20 +649,14 @@ impl DriftApp {
                                 &b.block.name
                             },
                             outlined: false,
+                            ty: None,
                         }
                     })
                     .collect();
                 let room = (ctx.content_rect().height() - 240.0).clamp(120.0, 420.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        tile_rows(ui, &tiles, 88.0, |i, response| {
-                            if response.clicked() {
-                                chosen = Some(i);
-                            }
-                        });
-                    });
+                if let Some(i) = part_tiles(ui, &tiles, room) {
+                    chosen = Some(i);
+                }
                 if file.whole && !file.left_out.is_empty() {
                     ui.add_space(4.0);
                     theme::hint(

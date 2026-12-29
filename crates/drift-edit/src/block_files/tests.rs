@@ -658,3 +658,163 @@ fn a_dxf_with_no_unit_has_its_model_at_its_curves_size() {
     assert!((width(0) - 36.0 * 25.4).abs() < 1e-6, "{}", width(0));
     assert!((width(1) - 36.0 * 25.4).abs() < 1e-6, "{}", width(1));
 }
+
+/// A DXF drawing in millimetres: `blocks` its blocks, `entities` what it draws.
+fn dxf_mm(blocks: &str, entities: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+/// A wedge (its faces a polyface mesh, which the flat import leaves out) 60 wide, 40 deep
+/// and 90 high.
+fn polyface_wedge() -> String {
+    let mut s = String::from("0\nPOLYLINE\n8\n0\n66\n1\n70\n64\n71\n6\n72\n5\n");
+    for [x, y, z] in [
+        [0, 0, 0],
+        [60, 0, 0],
+        [60, 40, 0],
+        [0, 40, 0],
+        [0, 0, 90],
+        [0, 40, 90],
+    ] {
+        s += &format!("0\nVERTEX\n8\n0\n70\n192\n10\n{x}\n20\n{y}\n30\n{z}\n");
+    }
+    for [a, b, c, d] in [
+        [1, 4, 3, 2],
+        [1, 2, 5, 0],
+        [4, 6, 3, 0],
+        [1, 5, 6, 4],
+        [2, 3, 6, 5],
+    ] {
+        s += &format!("0\nVERTEX\n8\n0\n70\n128\n71\n{a}\n72\n{b}\n73\n{c}\n");
+        if d != 0 {
+            s += &format!("74\n{d}\n");
+        }
+    }
+    s + "0\nSEQEND\n"
+}
+
+fn block_of_a_line(name: &str, length: f64) -> String {
+    format!(
+        "0\nBLOCK\n2\n{name}\n10\n0\n20\n0\n\
+         0\nLINE\n8\n0\n10\n0\n20\n0\n11\n{length}\n21\n0\n0\nENDBLK\n"
+    )
+}
+
+fn copy_of(name: &str, x: f64) -> String {
+    format!("0\nINSERT\n8\n0\n2\n{name}\n10\n{x}\n20\n0\n")
+}
+
+const A_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n5\n11\n50\n21\n5\n";
+
+fn cad(text: &str) -> CadFile {
+    CadFile::of_dxf("Part.dxf", text, units(true)).unwrap()
+}
+
+/// The parts the import dialog offers are the blocks Insert block offers of the same file, by
+/// the same names, with the views all together beside them.
+#[test]
+fn a_cad_files_parts_are_its_blocks() {
+    let blocks = block_of_a_line("DOOR", 80.0) + &block_of_a_line("SPARE", 9.0);
+    let copies = copy_of("DOOR", 0.0) + &copy_of("DOOR", 200.0);
+    let several = format!("{A_LINE}{copies}{}", polyface_wedge());
+    for (text, more) in [
+        (dxf_mm(&blocks, &several), 1),
+        (dxf_mm(&blocks, &format!("{A_LINE}{copies}")), 0),
+        (dxf_mm("", &polyface_wedge()), 1),
+        (dxf_mm("", A_LINE), 0),
+        // A block's own file, and one whose copy is somewhere else.
+        (dxf_mm(&blocks, &copy_of("DOOR", 0.0)), 0),
+        (dxf_mm(&blocks, &copy_of("DOOR", 10.0)), 0),
+    ] {
+        let file = BlockFile::read("Part.dxf", text.as_bytes(), units(true)).unwrap();
+        let mut names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
+        let read = cad(&text);
+        let parts = read.parts();
+        assert!(parts.iter().all(|p| !p.items.is_empty()));
+        let all = parts.iter().filter(|p| p.part == CadPart::Views).count();
+        assert_eq!(all, more);
+        let mut offered: Vec<&str> = parts
+            .iter()
+            .filter(|p| p.part != CadPart::Views)
+            .map(|p| match p.part {
+                CadPart::Whole => names[0],
+                _ => p.name.as_str(),
+            })
+            .collect();
+        names.sort_unstable();
+        offered.sort_unstable();
+        assert_eq!(offered, names);
+        for p in &parts {
+            let name = read.part_name(&p.part).unwrap_or_default();
+            assert_eq!(name, p.name, "found again by its name");
+        }
+    }
+}
+
+/// A view comes in by itself at the model's size, as its block does, and all three laid out
+/// for third or first angle.
+#[test]
+fn a_view_of_a_cad_files_model_is_a_drawing() {
+    use drift_io::model::Angle;
+    let read = cad(&dxf_mm("", &polyface_wedge()));
+    // (Nothing flat to draw: it starts on what there is.)
+    assert_eq!(read.first_part(), CadPart::Views);
+    let bounds = |part: &CadPart, angle: Angle| {
+        let import = read.part(part, angle).unwrap();
+        import
+            .entities
+            .iter()
+            .fold(drift_core::Bounds::EMPTY, |mut all, e| {
+                all.include(e.shape.bounds().min);
+                all.include(e.shape.bounds().max);
+                all
+            })
+    };
+    let b = bounds(&CadPart::View(Side::Front), Angle::Third);
+    assert!(b.min.distance(v(-30.0, 0.0)) < 1e-6 && b.max.distance(v(30.0, 90.0)) < 1e-6);
+    let b = bounds(&CadPart::View(Side::Top), Angle::Third);
+    assert!(b.min.distance(v(-30.0, -20.0)) < 1e-6 && b.max.distance(v(30.0, 20.0)) < 1e-6);
+    // The front's middle at the origin, the plan above it and the side to its right.
+    let gap = 90.0 * drift_io::model::VIEW_GAP;
+    let b = bounds(&CadPart::Views, Angle::Third);
+    assert!(b.min.distance(v(-30.0, -45.0)) < 1e-6, "{b:?}");
+    let far = v(30.0 + gap + 40.0, 45.0 + gap + 40.0);
+    assert!(b.max.distance(far) < 1e-6, "{b:?}");
+    // First angle: below it, and to its left.
+    let b = bounds(&CadPart::Views, Angle::First);
+    assert!(b.max.distance(v(30.0, 45.0)) < 1e-6, "{b:?}");
+    assert!((b.min + far).length() < 1e-6, "{b:?}");
+}
+
+/// A part of a file as an underlay says which: a newer version of the whole file doesn't
+/// take its place.
+#[test]
+fn an_underlay_of_a_part_isnt_the_files() {
+    let text = dxf_mm("", &format!("{A_LINE}{}", polyface_wedge()));
+    let read = cad(&text);
+    let part = CadPart::View(Side::Front);
+    let import = read.part(&part, drift_io::model::Angle::Third).unwrap();
+    let mut ed = editor(true);
+    let name = read.part_name(&part).unwrap();
+    let made = ed
+        .import_cad_part_underlay("Part.dxf", &name, &import, 1.0)
+        .unwrap();
+    assert_eq!(ed.doc.underlay(made.id).unwrap().name, "Part (front)");
+    let refused = ed.replace_underlay(made.id, "Part.dxf", text.as_bytes());
+    assert!(refused.is_err());
+}
+
+#[cfg(feature = "dwg")]
+#[test]
+fn a_dwg_of_3d_faces_has_views_too() {
+    let bytes = drift_io::dwg_import::box_of_faces([60.0, 40.0, 90.0]);
+    let read = CadFile::of_dwg("Box.dwg", &bytes, units(true)).unwrap();
+    let names: Vec<String> = read.parts().into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["", "", "Box (plan)", "Box (front)", "Box (side)"]);
+    let file = BlockFile::read("Box.dwg", &bytes, units(true)).unwrap();
+    assert_eq!(file.blocks.len(), 4);
+}

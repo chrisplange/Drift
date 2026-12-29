@@ -104,6 +104,8 @@ struct Extras {
     combine: bool,
     /// Spacing evenly is offered.
     distribute: bool,
+    /// Matching the curvature where picked curves meet.
+    even: bool,
 }
 
 impl Extras {
@@ -112,11 +114,12 @@ impl Extras {
         Self {
             combine: self.combine || other.combine,
             distribute: self.distribute || other.distribute,
+            even: self.even || other.even,
         }
     }
 
     fn any(self) -> bool {
-        self.combine || self.distribute
+        self.combine || self.distribute || self.even
     }
 }
 
@@ -149,6 +152,8 @@ enum Step<'a> {
     Combine(Op),
     /// Spacing evenly, in a menu.
     Distribute,
+    /// Matching the curvature.
+    Even,
 }
 
 /// The bar's row: the caption (or the `switch` between Keep and Once), the relations' tiles, a
@@ -201,6 +206,12 @@ fn steps(shown: &[Item], more: bool, switch: bool, extras: Extras) -> Vec<Step<'
         }
         row.push(Step::Distribute);
     }
+    if extras.even {
+        if !row.is_empty() {
+            row.push(Step::Divider);
+        }
+        row.push(Step::Even);
+    }
     row
 }
 
@@ -233,6 +244,7 @@ fn step_width(painter: &egui::Painter, step: &Step<'_>) -> f32 {
         Step::Chip(item) => text_width(painter, item.option.label, chip_font()) + 18.0,
         Step::More => text_width(painter, "More", chip_font()) + 30.0,
         Step::Distribute => text_width(painter, "Distribute", chip_font()) + 30.0,
+        Step::Even => text_width(painter, EVEN, chip_font()) + 18.0,
     }
 }
 
@@ -329,6 +341,7 @@ fn relation_about(label: &str) -> &'static str {
         "Midpoint" => "Keeps the point at the middle of the line.",
         "On curve" => "Keeps the point on the curve.",
         "Tangent" => "Makes the two curves touch smoothly, with no corner where they meet.",
+        "Smooth" => "Keeps the two handles in line, so the curves run on with no corner (G1).",
         "Concentric" => "Gives the picked circles and arcs one centre.",
         "Coradial" => "Gives the picked circles and arcs one centre and one radius.",
         "Symmetric" => "Keeps the two picks mirror images of each other about the line.",
@@ -415,6 +428,7 @@ impl DriftApp {
         // move changes the drawing on every frame.)
         let combine = self.can_combine().is_ok();
         let distribute = self.can_distribute();
+        let even = self.can_even_curvature();
         let items = if curves {
             self.quick_bar_items()
         } else {
@@ -422,7 +436,7 @@ impl DriftApp {
         };
         // (Never left off, however narrow the canvas: it says what the relations do.)
         let switch = curves && self.relate_switch_shows();
-        if items.is_empty() && !switch && !combine && !distribute {
+        if items.is_empty() && !switch && !combine && !distribute && !even {
             return None;
         }
         let picks = self.picks_on_screen(map);
@@ -450,6 +464,13 @@ impl DriftApp {
                     distribute,
                     Extras {
                         distribute: true,
+                        ..extras
+                    },
+                ),
+                (
+                    even,
+                    Extras {
+                        even: true,
                         ..extras
                     },
                 ),
@@ -556,6 +577,7 @@ impl DriftApp {
         let mut switched = false;
         let mut chosen: Option<Item> = None;
         let mut combine: Option<Op> = None;
+        let mut evened = false;
         let style = ctx.style_of(ctx.theme());
         let area = egui::Area::new(egui::Id::new("quick_bar"))
             .order(egui::Order::Middle)
@@ -615,6 +637,10 @@ impl DriftApp {
                                         self.distribute_menu(ui, width);
                                         continue;
                                     }
+                                    Step::Even => {
+                                        evened |= even_chip(ui, width).clicked();
+                                        continue;
+                                    }
                                     Step::Divider => {
                                         divider(ui);
                                         continue;
@@ -647,6 +673,10 @@ impl DriftApp {
         let now = ctx.input(|i| i.time);
         if let Some(op) = combine {
             self.run_command(ctx, crate::commands::Command::Combine(op));
+            return;
+        }
+        if evened {
+            self.run_command(ctx, crate::commands::Command::EvenCurvature);
             return;
         }
         let Some(item) = chosen else {
@@ -836,6 +866,16 @@ fn relate_switch(ui: &mut egui::Ui, once: bool, width: f32) -> Option<bool> {
         }
     }
     clicked
+}
+
+/// The command that matches the curvature where the picked curves meet.
+const EVEN: &str = "Even curvature";
+
+fn even_chip(ui: &mut egui::Ui, width: f32) -> egui::Response {
+    chip(ui, EVEN, EVEN, width).on_hover_ui(|ui| {
+        let about = "Moves the handles until the curvature matches (G2). Nothing is stored.";
+        theme::command_tip(ui, EVEN, "", about);
+    })
 }
 
 /// A dimension: a compact chip with its name.

@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 use glam::DVec2;
 
-use crate::arrays::{Array, ArrayId};
+use crate::arrays::{Array, ArrayId, ArrayKinds};
 use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
@@ -171,6 +171,8 @@ pub struct Document {
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
     /// Arrays of curves and block copies, and the copies they made (#874).
     arrays: Shared<BTreeMap<ArrayId, Array>>,
+    /// What arrays last were as another kind (not part of the content: see [`ArrayKinds`]).
+    array_kinds: Shared<BTreeMap<ArrayId, ArrayKinds>>,
     linked_views: Shared<BTreeMap<LinkedViewId, LinkedView>>,
     /// Linked views' links, and the guides they made.
     links: Shared<links::Links>,
@@ -472,6 +474,7 @@ impl Default for Document {
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
             arrays: BTreeMap::new().into(),
+            array_kinds: Shared::default(),
             linked_views: BTreeMap::new().into(),
             links: Shared::default(),
             constants: BTreeSet::new().into(),

@@ -23,7 +23,7 @@ const TILE: egui::Vec2 = egui::vec2(112.0, 98.0);
 const PICTURE_HEIGHT: f32 = 58.0;
 /// The list of sections, and the grid beside it (four swatches across).
 const RAIL: f32 = 132.0;
-const GRID: f32 = 4.0 * 112.0 + 3.0 * 4.0 + 14.0;
+const GRID: f32 = 4.0 * 112.0 + 3.0 * 4.0 + 4.0 + theme::SCROLL_GUTTER;
 
 fn names(ui: &egui::Ui, key: &str) -> Vec<String> {
     ui.data_mut(|d| d.get_persisted::<Vec<String>>(egui::Id::new(key)))
@@ -285,15 +285,17 @@ fn browser<'a>(
         // A section's swatches are to one scale, group by group; a search's, Recent's and
         // Favorites' are a mix of sizes and of paper and real size, each to its own.
         let to_scale = query.is_empty() && section != RECENT && section != FAVORITES;
-        egui::ScrollArea::vertical()
-            .id_salt("pattern_browser_grid")
-            .max_height(440.0)
-            .max_width(GRID)
-            .min_scrolled_height(440.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        theme::scroll(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt("pattern_browser_grid")
+                .max_height(440.0)
+                .max_width(GRID)
+                .min_scrolled_height(440.0)
+                .auto_shrink([false, false]),
+            |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(GRID - 14.0);
+                    ui.set_width(GRID - 4.0 - theme::SCROLL_GUTTER);
                     if runs.is_empty() {
                         let why = if !query.is_empty() {
                             format!("No pattern matches “{}”.", search.trim())
@@ -344,7 +346,8 @@ fn browser<'a>(
                         });
                     }
                 });
-            });
+            },
+        );
     });
     if let Some(name) = starred {
         match favorites.iter().position(|f| f.eq_ignore_ascii_case(&name)) {

@@ -2625,3 +2625,68 @@ fn what_a_hidden_line_leaves_out_is_its_own_points_alone() {
     assert!(words.text(text) && !words.hides(free) && !words.hides(p[3]));
     assert!(words.all(&doc, &[l[2]]) && !words.all(&doc, &[]) && !words.all(&doc, &[free]));
 }
+
+/// What an array was as another kind is journaled like the rest, and is no part of the content.
+#[test]
+fn an_arrays_kinds_undo_redo_and_roll_back() {
+    use crate::{Array, ArrayKind, ArrayKinds, ArrayLayout, ArrayWas};
+    let mut doc = Document::new();
+    let (a, b) = (
+        doc.add_point(DVec2::ZERO),
+        doc.add_point(DVec2::new(1.0, 0.0)),
+    );
+    let line = doc.add_line(a, b).unwrap();
+    let ring = |count: f64| ArrayLayout::Circular {
+        center: [5.0.into(), 0.0.into()],
+        count: count.into(),
+        angle: 360.0.into(),
+    };
+    let id = doc
+        .add_array(Array {
+            source: vec![line],
+            blocks: Vec::new(),
+            layout: ring(4.0),
+            base: Default::default(),
+            ties: Default::default(),
+            skip: Default::default(),
+            made: Default::default(),
+        })
+        .unwrap();
+    let kinds = |count: f64| {
+        let was = ArrayWas {
+            layout: ring(count),
+            ties: Default::default(),
+            dims: Vec::new(),
+            source_box: [DVec2::ZERO, DVec2::new(1.0, 0.0)],
+        };
+        ArrayKinds([(ArrayKind::Circular, was)].into())
+    };
+    let mut history = History::default();
+    let set = |doc: &mut Document, history: &mut History, count: f64| {
+        doc.begin();
+        doc.set_array_kinds(id, kinds(count));
+        history.push(doc.commit("Array"));
+    };
+    let bare = doc.clone();
+    set(&mut doc, &mut history, 3.0);
+    set(&mut doc, &mut history, 5.0);
+    assert!(doc == bare, "not part of the content");
+    doc.begin();
+    doc.set_array_kinds(id, kinds(7.0));
+    doc.rollback();
+    assert_eq!(doc.array_kinds(id), Some(&kinds(5.0)));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.array_kinds(id), Some(&kinds(3.0)));
+    assert!(history.redo(&mut doc));
+    history.squash_last(2, "Array");
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.array_kinds(id), None);
+    assert!(history.redo(&mut doc));
+    // It goes with the array, and comes back with it.
+    doc.begin();
+    doc.remove_array(id);
+    history.push(doc.commit("Detach"));
+    assert_eq!(doc.array_kinds(id), None);
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.array_kinds(id), Some(&kinds(5.0)));
+}

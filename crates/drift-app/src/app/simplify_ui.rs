@@ -100,6 +100,7 @@ fn pass_label(pass: Pass) -> &'static str {
         Pass::Join => "Pieces end to end",
         Pass::Arcs => "Arcs from segments",
         Pass::Curves => "Smooth curves from segments",
+        Pass::Smooth => "Joints nearly smooth",
         Pass::Gaps => "Ends that miss",
     }
 }
@@ -112,6 +113,7 @@ fn pass_on(options: &mut Options, pass: Pass) -> &mut bool {
         Pass::Join => &mut options.join,
         Pass::Arcs => &mut options.arcs,
         Pass::Curves => &mut options.curves,
+        Pass::Smooth => &mut options.smooth,
         Pass::Gaps => &mut options.gaps,
     }
 }
@@ -122,6 +124,7 @@ fn pass_count(plan: &Plan, pass: Pass) -> String {
     match pass {
         _ if made == 0 => "none".into(),
         Pass::Arcs | Pass::Curves => format!("{made} from {}", removed + made),
+        Pass::Smooth => made.to_string(),
         _ => removed.to_string(),
     }
 }

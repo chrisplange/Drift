@@ -283,12 +283,15 @@ impl DriftApp {
                 let columns = table.columns.len() as f32;
                 let gap = ui.spacing().item_spacing.x;
                 let wide = MOVE + NAME + columns * VALUE + COPIES + 22.0 + (columns + 4.0) * gap;
+                let wide = wide + theme::SCROLL_GUTTER;
                 ui.set_width(wide.min(SHOWN.x));
-                egui::ScrollArea::both()
-                    .max_width(SHOWN.x)
-                    .max_height(SHOWN.y)
-                    .auto_shrink([true, true])
-                    .show(ui, |ui| {
+                theme::scroll_both(
+                    ui,
+                    egui::ScrollArea::both()
+                        .max_width(SHOWN.x)
+                        .max_height(SHOWN.y)
+                        .auto_shrink([true, true]),
+                    |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(MOVE + ui.spacing().item_spacing.x);
                             heading(ui, "Type", NAME);
@@ -376,7 +379,8 @@ impl DriftApp {
                         if table.rows.is_empty() {
                             theme::hint(ui, "No types yet: add one, or paste rows.");
                         }
-                    });
+                    },
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -933,10 +937,12 @@ fn check_results(ui: &mut egui::Ui, check: &TypeCheck, dark: bool) {
         egui::RichText::new(format!("Check types: {tried}{more}, {found}"))
             .color(theme::warning_color(dark)),
     );
-    egui::ScrollArea::vertical()
-        .id_salt("types_table_check")
-        .max_height(140.0)
-        .show(ui, |ui| {
+    theme::scroll(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt("types_table_check")
+            .max_height(140.0),
+        |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for p in &check.problems {
                 let mut line = egui::text::LayoutJob::default();
@@ -949,5 +955,6 @@ fn check_results(ui: &mut egui::Ui, check: &TypeCheck, dark: bool) {
                 );
                 ui.label(line);
             }
-        });
+        },
+    );
 }

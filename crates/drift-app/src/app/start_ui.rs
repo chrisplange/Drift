@@ -598,8 +598,9 @@ impl DriftApp {
                 let row_height = ui.fonts_mut(|f| f.row_height(&font));
                 let lines: Vec<&str> = NOTICES.lines().collect();
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::both().auto_shrink(false).show_rows(
+                theme::scroll_both_rows(
                     ui,
+                    egui::ScrollArea::both().auto_shrink(false),
                     row_height,
                     lines.len(),
                     |ui, rows| {
@@ -672,14 +673,17 @@ impl DriftApp {
                         egui::vec2(width, room),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("preferences", page))
-                                .max_height(room)
-                                .min_scrolled_height(room)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                            theme::scroll(
+                                ui,
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("preferences", page))
+                                    .max_height(room)
+                                    .min_scrolled_height(room)
+                                    .auto_shrink([false, false]),
+                                |ui| {
                                     ui.push_id("preferences", |ui| self.settings(ui, page));
-                                });
+                                },
+                            );
                         },
                     );
                 });
@@ -748,17 +752,19 @@ impl DriftApp {
                         egui::vec2(width, room),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("drawing_settings", page))
-                                .max_height(room)
-                                .min_scrolled_height(room)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                            theme::scroll(
+                                ui,
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("drawing_settings", page))
+                                    .max_height(room)
+                                    .min_scrolled_height(room)
+                                    .auto_shrink([false, false]),
+                                |ui| {
                                     ui.push_id("drawing_settings", |ui| {
-                                        ui.set_max_width(ui.available_width() - 10.0);
                                         self.drawing_settings_page(ui, page);
                                     });
-                                });
+                                },
+                            );
                         },
                     );
                 });
@@ -836,6 +842,13 @@ impl DriftApp {
         }
         theme::section(ui, "Crosshair");
         self.crosshair_prefs(ui);
+        theme::section(ui, "Blocks panel");
+        theme::row(ui, "Thumbnails", |ui| {
+            let sizes = crate::app::blocks_ui::BlockTiles::ALL;
+            if let Some(size) = theme::segmented(ui, self.block_tiles, &sizes) {
+                self.block_tiles = size;
+            }
+        });
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
@@ -1088,7 +1101,7 @@ impl DriftApp {
         let picks = self.drawing.editor.prefs.pick_chains;
         let options = [(false, "Single curve"), (true, "Whole chain")];
         if let Some(chains) = theme::segmented(ui, picks, &options) {
-            self.drawing.editor.prefs.pick_chains = chains;
+            self.set_pick_chains(chains, ui.input(|i| i.time));
         }
         ui.label(
             egui::RichText::new(
@@ -1166,7 +1179,7 @@ impl DriftApp {
         )
         .on_hover_text(
             "With the Select tool, Shift+right-click a straight line, a wall or a block copy and \
-             moves follow it; on empty canvas it clears the base. Off: it opens the menu, as a \
+             X and Y follow it; on empty canvas it clears the base. Off: it opens the menu, as a \
              right-click does",
         );
     }
@@ -1310,7 +1323,7 @@ impl PrefsPage {
     /// The pages in the sidebar, in groups as Blender's are: the app, how it looks and works,
     /// input, and what is still taking shape.
     #[cfg(not(target_arch = "wasm32"))]
-    const GROUPS: &[&[PrefsPage]] = &[
+    pub(crate) const GROUPS: &[&[PrefsPage]] = &[
         &[PrefsPage::General],
         &[PrefsPage::Interface, PrefsPage::Editing, PrefsPage::Blocks],
         &[PrefsPage::Input],

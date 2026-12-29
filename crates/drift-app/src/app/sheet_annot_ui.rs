@@ -1443,7 +1443,7 @@ impl DriftApp {
     ) -> Option<String> {
         let mut chosen = None;
         ui.menu_button("Insert field", |ui| {
-          egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.8).show(ui, |ui| {
+          theme::scroll(ui, egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.8), |ui| {
             let mut row = |ui: &mut egui::Ui, (token, what): (&'static str, &str)| {
                 let name = format!("{{{token}}}");
                 if ui

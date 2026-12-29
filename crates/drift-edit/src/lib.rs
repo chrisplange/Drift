@@ -23,6 +23,9 @@ pub mod array_dims;
 mod array_dims_tests;
 #[cfg(test)]
 mod array_grid_tests;
+mod array_kinds;
+#[cfg(test)]
+mod array_kinds_tests;
 #[cfg(test)]
 mod array_path_tests;
 #[cfg(test)]
@@ -38,6 +41,7 @@ pub mod checker;
 pub mod clipboard;
 pub mod combine;
 pub mod combs;
+pub mod continuity;
 pub mod curves;
 pub mod dimension_rows;
 pub mod distribute;
@@ -104,6 +108,7 @@ pub mod sheet_copies;
 pub mod sheet_leaders;
 pub mod simplify;
 pub mod stack;
+pub mod symmetry;
 pub mod tags;
 pub mod temp_dims;
 #[cfg(any(test, feature = "test-support"))]

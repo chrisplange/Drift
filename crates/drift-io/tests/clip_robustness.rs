@@ -129,7 +129,8 @@ fn clip_all(painted: &[Subpath], clips: &[Vec<Subpath>], rect: (DVec2, DVec2), m
     let mut count = ClipCount::default();
     let (stroke, fill, clipped) = clip_paint(painted, &chain);
     count.add(clipped);
-    let _ = clip_painted(painted, &chain, false);
+    let _ = clip_painted(painted, &chain, true, false);
+    let _ = clip_painted(painted, &chain, false, true);
     for s in painted {
         let end = s.segs.last().map_or(s.start, Seg::end);
         let _ = shows_text(&chain, s.start, end, DVec2::new(0.0, 5.0));

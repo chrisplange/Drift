@@ -4,7 +4,7 @@
 //! Strokes are trimmed exactly: lines at the clip's edges, Béziers split there (they stay
 //! Béziers). Fills are cut to a clip that is convex (the usual rectangle among them) as
 //! outlines. A fill that crosses a clip of any other shape comes in whole, and is counted, so
-//! the import can say so.
+//! the import can say so; one all outside it is left out.
 //!
 //! An opaque fill hides what was painted before it; [`uncovered`] splits a stroke into what
 //! still shows and what the fill covers.
@@ -614,6 +614,62 @@ fn split(
     (rejoin(kept), rejoin(other), true)
 }
 
+/// Whether a fill has any area inside a clip. A sliver along an edge they share, narrower than
+/// [`BESIDE`], is none.
+fn shares_area(fill: &[Subpath], clip: &Clip) -> bool {
+    let Some(region) = Clip::from_subpaths(fill) else {
+        // (It has no area at all.)
+        return fill.iter().any(|s| !stroke_inside(s, clip).0.is_empty());
+    };
+    let ((lo, hi), (clip_lo, clip_hi)) = (region.bounds(), clip.bounds());
+    if hi.x < clip_lo.x || hi.y < clip_lo.y || lo.x > clip_hi.x || lo.y > clip_hi.y {
+        return false;
+    }
+    // Some of the clip lies along the fill's outline, on its inner side; or the fill holds a
+    // ring of the clip, whose outline it then doesn't cross: any one edge of the ring tells.
+    region
+        .edges()
+        .any(|(a, b)| meets_beside(a, b, &region, clip))
+        || clip.rings.iter().any(|r| {
+            let longest = (0..r.len())
+                .map(|i| (r[i], r[(i + 1) % r.len()]))
+                .max_by(|(a, b), (c, d)| a.distance(*b).total_cmp(&c.distance(*d)));
+            longest.is_some_and(|(a, b)| meets_beside(a, b, clip, &region))
+        })
+}
+
+/// How far beside an edge is looked at, to tell what is on each side of it (points or
+/// millimetres, as the file has it): over the rounding of the coordinates files give, and
+/// under anything seen.
+const BESIDE: f64 = 1e-3;
+
+/// Whether what lies just inside `own`, along its edge from `a` to `b`, is in `other`
+/// anywhere.
+fn meets_beside(a: DVec2, b: DVec2, own: &Clip, other: &Clip) -> bool {
+    let mut at = vec![0.0];
+    at.extend(other.crossings(a, &Seg::Line(b)));
+    at.push(1.0);
+    // (A piece cut off shorter than that is such a sliver's end.)
+    let short = |w: &[f64]| at.len() > 2 && (w[1] - w[0]) * a.distance(b) < BESIDE;
+    let middles: Vec<DVec2> = at
+        .windows(2)
+        .filter(|w| !short(w))
+        .map(|w| a + (b - a) * ((w[0] + w[1]) / 2.0))
+        .collect();
+    let far = a.abs().max(b.abs()).max_element();
+    let aside = (b - a).perp().normalize_or_zero() * BESIDE.max(tolerance::same(far));
+    let beside = |d: DVec2| -> Vec<DVec2> { middles.iter().map(|p| *p + d).collect() };
+    let (left, right) = (beside(aside), beside(-aside));
+    let (own_left, own_right) = (own.contains_along(&left), own.contains_along(&right));
+    let (in_left, in_right) = (other.contains_along(&left), other.contains_along(&right));
+    // (Where it is too thin to have an inside to look at, the edge itself.)
+    let on_edge = other.contains_along(&middles);
+    (0..middles.len()).any(|k| match (own_left[k], own_right[k]) {
+        (false, false) => on_edge[k],
+        (l, r) => (l && in_left[k]) || (r && in_right[k]),
+    })
+}
+
 /// A filled subpath cut to a convex clip, as an outline of points (Sutherland–Hodgman).
 fn fill_inside(s: &Subpath, clip: &Clip) -> Option<Subpath> {
     let mut ring = Clip::from_subpaths(std::slice::from_ref(s))?
@@ -688,21 +744,19 @@ pub fn clip_paint(
     subpaths: &[Subpath],
     clips: &[std::rc::Rc<Clip>],
 ) -> (Vec<Subpath>, Vec<Subpath>, Clipped) {
-    clip_painted(subpaths, clips, true)
+    clip_painted(subpaths, clips, true, true)
 }
 
-/// The same for a path that may only be stroked: with `filled` false, no fill is worked out.
+/// The same for a path that may be only stroked or only filled: what it isn't is empty, and
+/// isn't worked out.
 pub fn clip_painted(
     subpaths: &[Subpath],
     clips: &[std::rc::Rc<Clip>],
+    stroked: bool,
     filled: bool,
 ) -> (Vec<Subpath>, Vec<Subpath>, Clipped) {
-    let mut stroke: Vec<Subpath> = subpaths.to_vec();
-    let mut fill: Vec<Subpath> = if filled {
-        subpaths.to_vec()
-    } else {
-        Vec::new()
-    };
+    let painted = |it: bool| if it { subpaths.to_vec() } else { Vec::new() };
+    let (mut stroke, mut fill) = (painted(stroked), painted(filled));
     let mut outcome = Clipped::default();
     for clip in clips {
         // Wholly inside a rectangle (the page, most clips): nothing to do.
@@ -725,12 +779,21 @@ pub fn clip_painted(
         if !filled {
             continue;
         }
-        // A fill: whole if no edge of it crosses the clip and it's inside, gone if it's
-        // outside and doesn't hold the clip, cut if the clip is convex.
+        // A fill: as it is where no edge of it crosses the clip and it's inside, and gone where
+        // it's outside. One that crosses is cut to the clip, or is whole if that isn't convex.
         let crosses = fill
             .iter()
             .any(|s| stroke_inside(s, clip).1 || s.segs.is_empty());
-        if !crosses {
+        outcome.trimmed |= crosses;
+        if !clip.convex {
+            if !shares_area(&fill, clip) {
+                fill.clear();
+            } else if crosses {
+                outcome.whole = true;
+            }
+        } else if crosses {
+            fill = fill.iter().filter_map(|s| fill_inside(s, clip)).collect();
+        } else {
             let inside = fill.iter().any(|s| {
                 if clip.winding {
                     // (It can start on an edge.)
@@ -742,22 +805,13 @@ pub fn clip_painted(
             let holds = clip.rings.first().and_then(|r| r.first()).is_some_and(|c| {
                 Clip::from_subpaths(&fill).is_some_and(|region| region.contains(*c))
             });
-            if !inside && !holds {
-                fill.clear();
-            } else if !inside && holds {
+            if !inside && holds {
                 // The clip lies within the fill: what shows is the clip's shape.
-                if clip.convex {
-                    fill = fill.iter().filter_map(|s| fill_inside(s, clip)).collect();
-                    outcome.trimmed = true;
-                } else {
-                    outcome.whole = true;
-                }
+                fill = fill.iter().filter_map(|s| fill_inside(s, clip)).collect();
+                outcome.trimmed = true;
+            } else if !inside {
+                fill.clear();
             }
-        } else if clip.convex {
-            fill = fill.iter().filter_map(|s| fill_inside(s, clip)).collect();
-            outcome.trimmed = true;
-        } else {
-            outcome.whole = true;
         }
     }
     outcome.hidden = stroke.is_empty() && fill.is_empty() && !subpaths.is_empty();
@@ -872,7 +926,7 @@ mod tests {
     /// What of a level line at `y` shows: the runs of x.
     fn runs(clip: &Rc<Clip>, y: f64) -> Vec<(f64, f64)> {
         let across = line(v(-100.0, y), v(100.0, y));
-        clip_painted(&[across], std::slice::from_ref(clip), false)
+        clip_painted(&[across], std::slice::from_ref(clip), true, false)
             .0
             .iter()
             .map(|s| {
@@ -1012,6 +1066,72 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_comes_in_only_if_it_has_area_in_the_clip() {
+        let l = Subpath {
+            start: v(0.0, 0.0),
+            segs: [
+                (100.0, 0.0),
+                (100.0, 40.0),
+                (40.0, 40.0),
+                (40.0, 100.0),
+                (0.0, 100.0),
+            ]
+            .map(|(x, y)| Seg::Line(v(x, y)))
+            .to_vec(),
+            closed: true,
+        };
+        for clip in [
+            Clip::from_subpaths(std::slice::from_ref(&l)).unwrap(),
+            Clip::from_subpaths_winding(std::slice::from_ref(&l)).unwrap(),
+        ] {
+            let clip = Rc::new(clip);
+            let comes_in = |fill: &[Subpath]| {
+                let (_, parts, out) = clip_painted(fill, std::slice::from_ref(&clip), false, true);
+                assert_eq!(out.hidden, parts.is_empty(), "{fill:?}");
+                // All of it or none.
+                assert!(parts.is_empty() || parts == fill, "{fill:?}");
+                !parts.is_empty()
+            };
+            // The clip's own shape, which runs along its edges all the way.
+            assert!(comes_in(std::slice::from_ref(&l)));
+            // Hairlines: across it, inside it, and in the notch.
+            assert!(comes_in(&[boxed(60.0, -5.0, 60.0002, 45.0)]));
+            assert!(comes_in(&[boxed(10.0, 10.0, 10.0002, 90.0)]));
+            assert!(!comes_in(&[boxed(60.0, 50.0, 60.0002, 90.0)]));
+            // Along an edge, a rounding of the file's numbers over it.
+            assert!(!comes_in(&[boxed(39.9999, 39.9999, 90.0, 90.0)]));
+            // A frame round it, which it shows through; and one that is over it.
+            let frame = |x: f64| [boxed(-50.0, -50.0, 150.0, 150.0), boxed(x, x, 120.0, 120.0)];
+            assert!(!comes_in(&frame(-10.0)) && comes_in(&frame(20.0)));
+            // One shape of two apart, one of them on the clip.
+            let far = boxed(300.0, 0.0, 310.0, 10.0);
+            assert!(comes_in(&[far.clone(), boxed(30.0, 30.0, 50.0, 50.0)]));
+            assert!(!comes_in(&[far, boxed(60.0, 60.0, 70.0, 70.0)]));
+        }
+        // Round a round clip with a bite out of it, far from the origin.
+        let c = v(4.0e6, 9.0e6);
+        let bitten = Clip::from_subpaths(&[star(400, c, 0.8)]).unwrap();
+        let clip = [Rc::new(bitten)];
+        let around = |r: f64, at: DVec2| boxed(at.x - r, at.y - r, at.x + r, at.y + r);
+        assert!(!clip_paint(&[around(60.0, c)], &clip).1.is_empty());
+        assert!(
+            !clip_paint(&[around(5.0, c + v(42.0, 5.0))], &clip)
+                .1
+                .is_empty()
+        );
+        assert!(
+            clip_paint(&[around(5.0, c + v(36.0, -28.0))], &clip)
+                .1
+                .is_empty()
+        );
+        assert!(
+            clip_paint(&[around(5.0, c + v(52.0, 52.0))], &clip)
+                .1
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn text_shows_if_any_of_its_letters_do() {
         let clip = [Rc::new(Clip::rect(v(0.0, 0.0), v(100.0, 50.0)))];
         let shows = |x0: f64, x1: f64, y: f64| shows_text(&clip, v(x0, y), v(x1, y), v(0.0, 7.0));
@@ -1061,13 +1181,25 @@ mod tests {
             let y = 40.5 + 0.2 * f64::from(k);
             let across = line(v(-50.0, y), v(50.0, y));
             LOOKED.with(|n| n.set(0));
-            let parts = clip_painted(&[across], std::slice::from_ref(&clip), false).0;
+            let parts = clip_painted(&[across], std::slice::from_ref(&clip), true, false).0;
             looked += LOOKED.with(std::cell::Cell::get);
             pieces += parts.len();
         }
         // Not every edge for every piece (millions), nor for every line (160,000).
         assert!(pieces > 2000, "{pieces}");
         assert!(looked < 60_000, "{looked} edges for {pieces} pieces");
+        // Small fills: over its spikes, in it, and beside it within its bounds.
+        LOOKED.with(|n| n.set(0));
+        for k in 0..20 {
+            let t = f64::from(k) * 0.1;
+            for (x, y, comes_in) in [(42.0, t, true), (t, t, true), (38.0, 38.0 + t, false)] {
+                let fill = [boxed(x, y, x + 1.0, y + 1.0)];
+                let parts = clip_painted(&fill, std::slice::from_ref(&clip), false, true).1;
+                assert_eq!(!parts.is_empty(), comes_in, "{x}, {y}");
+            }
+        }
+        let looked = LOOKED.with(std::cell::Cell::get);
+        assert!(looked < 60_000, "{looked} edges for 60 fills");
     }
 
     #[test]

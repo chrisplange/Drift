@@ -1301,7 +1301,12 @@ impl Reader {
             if of.0 != Some(group) {
                 of = (Some(group), masks(group));
             }
-            let (lines, areas, clipped) = clip_painted(&path.subpaths, &of.1, path.fill.is_some());
+            let (lines, areas, clipped) = clip_painted(
+                &path.subpaths,
+                &of.1,
+                path.stroke.is_some(),
+                path.fill.is_some(),
+            );
             self.art.clipping.add(clipped);
             if lines == areas {
                 if !lines.is_empty() {

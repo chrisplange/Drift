@@ -19,7 +19,7 @@ use drift_core::tolerance;
 use drift_core::{DVec2, RefPrim, Rgb, UnderlayImage};
 use lopdf::{Dictionary, Document, Object};
 
-use crate::clip::{Clip, ClipCount, clip_paint, shows_text, uncovered};
+use crate::clip::{Clip, ClipCount, clip_painted, shows_text, uncovered};
 use crate::icc::CmykProfile;
 use crate::pdf_text::Font;
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
@@ -1666,7 +1666,8 @@ impl<'a> Reader<'a> {
                     }
                     if !paths.is_empty() && (strokes || fills) {
                         self.segments += paths.iter().map(|s| s.segs.len()).sum::<usize>();
-                        let (stroke_parts, fill_parts, clipped) = clip_paint(&paths, &gs.clips);
+                        let (stroke_parts, fill_parts, clipped) =
+                            clip_painted(&paths, &gs.clips, strokes, true);
                         self.clipping.add_painted(clipped, fills);
                         let scale = gs.scale();
                         let stroke = strokes.then(|| Stroke {

@@ -465,16 +465,19 @@ fn meet_at_tangents(
             let half = points[from].distance(points[to]) / 2.0;
             if radius >= half {
                 let rise = (radius * radius - half * half).sqrt();
-                // (On the side it was; more than half a turn if the centre is on that side.)
+                // (On the side it was. Less or more than half a turn: whichever passes
+                // nearer the middle of the stroke it stands for.)
                 let normal = (points[to] - points[from]).normalize_or_zero().perp();
-                let centre_side = (center - (points[from] + points[to]) / 2.0).dot(normal);
-                let over_half = centre_side * was > 0.0;
-                let sagitta = was.signum()
-                    * if over_half {
-                        radius + rise
-                    } else {
-                        radius - rise
-                    };
+                let chord_middle = (points[from] + points[to]) / 2.0;
+                let stroke_middle = points[(from + to) / 2];
+                let sagitta = [radius - rise, radius + rise]
+                    .map(|s| was.signum() * s)
+                    .into_iter()
+                    .min_by(|a, b| {
+                        let off = |s: f64| (chord_middle + normal * s).distance(stroke_middle);
+                        off(*a).total_cmp(&off(*b))
+                    })
+                    .unwrap_or(was);
                 out[k].2 = Piece::Arc(sagitta);
             }
         }
@@ -630,19 +633,18 @@ fn bezier_free(points: &[DVec2], u: &[f64]) -> Option<[DVec2; 4]> {
 
 /// A run as pen curves end to end, each within `tol` of its points (Schneider's method: one
 /// curve, tried again with each point moved along it to where it is nearest, then cut in
-/// two where it is furthest off). `t1` and `t2` are the ways it leaves and arrives.
+/// two where it is furthest off). `t1` and `t2` are the ways it leaves and arrives; `free`,
+/// its handles go wherever they fit best instead (a curve with nothing beside it to leave
+/// smoothly: a long handle a degree or two off is pixels off).
 fn pen_curves(
     points: &[DVec2],
     from: usize,
     to: usize,
-    t1: DVec2,
-    t2: DVec2,
+    [t1, t2]: [DVec2; 2],
     tol: f64,
+    free: bool,
     out: &mut Vec<(usize, usize, Piece)>,
 ) {
-    // (The whole run as one curve has no curve beside it to leave smoothly: its handles go
-    // wherever they fit best. A long handle a degree or two off is pixels off.)
-    let whole = out.is_empty() && from == 0 && to == points.len() - 1;
     let run = &points[from..=to];
     let n = run.len();
     if n <= 2 {
@@ -667,7 +669,7 @@ fn pen_curves(
     let mut worst = (0.0, n / 2);
     let mut last = f64::INFINITY;
     for round in 0..24 {
-        let curve = whole
+        let curve = free
             .then(|| bezier_free(run, &u))
             .flatten()
             .unwrap_or_else(|| bezier_through(run, &u, t1, t2));
@@ -705,8 +707,8 @@ fn pen_curves(
     let split = worst.1.clamp(1, n - 2);
     let (before, after) = (run[split.saturating_sub(2)], run[(split + 2).min(n - 1)]);
     let through = (after - before).normalize_or(t1);
-    pen_curves(points, from, from + split, t1, -through, tol, out);
-    pen_curves(points, from + split, to, through, t2, tol, out);
+    pen_curves(points, from, from + split, [t1, -through], tol, false, out);
+    pen_curves(points, from + split, to, [through, t2], tol, false, out);
 }
 
 /// The way a run leaves its first point (`forward`), or arrives at its last, looking a few
@@ -722,42 +724,111 @@ fn tangent(run: &[DVec2], forward: bool) -> DVec2 {
     (towards - at).normalize_or(DVec2::X)
 }
 
-/// A run without corners, fitted: lines and arcs, unless pen curves do it in far fewer
-/// pieces (a freehand bend is one curve, not a string of arcs).
+/// A run without corners, fitted. Lines and arcs, where they meet smoothly as the stroke
+/// does. Where they would meet at a kink the stroke doesn't have (a soft, freehand bend),
+/// the long straight runs stay lines and what lies between them is pen curves, leaving
+/// each line along it. A run with no long line in it is pen curves throughout, if they do
+/// it in far fewer pieces than arcs would.
 fn pieces(points: &mut [DVec2], tol: f64, straighten: f64) -> Vec<(usize, usize, Piece)> {
-    // (Pen curves are fitted to the points as they were: joins moved for the lines and arcs
-    // are theirs alone.)
+    // (Shorter than this a line isn't surely one: it may be a bend's chord.)
+    const LONG: f64 = 24.0;
     let was = points.to_vec();
     let la = lines_and_arcs(points, tol, straighten);
-
-    // Lines and arcs that meet at a kink where the stroke has no corner aren't what was
-    // drawn (a soft, freehand bend): pen curves then, however many it takes.
-    let kinked = la.windows(2).any(|pair| {
-        let ((a0, a1, first), (b0, b1, second)) = (pair[0], pair[1]);
-        // The way a piece runs at its start (`at_start`) or its end.
-        let way = |from: usize, to: usize, piece: Piece, at_start: bool| -> DVec2 {
-            let chord = points[to] - points[from];
-            match piece {
-                Piece::Arc(sagitta) => {
-                    let turn = 2.0 * (sagitta / (chord.length() / 2.0).max(1e-9)).atan();
-                    DVec2::from_angle(if at_start { turn } else { -turn }).rotate(chord)
-                }
-                _ => chord,
-            }
-        };
-        let (out, into) = (way(a0, a1, first, false), way(b0, b1, second, true));
-        out.length() > 1e-9 && into.length() > 1e-9 && out.angle_to(into).abs() > 12f64.to_radians()
-    });
-    let mut curves = Vec::new();
     let last = was.len() - 1;
-    let (t1, t2) = (tangent(&was, true), tangent(&was, false));
-    pen_curves(&was, 0, last, t1, t2, tol, &mut curves);
-    if !curves.is_empty() && (kinked || (la.len() > 2 && 3 * curves.len() <= la.len())) {
-        points.copy_from_slice(&was);
-        curves
-    } else {
-        la
+    // The way a piece runs at its start (`at_start`) or its end.
+    let way = |points: &[DVec2], (from, to, piece): (usize, usize, Piece), at_start: bool| {
+        let chord = points[to] - points[from];
+        match piece {
+            Piece::Arc(sagitta) => {
+                let turn = 2.0 * (sagitta / (chord.length() / 2.0).max(1e-9)).atan();
+                DVec2::from_angle(if at_start { turn } else { -turn }).rotate(chord)
+            }
+            _ => chord,
+        }
+    };
+    let smooth = |k: usize| -> bool {
+        let (out, into) = (way(points, la[k], false), way(points, la[k + 1], true));
+        out.length() < 1e-9
+            || into.length() < 1e-9
+            || out.angle_to(into).abs() <= 12f64.to_radians()
+    };
+    let kinked = (0..la.len().saturating_sub(1)).any(|k| !smooth(k));
+    let long_line = |&(from, to, piece): &(usize, usize, Piece)| {
+        matches!(piece, Piece::Line) && points[from].distance(points[to]) >= LONG
+    };
+    if !kinked {
+        // All smooth: as it is, unless it is a string of arcs that one or two pen curves do.
+        if la.len() > 2 && !la.iter().any(long_line) {
+            let mut curves = Vec::new();
+            let (t1, t2) = (tangent(&was, true), tangent(&was, false));
+            pen_curves(&was, 0, last, [t1, t2], tol, true, &mut curves);
+            if !curves.is_empty() && 3 * curves.len() <= la.len() {
+                points.copy_from_slice(&was);
+                return curves;
+            }
+        }
+        return la;
     }
+    // One pen curve (or two) for all of it is what a hand drew, straight at its ends or not.
+    {
+        let mut curves = Vec::new();
+        let (t1, t2) = (tangent(&was, true), tangent(&was, false));
+        pen_curves(&was, 0, last, [t1, t2], tol, true, &mut curves);
+        if !curves.is_empty() && curves.len() <= 2 {
+            points.copy_from_slice(&was);
+            return curves;
+        }
+    }
+    // Kept as they are: long lines, and arcs that meet both their neighbours smoothly.
+    let kept: Vec<bool> = (0..la.len())
+        .map(|k| {
+            long_line(&la[k])
+                || (matches!(la[k].2, Piece::Arc(_))
+                    && (k == 0 || smooth(k - 1))
+                    && (k + 1 == la.len() || smooth(k)))
+        })
+        .collect();
+    if !kept.iter().any(|k| *k) {
+        let mut curves = Vec::new();
+        let (t1, t2) = (tangent(&was, true), tangent(&was, false));
+        pen_curves(&was, 0, last, [t1, t2], tol, true, &mut curves);
+        if curves.is_empty() {
+            return la;
+        }
+        points.copy_from_slice(&was);
+        return curves;
+    }
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < la.len() {
+        if kept[k] {
+            out.push(la[k]);
+            k += 1;
+            continue;
+        }
+        // A stretch between kept pieces: pen curves from where the one before ends to
+        // where the one after begins, along each where it meets them.
+        let first = k;
+        while k < la.len() && !kept[k] {
+            k += 1;
+        }
+        let (from, to) = (la[first].0, la[k - 1].1);
+        let run = &points[from..=to];
+        let t1 = match first.checked_sub(1) {
+            Some(before) => way(points, la[before], false).normalize_or(tangent(run, true)),
+            None => tangent(run, true),
+        };
+        let t2 = match la.get(k) {
+            Some(after) => -way(points, *after, true).normalize_or(-tangent(run, false)),
+            None => tangent(run, false),
+        };
+        let before = out.len();
+        pen_curves(points, from, to, [t1, t2], tol, false, &mut out);
+        if out.len() == before {
+            out.extend_from_slice(&la[first..k]);
+        }
+    }
+    out
 }
 
 /// Fit every stroke.

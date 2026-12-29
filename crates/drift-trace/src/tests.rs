@@ -397,6 +397,99 @@ fn clear_pixels_are_paper() {
     assert_eq!(crate::luma_of_rgba(&rgba), [0, 255, 255, 127]);
 }
 
+/// Ink wider than a pen is an area: a filled disc is traced as the circle round it and a
+/// filled square as its four sides, not as the sticks down their middles; a stroke beside
+/// them is still a stroke.
+#[test]
+fn filled_shapes_are_traced_by_their_outlines() {
+    let mut sheet = Sheet::new(320, 200);
+    sheet.dot(v(80.0, 100.0), 100.0);
+    for y in 60..=140 {
+        sheet.line(v(180.0, f64::from(y)), v(260.0, f64::from(y)), 1.5);
+    }
+    sheet.line(v(20.0, 20.0), v(300.0, 20.0), 3.0);
+    let shapes = sheet.traced(&Options::default());
+    let circles: Vec<(DVec2, f64)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Circle { center, radius } => Some((*center, *radius)),
+            _ => None,
+        })
+        .collect();
+    let [(center, radius)] = circles[..] else {
+        panic!("{shapes:?}");
+    };
+    assert!(center.distance(v(80.0, 100.0)) < 1.5, "{center}");
+    assert!((radius - 50.0).abs() < 2.0, "{radius}");
+    let lines: Vec<[DVec2; 2]> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { a, b } => Some([*a, *b]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((lines.len(), shapes.len()), (5, 6), "{shapes:?}");
+    // The square's sides: at its edges, level and plumb, corner to corner.
+    for corner in [
+        v(180.0, 60.0),
+        v(260.0, 60.0),
+        v(260.0, 140.0),
+        v(180.0, 140.0),
+    ] {
+        let at = lines
+            .iter()
+            .flatten()
+            .filter(|p| p.distance(corner) < 2.5)
+            .count();
+        assert_eq!(at, 2, "{corner}: {lines:?}");
+    }
+    assert!(
+        lines.iter().all(|[a, b]| a.x == b.x || a.y == b.y),
+        "{lines:?}"
+    );
+    // A wider pen allowed, the square (80 across) is an area still, the disc too.
+    let wide = Options {
+        pen: Some(40.0),
+        ..Options::default()
+    };
+    assert_eq!(sheet.traced(&wide).len(), 6);
+}
+
+/// Lettering is left out: four or more small blots in a row. Three in a row (buttons) stay,
+/// and so does lettering when it is asked for.
+#[test]
+fn lettering_is_left_out_and_three_buttons_stay() {
+    let mut sheet = Sheet::new(300, 160);
+    sheet.line(v(20.0, 140.0), v(280.0, 140.0), 3.0);
+    // "Letters": five little crosses, close together.
+    for k in 0..5 {
+        let at = v(40.0 + 12.0 * f64::from(k), 100.0);
+        sheet.line(at - v(4.0, 4.0), at + v(4.0, 4.0), 2.0);
+        sheet.line(at - v(4.0, -4.0), at + v(4.0, -4.0), 2.0);
+    }
+    // Three buttons.
+    for k in 0..3 {
+        sheet.arc(v(180.0 + 26.0 * f64::from(k), 60.0), 8.0, 0.0, TAU, 2.0);
+    }
+    let detail = Options {
+        detail: 4.0,
+        ..Options::default()
+    };
+    let shapes = sheet.traced(&detail);
+    let circles = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Circle { .. }))
+        .count();
+    assert_eq!((circles, shapes.len()), (3, 4), "{shapes:?}");
+    // Asked to keep lettering, nothing is taken out before tracing: the line and the
+    // buttons are there still.
+    let with_text = Options {
+        ignore_text: false,
+        ..detail
+    };
+    assert!(sheet.traced(&with_text).len() >= 4);
+}
+
 /// A chair drawn from the side, to look at: the picture and what was traced, side by side,
 /// as an SVG in the folder `DRIFT_TRACE_LOOK` names.
 #[test]

@@ -4,8 +4,9 @@
 //! [`trace`] is a pure function: pixels and [`Options`] in, [`Shape`]s out, with no clock and
 //! no UI. The steps, each a module:
 //!
-//! 1. [`ink`]: which pixels are ink (a threshold, found from the image unless given), and
-//!    the strokes thinned to lines a pixel wide.
+//! 1. [`ink`]: which pixels are ink (a threshold, found from the image unless given);
+//!    lettering left out; ink wider than a pen (a filled shape) replaced by its outline;
+//!    and the strokes thinned to lines a pixel wide.
 //! 2. [`graph`]: those lines as strokes between junctions and ends, so strokes that meet
 //!    share a point; specks and the stubs thinning leaves are dropped.
 //! 3. [`fit`]: each stroke cut at its corners, and each piece fitted with a line, an arc, a
@@ -59,6 +60,13 @@ pub struct Options {
     pub smoothness: f64,
     /// Lines within this angle (degrees) of level or plumb are made so. 0: none are.
     pub straighten: f64,
+    /// The widest a pen's stroke is (pixels). Wider ink is an area (a photo's dark shape, a
+    /// filled symbol), traced by its outline. `None`: 12 pixels, or a fiftieth of the
+    /// picture's longer side if that is more.
+    pub pen: Option<f64>,
+    /// Leave lettering out: runs of four or more small blots in a row (a dimension's
+    /// figures, a caption).
+    pub ignore_text: bool,
 }
 
 impl Default for Options {
@@ -68,6 +76,8 @@ impl Default for Options {
             detail: 8.0,
             smoothness: 1.5,
             straighten: 3.0,
+            pen: None,
+            ignore_text: true,
         }
     }
 }
@@ -86,6 +96,13 @@ pub fn trace(image: Image<'_>, options: &Options) -> Vec<Shape> {
         ..*options
     };
     let mut ink = ink::Ink::of(image, options.threshold);
+    let longer = w.max(h) as f64;
+    if options.ignore_text {
+        // (A letter: up to a few times the shortest stroke kept, or a thirtieth of the
+        // picture.)
+        ink.drop_text((2.5 * options.detail).max(longer / 30.0));
+    }
+    ink.outline_areas(options.pen.unwrap_or((longer / 50.0).max(12.0)).max(2.0));
     ink.thin();
     let strokes = graph::strokes(&mut ink, options.detail);
     let mut drawing = fit::fit(&strokes, &options);

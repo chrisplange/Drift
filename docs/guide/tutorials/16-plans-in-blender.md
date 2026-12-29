@@ -29,8 +29,10 @@ While a drawing is linked, the status bar says **Linked to Blender**. Click it f
   to **Edit → Preferences → General → Blender** and click **Browse…**.
 - **The add-on:** if that Blender has none, it asks whether to install Drift's. An older one that was
   installed so is brought up to date by itself. If it is turned off, Drift turns it on for that session only.
-- **Drift doesn't know whether Blender is open already.** Choose **Open in Blender** while the .blend is
-  open and a second Blender opens the same file: go back to the first one instead.
+- **While Blender has that .blend open**, **Open in Blender** starts no second one: Drift says that it is
+  open already, and you go on in the Blender that is there. (The add-on says every two seconds that it
+  still has the .blend open. A Blender too busy to say so for a while, in the middle of a long bake for
+  instance, isn't seen, and another one opens.)
 
 ## 1. Link the drawing
 

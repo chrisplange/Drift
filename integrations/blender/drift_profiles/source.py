@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Which of Drift's files an object came from: where it is, and whether it has changed."""
 
+import atexit
 import hashlib
 import json
 import os
+import tempfile
 import time
 
 import bpy
@@ -132,10 +134,55 @@ def remember_relative(obj, blend):
     obj[RELATIVE] = relative
 
 
+#: How often Blender says that it still has a .blend with a plan open (seconds). Drift takes one
+#: said less than three times as long ago to be open, and doesn't start another Blender on it.
+BEAT = 2.0
+_beat = {"at": None, "said": None}
+
+
+def marker():
+    """Where this Blender says which .blend it has open: a file of its own, among the system's
+    temporary ones. (Not beside the drawing: a folder that is synced would send every beat.)"""
+    return os.path.join(tempfile.gettempdir(), "drift-blender-{}.open".format(os.getpid()))
+
+
+def beat(has_plans, now=None):
+    """Say that the .blend is still open, if it has a plan, every :data:`BEAT` seconds: the file at
+    :func:`marker` names it, and is as new as the last beat. ``has_plans`` is asked only then.
+    ``now`` (a monotonic time) makes it due. Never raises."""
+    at = time.monotonic()
+    if now is None and _beat["at"] is not None and at - _beat["at"] < BEAT:
+        return
+    _beat["at"] = at
+    try:
+        blend = bpy.data.filepath if has_plans() else ""
+        if not blend:
+            stop_beat()
+        elif _beat["said"] != blend:
+            with open(marker(), "w", encoding="utf-8", newline="\n") as f:
+                f.write(blend)
+            _beat["said"] = blend
+        else:
+            os.utime(marker())
+    except OSError:
+        _beat["said"] = None
+
+
+def stop_beat():
+    """No .blend with a plan is open here any more: Blender quits, or the add-on is turned off."""
+    if _beat["said"] is not None:
+        _beat["said"] = None
+        try:
+            os.remove(marker())
+        except OSError:
+            pass
+
+
 def remember_blend(links, blend):
     """The .blend at ``blend`` was saved with plans that follow the link files ``links``: say so
     beside each drawing (``Plan.drift-blend.json``), for Drift to open this .blend again and not a
-    new one. Where two .blends follow one drawing, it is the one saved last. Never raises."""
+    new one, or none while this Blender still has it open. Where two .blends follow one drawing, it
+    is the one saved or opened last. Never raises."""
     if not blend:
         return
     for link in set(links):
@@ -146,7 +193,14 @@ def remember_blend(links, blend):
             relative = os.path.relpath(blend, os.path.dirname(link)).replace("\\", "/")
         except ValueError:  # On another drive.
             pass
-        said = {"format": BLEND_FORMAT, "version": 1, "blend": blend, "relative": relative}
+        said = {
+            "format": BLEND_FORMAT,
+            "version": 1,
+            "blend": blend,
+            "relative": relative,
+            # Where this Blender says that it still has it open: see ``beat``.
+            "open": marker(),
+        }
         text = json.dumps(said, indent=1, ensure_ascii=False) + "\n"
         path = link[: -len(LINK_END)] + BLEND_END
         try:
@@ -191,8 +245,11 @@ def on_load(*_):
 def register():
     bpy.app.handlers.save_pre.append(on_save)
     bpy.app.handlers.load_post.append(on_load)
+    atexit.register(stop_beat)
 
 
 def unregister():
     bpy.app.handlers.save_pre.remove(on_save)
     bpy.app.handlers.load_post.remove(on_load)
+    atexit.unregister(stop_beat)
+    stop_beat()

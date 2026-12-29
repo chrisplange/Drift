@@ -2536,6 +2536,33 @@ def sent_on_saving():
         said = json.load(said)
     assert (said["format"], said["relative"]) == ("drift-blend", "Scene.blend"), said
     assert os.path.samefile(said["blend"], blend)
+    # And that this Blender has it open, in a file of its own that it makes new again as long as
+    # it has: Drift starts no other Blender on the .blend meanwhile.
+    marker = said["open"]
+    assert marker == source.marker() and os.path.dirname(marker) != f.dir
+
+    def word():
+        with open(marker, encoding="utf-8") as text:
+            return text.read()
+
+    assert word() == said["blend"]
+    os.utime(marker, ns=(0, 0))
+    ui.auto_reload()
+    assert os.stat(marker).st_mtime_ns == 0, "not at every look"
+    source.beat(ui.local_plans, now=True)
+    assert os.stat(marker).st_mtime_ns > 0 and word() == said["blend"]
+    # Saved as another, it is that one; with no plan, or another .blend opened, none.
+    other = os.path.join(f.dir, "Other.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=other)
+    assert os.path.samefile(word(), other)
+    bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
+    assert not os.path.exists(marker)
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    assert os.path.samefile(word(), blend)
+    with open(beside, encoding="utf-8") as again:
+        assert os.path.samefile(json.load(again)["blend"], blend)
+    f.root = plan.roots()[0]
+    settings = f.root.drift_plan_settings
     stamp = os.stat(beside).st_mtime_ns
     save()
     assert os.stat(beside).st_mtime_ns == stamp

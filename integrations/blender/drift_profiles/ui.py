@@ -930,10 +930,22 @@ PANELS = (
 )
 
 
+def local_plans():
+    """The plans that are this .blend's own."""
+    return source.local(plan.roots())
+
+
+def say_which_blend():
+    """Beside each drawing a plan here follows: that this .blend follows it, and is open."""
+    source.beat(local_plans, now=True)
+    source.remember_blend([source.path_of(r) for r in local_plans()], bpy.data.filepath)
+
+
 def auto_reload():
     """The timer: reload what follows a file that Drift has written since it was loaded."""
     began = time.monotonic()
     looked = None
+    source.beat(local_plans)
     try:
         scene = bpy.context.scene
         # (Changing the scene under a render can crash it: that waits.)
@@ -969,6 +981,7 @@ def on_load(*_):
     model.forget()
     for root in plan.roots():
         plan.adopt(root)
+    say_which_blend()
 
 
 @persistent
@@ -984,9 +997,7 @@ def on_saved(*_):
     text = model.send_all()
     if text:
         set_status(text)
-    source.remember_blend(
-        [source.path_of(r) for r in source.local(plan.roots())], bpy.data.filepath
-    )
+    say_which_blend()
 
 
 @persistent

@@ -17,7 +17,7 @@ for Drift to draw sections and elevations from.
 
 What is imported follows Drift's changes in place, until that is paused in the Drift tab's menu.
 Each save of a .blend with a plan says beside the drawing which .blend it is
-(``<name>.drift-blend.json``), for Drift's Open in Blender to open that one again.
+(``<name>.drift-blend.json``), for Drift's Open in Blender to open that one again, and not while it is open here.
 """
 
 from . import ui

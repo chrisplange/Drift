@@ -81,6 +81,27 @@ fn a_drawing_is_linked_and_opened_in_blender() {
     let started = &l.h.state().blender_app.started[3].1;
     assert_eq!(started.addon, Some(kept.join("drift_profiles.zip")));
     assert!(kept.join("drift_profiles.zip").is_file());
+    // While a Blender says it has that .blend open, none is started: the drawing is linked, and
+    // followed there.
+    let blend = l.dir.join("House.blend");
+    let marker = l.dir.join("drift-blender-1.open");
+    std::fs::write(&marker, blend.to_string_lossy().as_ref()).unwrap();
+    let said = serde_json::json!({
+        "format": "drift-blend", "blend": blend, "relative": "House.blend", "open": marker,
+    });
+    std::fs::write(l.dir.join("Plan.drift-blend.json"), said.to_string()).unwrap();
+    l.h.state_mut().open_in_blender();
+    let said = l.said();
+    assert!(
+        said.contains("House.blend is open in Blender already, and follows Plan.drift"),
+        "{said}"
+    );
+    assert_eq!(l.h.state().blender_app.started.len(), 4);
+    assert!(l.h.state().drawing.is_blender_linked());
+    // It quits, and the next one is started.
+    std::fs::remove_file(&marker).unwrap();
+    l.h.state_mut().open_in_blender();
+    assert_eq!(l.h.state().blender_app.started.len(), 5);
     l.done();
 }
 

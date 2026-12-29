@@ -433,3 +433,39 @@ fn what_hangs_from_the_ceiling_goes_with_it_and_a_full_line_is_said_to_fall_shor
     assert!((at(&ed, &end) - was[2] - V(500.0, 0.0)).length() < 1e-6);
     assert_eq!(report.look_at.into_iter().collect::<Vec<_>>(), tile);
 }
+
+#[test]
+fn a_casing_carried_over_the_next_cabinet_is_said_though_it_touched_it_before() {
+    let (mut ed, _, windows) = long_room();
+    let all = crate::library::cabinets::entries();
+    let of = |name: &str| all.iter().find(|e| e.block.name.starts_with(name)).unwrap();
+    let (block, set) = ed.library_type(of("Tall Cabinet"));
+    // (The last window is the furthest left: a tall cabinet stands just right of it.)
+    let w = ed.opening_span(windows[2]).unwrap();
+    let right = 8100.0 - w.0;
+    ed.place_copy(block, set, V(right + 80.0, 3000.0), 0.0, false);
+    ed.make_room_views(MIDDLE, None).unwrap();
+    let w = uprights(&ed, 0, Thing::Opening(windows[2]));
+    let (x0, x1) = (w[0].1, w[w.len() - 1].1);
+    let floor = record(&ed).views[0].at.y;
+    let at = |x: f64, z: f64| V(x, floor + z);
+    let casing = [
+        at(x0 - 90.0, 810.0),
+        at(x1 + 90.0, 810.0),
+        at(x1 + 90.0, 1990.0),
+        at(x0 - 90.0, 1990.0),
+    ];
+    let casing = draw(&mut ed, &casing);
+    let blind = draw(&mut ed, &[at(x0 + 10.0, 1500.0), at(x1 - 10.0, 1500.0)]);
+    ed.follow_room_views();
+    // Away from it, all is well.
+    slide(&mut ed, &windows[2..], 50.0);
+    let report = ed.follow_room_views().unwrap();
+    assert_eq!((report.carried, report.to_look_at), (2, 0), "{report:?}");
+    slide(&mut ed, &windows[2..], -300.0);
+    let report = ed.follow_room_views().unwrap();
+    assert_eq!(report.carried, 2);
+    for line in [casing[0], blind[0]] {
+        assert!(report.look_at.contains(&line), "{report:?}");
+    }
+}

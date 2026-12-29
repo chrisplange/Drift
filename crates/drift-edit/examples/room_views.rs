@@ -206,7 +206,8 @@ fn main() {
     let r = ed.follow_room_views();
     say("window moved 10 in", &r, t.elapsed());
     println!("  undo steps {} (was {steps})", ed.history.undo_depth());
-    let look = r.map(|r| r.look_at).unwrap_or_default();
+    // (They stay so until someone has looked.)
+    let mut look = r.map(|r| r.look_at).unwrap_or_default();
     picture(&ed, &out.join("3-moved.png"), &drawn, &look);
     // More of what sends a drafter back to an elevation, one after another.
     let cabinet = |ed: &Editor, name: &str, n: usize| {
@@ -268,7 +269,10 @@ fn main() {
         let t = Instant::now();
         let r = ed.follow_room_views();
         say(what, &r, t.elapsed());
-        let look = r.map(|r| r.look_at).unwrap_or_default();
+        if k == 0 {
+            look.clear();
+        }
+        look.extend(r.map(|r| r.look_at).unwrap_or_default());
         picture(&ed, &out.join(format!("4-{k}.png")), &drawn, &look);
     }
     let t = Instant::now();

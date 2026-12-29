@@ -238,7 +238,8 @@ impl DriftApp {
         }
         said.extend(report.lost.iter().map(|l| format!("Lost: {l}")));
         said.extend(report.notes.iter().cloned());
-        self.drawing.room_views.look_at = report.look_at;
+        // (Until they have been looked at: the next edit doesn't put them right.)
+        self.drawing.room_views.look_at.extend(report.look_at);
         if !said.is_empty() {
             self.status_next = Some(said.join(". "));
         }
@@ -275,9 +276,8 @@ impl DriftApp {
         let (Some(id), None) = (picked.next().copied(), picked.next()) else {
             return;
         };
-        match ed.drawn_from(id) {
-            Some(thing @ (Thing::Opening(_) | Thing::Copy(_))) => ed.pick_thing(thing),
-            _ => {}
+        if let Some(thing @ (Thing::Opening(_) | Thing::Copy(_))) = ed.drawn_from(id) {
+            ed.pick_thing(thing);
         }
     }
 

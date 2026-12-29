@@ -24,6 +24,7 @@ use drift_geom::walls::{self, WallIn};
 use drift_io::model::rooms::{Elevation, Face, draw_room, is_room, thing_of};
 use drift_io::model::{AtMark, Redrawn, same_curve};
 
+use crate::build::BuildObject;
 use crate::editor::Editor;
 use crate::library::cabinets;
 use crate::model_marks::{mark_name, mark_of};
@@ -866,19 +867,11 @@ impl Editor {
         self.selected_annotation = None;
         self.selected_room = None;
         match thing {
-            Thing::Opening(o) => self.selection = self.opening_pick_set(o),
+            Thing::Opening(o) => self.selection = self.build_picks(BuildObject::Opening(o)),
             Thing::Copy(i) => {
                 self.selected_instances.insert(i);
             }
-            Thing::Wall(w) => {
-                let owners = self.doc.wall_owners();
-                let of = |id: &EntityId| {
-                    let e = self.doc.get(*id);
-                    owners.wall(*id) == Some(w) && e.is_some_and(|e| !e.kind.is_point())
-                };
-                let all: BTreeSet<EntityId> = owners.of.keys().copied().filter(of).collect();
-                self.selection = all;
-            }
+            Thing::Wall(w) => self.selection = self.build_picks(BuildObject::Wall(w)),
         }
     }
 }
@@ -1142,10 +1135,20 @@ impl Went<'_> {
         a.min.distance(b.min) <= self.near && a.max.distance(b.max) <= self.near
     }
 
-    /// Whether something at `b` runs into another thing than the one it is on.
-    fn into_another(&self, b: &Bounds, on: &str) -> bool {
-        let mut others = self.is.0.iter().filter(|(n, _)| *n != on && stands(n));
-        others.any(|(_, o)| b.min.cmplt(o.max - JOINED).all() && b.max.cmpgt(o.min + JOINED).all())
+    /// How much of something at `b` is over other things than the one it is on (mm²; for a
+    /// line, as if it were a hair wide).
+    fn over_others(&self, b: &Bounds, on: &str, all: &BTreeMap<String, Bounds>) -> f64 {
+        let others = all.iter().filter(|(n, _)| *n != on && stands(n));
+        let shared = others.map(|(_, o)| {
+            let (lo, hi) = (b.min.max(o.min), b.max.min(o.max));
+            let size = hi - lo + JOINED;
+            if (hi - lo).cmpge(DVec2::ZERO).all() {
+                size.element_product()
+            } else {
+                0.0
+            }
+        });
+        shared.sum()
     }
 
     /// The thing a piece is on, or close round.
@@ -1186,8 +1189,10 @@ impl Went<'_> {
                         min: own.min + by,
                         max: own.max + by,
                     };
-                    piece.look = resized
-                        || self.into_another(&there, name) && !self.into_another(&own, name);
+                    // (By more than it was already: a casing may well touch the next cabinet.)
+                    let over = self.over_others(&there, name, self.is.0);
+                    let was_over = self.over_others(&own, name, self.was.0);
+                    piece.look = resized || over > was_over + 5.0 * JOINED;
                 }
                 None => piece.look = true,
             }

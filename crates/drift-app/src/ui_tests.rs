@@ -11835,6 +11835,7 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
+    // (And a room's elevations from its plan since: off, its default.)
     // (And views from 3D models since: off, its default. And their following Blender since #968:
     // off too.)
     // (And what a click picks since #924: the one curve, its default.)
@@ -11861,6 +11862,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
+        .replace("roomviews=0;", "")
         .replace("modelfollows=0;", "")
         .replace("chainpick=0;", "")
         .replace("paper=white;", "")

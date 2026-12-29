@@ -1333,10 +1333,7 @@ impl Reader {
         if self.is_hidden() {
             return;
         }
-        let clip = match self.fill_rule {
-            FillRule::EvenOdd => Clip::from_subpaths(&subpaths),
-            FillRule::Winding => Clip::from_subpaths_winding(&subpaths),
-        };
+        let clip = Clip::by_rule(&subpaths, self.fill_rule);
         let (Some(clip), Some(group)) = (clip, self.clipping.last().copied()) else {
             self.art.skip(MASKS);
             return;

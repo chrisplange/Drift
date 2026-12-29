@@ -368,6 +368,8 @@ struct Drawing {
     simplified_from: Option<SimplifiedFrom>,
     /// The Simplify review panel, while it is open (see `app::simplify_ui`).
     simplify_review: Option<app::simplify_ui::Review>,
+    /// The Reduce to outline panel, while it is open (see `app::simplify_ui`).
+    outline_review: Option<app::simplify_ui::OutlineReview>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.
@@ -1148,6 +1150,8 @@ pub struct DriftApp {
     block_format: app::block_files_ui::BlockFormat,
     /// A file whose block to place is being chosen.
     insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// A picture's trace being looked at (Trace… on a picked picture).
+    trace: Option<app::trace_ui::Tracing>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
     /// Where the file about to be imported is, when it is known: the import takes it.
@@ -1422,6 +1426,7 @@ impl DriftApp {
             save_block: None,
             block_format: Default::default(),
             insert_block: None,
+            trace: None,
             replace_block: None,
             import_path: None,
             show_linked_files: false,

@@ -1416,6 +1416,7 @@ impl DriftApp {
         let underlays = self.drawing.editor.underlay_items(view, dark);
         let stacked = self.drawing.editor.doc.rules().stacked_fills;
         let pictures = self.drawing.editor.underlay_pictures();
+        let pictures = self.fade_traced(pictures);
         let mut items = Vec::new();
         if self.show_dimensions {
             items.extend(crate::notes::centre_items(
@@ -1453,6 +1454,8 @@ impl DriftApp {
         items.extend(lit);
         // The picked picture's outline, over the drawing.
         items.extend(self.drawing.editor.picked_picture_outline());
+        // A trace being looked at, over its picture.
+        items.extend(self.trace_preview());
         // Without a stack, but with curves tucked under copies' fills (their list before
         // the top one): drawn as groups, to put those between the sketch's fills and the
         // copies'.

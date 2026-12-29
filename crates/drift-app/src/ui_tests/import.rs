@@ -727,3 +727,82 @@ fn a_pinned_picture_stays_where_it_is() {
     assert!(at(&h).distance(DVec2::new(30.0, 20.0)) < 0.5, "{}", at(&h));
     assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
 }
+
+/// #982: Trace… on a picked picture shows the curves over it; Keep adds them as a picked
+/// group and hides the picture, in one undo step; Make block makes a block of them; Cancel
+/// leaves the drawing as it was.
+#[test]
+fn a_picked_picture_is_traced_and_the_trace_kept() {
+    let Some(mut h) = harness() else { return };
+    // 200 × 100 pixels, white, with a black box drawn on it 3 pixels wide.
+    let mut rgba = vec![255u8; 200 * 100 * 4];
+    for y in 0..100u32 {
+        for x in 0..200u32 {
+            let in_x = (39..=161).contains(&x);
+            let in_y = (19..=81).contains(&y);
+            let edge = (in_x && (y.abs_diff(20) <= 1 || y.abs_diff(80) <= 1))
+                || (in_y && (x.abs_diff(40) <= 1 || x.abs_diff(160) <= 1));
+            if edge {
+                let i = ((y * 200 + x) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    let file = drift_io::picture::png_file(200, 100, &rgba, None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("box.png", picture, DVec2::new(0.0, 0.0), 100.0)
+        .unwrap();
+    h.run();
+    let lines = |h: &Harness<'_, DriftApp>| count(h, |k| matches!(k, EntityKind::Line { .. }));
+    // Trace… in its Inspector: four curves over it, nothing in the drawing yet.
+    h.get_by_label("Trace…").click();
+    h.run();
+    h.run();
+    let trace = h.state().trace.as_ref().expect("a trace to look at");
+    assert_eq!((trace.id, trace.shapes.len()), (id, 4));
+    assert_eq!(lines(&h), 0);
+    save_png("drift_ui_trace_preview.png", &mut h);
+    // Cancel leaves everything as it was.
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().trace.is_none());
+    assert_eq!(lines(&h), 0);
+    // Keep: the box's four lines, picked, the picture hidden; one undo step.
+    h.get_by_label("Trace…").click();
+    h.run();
+    h.get_by_label("Keep").click();
+    h.run();
+    assert!(h.state().trace.is_none());
+    assert_eq!(lines(&h), 4);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.selection.len(), 4);
+    assert!(!ed.doc.underlay(id).unwrap().visible);
+    // (Half a millimetre a pixel: the box is 60 by 30.)
+    let mut b = drift_core::Bounds::EMPTY;
+    for id in &ed.selection {
+        if let Some(drift_core::Shape::Line { a, b: end }) = ed.doc.shape(*id) {
+            b.include(a);
+            b.include(end);
+        }
+    }
+    assert!((b.max.x - b.min.x - 60.0).abs() < 1.5, "{b:?}");
+    assert!((b.max.y - b.min.y - 30.0).abs() < 1.5, "{b:?}");
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(lines(&h), 0);
+    assert!(h.state().drawing.editor.doc.underlay(id).unwrap().visible);
+    // Make block: one copy of a block, in one step too.
+    h.state_mut().drawing.editor.selected_underlay = Some(id);
+    h.state_mut().start_trace(id);
+    h.state_mut().keep_trace(true, 0.0);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(
+        (ed.doc.blocks().count(), ed.doc.instances().count()),
+        (1, 1)
+    );
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(h.state().drawing.editor.doc.blocks().count(), 0);
+}

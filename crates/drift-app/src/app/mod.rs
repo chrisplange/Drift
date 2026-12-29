@@ -118,6 +118,7 @@ pub(crate) mod text_ui;
 pub(crate) mod title_block_editor;
 pub(crate) mod title_block_ui;
 pub(crate) mod title_ui;
+pub(crate) mod trace_ui;
 pub(crate) mod type_picker;
 pub(crate) mod types_table;
 pub(crate) mod typing;

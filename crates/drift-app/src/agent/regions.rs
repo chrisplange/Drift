@@ -119,7 +119,15 @@ pub(super) fn numbered(shapes: &[Shape]) -> Vec<Numbered> {
     let at: Vec<DVec2> = regions.iter().map(inside).collect();
     let depth = |k: usize| {
         let others = regions.iter().enumerate().filter(|(j, _)| *j != k);
-        others.filter(|(_, r)| r.outer.contains(at[k])).count()
+        // (Its box first: testing every area's outline against every other is too many
+        // where a finely drawn thing has hundreds.)
+        let within = |r: &Region| {
+            let (b, p) = (r.bounds, at[k]);
+            p.x >= b.min.x && p.x <= b.max.x && p.y >= b.min.y && p.y <= b.max.y
+        };
+        others
+            .filter(|(_, r)| within(r) && r.outer.contains(at[k]))
+            .count()
     };
     let twin = |k: usize| twin_in(mirror?, k).map(|j| j + 1);
     let (depths, twins): (Vec<usize>, Vec<Option<usize>>) =

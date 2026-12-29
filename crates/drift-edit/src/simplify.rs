@@ -23,6 +23,38 @@ use crate::editor::Editor;
 /// [`Editor::repair_tolerance`]: the part of a drawing's size, and the most (mm).
 const REPAIR: f64 = 1e-3;
 pub const REPAIR_MOST_MM: f64 = 1.0;
+/// And the part of the length of the drawing's short curves it is at most.
+const REPAIR_DETAIL: f64 = 0.25;
+
+/// About how long a curve is (a Bézier's and an ellipse's, by eight chords).
+fn shape_length(shape: &Shape) -> f64 {
+    use std::f64::consts::TAU;
+    let chords = |at: &dyn Fn(f64) -> DVec2| -> f64 {
+        (0..8)
+            .map(|k| at(f64::from(k) / 8.0).distance(at(f64::from(k + 1) / 8.0)))
+            .sum()
+    };
+    match *shape {
+        Shape::Point(_) => 0.0,
+        Shape::Line { a, b } => a.distance(b),
+        Shape::Circle { radius, .. } => TAU * radius,
+        Shape::Arc { radius, sweep, .. } => radius * sweep,
+        Shape::Bezier { p } => chords(&|t| drift_core::shape::bezier_point(&p, t)),
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => {
+            let n = major.perp().normalize_or_zero() * minor;
+            chords(&|t| {
+                let a = start + sweep * t;
+                center + major * a.cos() + n * a.sin()
+            })
+        }
+    }
+}
 
 /// How many tolerances Repair moves an end that still meets nothing
 /// ([`Options::stretch`]): the few last gaps of a drawing from another program are often
@@ -213,11 +245,28 @@ impl Editor {
     /// thousandth of their size, and at most [`REPAIR_MOST_MM`]. Wide enough to close the
     /// gaps a drawing made in another program is left with and to take the corners of its
     /// segmented curves for points on a curve; a hair's breadth on paper.
+    ///
+    /// And no more than a quarter of the length of the drawing's short curves (the one in
+    /// ten that are shortest are shorter than that length): a tolerance as long as the
+    /// drawing's own detail takes the detail for faults, and a sheet of several finely
+    /// drawn views is large while its detail is small.
     pub fn repair_tolerance(curves: &[Curve]) -> f64 {
-        match Self::simplify_size(curves) {
-            Some(size) => (size * REPAIR).min(REPAIR_MOST_MM),
-            None => tolerance::SAME,
-        }
+        let Some(size) = Self::simplify_size(curves) else {
+            return tolerance::SAME;
+        };
+        let mut lengths: Vec<f64> = curves
+            .iter()
+            .map(|c| shape_length(&c.shape))
+            .filter(|l| l.is_finite() && *l > size * tolerance::IMPORT_JOIN)
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        let detail = lengths
+            .get(lengths.len() / 10)
+            .map_or(f64::INFINITY, |short| short * REPAIR_DETAIL);
+        (size * REPAIR)
+            .min(REPAIR_MOST_MM)
+            .min(detail)
+            .max(Self::simplify_tolerance(curves))
     }
 
     /// How close is the same place for `curves`, where nothing says: as an import joins

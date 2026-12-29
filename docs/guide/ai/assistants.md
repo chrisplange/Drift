@@ -186,7 +186,7 @@ makes it a block, as you would with **Make block**. The `blocks` tool does these
 | `explode` | Turns copies back into ordinary curves. With `to_group` each copy becomes a group named after its block, as **Explode to group** does. |
 | `from_group` | Turns a group into a block named after it, with one copy in its place, as **Make block from group** does. |
 | `save_file` | Saves a block as a `.drift`, DWG or DXF file, as **Save block as…** does. Over a file that is there, a `.drift` keeps the old one as `.bak`. |
-| `insert_file` | Brings in a `.drift`, DWG or DXF file as a block: the whole drawing, or the block in it that `name` gives. It then places copies with `place`. With `link`, the block follows the file (a linked file). |
+| `insert_file` | Brings in a `.drift`, DWG or DXF file as a block: the whole drawing, the block in it that `name` gives, or (with `simplify`) the one of its views that `view` gives, where a sheet holds a front, a side and a plan apart from each other; they are listed as `views`. It then places copies with `place`. With `link`, the block follows the file (a linked file). |
 | `update_link` | Draws a block that follows a file again from the file as it is now, every copy in place. Refused, saying why, when something of the drawing's would be lost, unless `force` is given. |
 | `unlink` | The block stops following its file and keeps what it has. |
 

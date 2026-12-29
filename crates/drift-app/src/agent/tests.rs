@@ -4329,3 +4329,113 @@ fn set_scale_takes_a_style() {
     let e = err(&mut s, "set_scale", json!({ "scale": 1, "style": "din" }));
     assert!(e.contains("architectural"), "{e}");
 }
+
+/// A sheet of several views lists them, and a block is made of the one asked for, about
+/// its own middle.
+#[test]
+fn a_sheet_of_views_gives_a_block_of_the_one_asked_for() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-views-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let side = |k: usize| {
+            let (a, b) = (c[k], c[(k + 1) % 4]);
+            format!(
+                "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+                a.0, a.1, b.0, b.1
+            )
+        };
+        (0..4).map(side).collect::<String>()
+    };
+    // A front (top left), a side (top right, with a rail across it) and a plan (below).
+    let mut entities = rect(1000.0, 500.0, 200.0, 100.0);
+    entities += &rect(1400.0, 500.0, 80.0, 100.0);
+    entities += "0\nLINE\n8\n0\n10\n1400\n20\n550\n11\n1480\n21\n550\n";
+    entities += &rect(1000.0, 200.0, 200.0, 80.0);
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("sheet.dxf"), dxf).unwrap();
+    let insert = |extra: Value| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "op": "insert_file", "path": "sheet.dxf", "picture": false });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = s.call("blocks", &a);
+        let block = s.editor.doc.blocks().next().map(|(_, b)| b.clone());
+        (out, block)
+    };
+    // All of it: one block, and the views it holds, in reading order.
+    let (out, block) = insert(json!({ "simplify": true }));
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(block.unwrap().items.len(), 13);
+    let views = out.json["views"].as_array().unwrap().clone();
+    let curves: Vec<u64> = views
+        .iter()
+        .map(|v| v["curves"].as_u64().unwrap())
+        .collect();
+    assert_eq!(curves, [4, 5, 4], "{views:?}");
+    assert!(
+        views[0]["size"].as_str().unwrap().starts_with("200 × 100"),
+        "{views:?}"
+    );
+    // The side: that view alone, named for it, its middle at the base point.
+    let (out, block) = insert(json!({ "simplify": true, "view": 2 }));
+    assert!(!out.is_error, "{}", out.json);
+    let block = block.unwrap();
+    assert_eq!(
+        (block.name.as_str(), block.items.len()),
+        ("sheet (view 2)", 5)
+    );
+    let mut b = drift_core::Bounds::EMPTY;
+    for item in &block.items {
+        let bounds = item.shape.bounds();
+        b.include(bounds.min);
+        b.include(bounds.max);
+    }
+    assert!((b.min + b.max).length() < 1e-9, "{b:?}");
+    assert!(((b.max - b.min) - drift_core::DVec2::new(80.0, 100.0)).length() < 1e-9);
+    // A view it hasn't, and a view without mending.
+    let (out, _) = insert(json!({ "simplify": true, "view": 4 }));
+    assert!(
+        out.json["error"].as_str().unwrap().contains("3 view(s)"),
+        "{}",
+        out.json
+    );
+    let (out, _) = insert(json!({ "view": 1 }));
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    // One view drawn far from the origin is a block about its own middle too.
+    let far = format!(
+        "0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+        rect(7000.0, 1700.0, 60.0, 30.0)
+    );
+    std::fs::write(dir.join("far.dxf"), far).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "far.dxf", "simplify": true, "picture": false }),
+    );
+    assert!(v["views"].is_null(), "{v}");
+    let notes = v["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("far from the origin")),
+        "{v}"
+    );
+    let block = s.editor.doc.blocks().next().unwrap().1.clone();
+    assert!(
+        block
+            .items
+            .iter()
+            .all(|i| i.shape.bounds().max.length() <= 40.0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

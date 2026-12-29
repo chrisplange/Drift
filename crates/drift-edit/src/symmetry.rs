@@ -524,15 +524,25 @@ impl Editor {
         {
             for k in 0..=4 {
                 let p = at(shape, f64::from(k) / 4.0);
-                let reach = drift_core::Bounds {
-                    min: p - DVec2::splat(1e6),
-                    max: p + DVec2::splat(1e6),
+                // (Looked for nearby first, and farther only while nothing is as near as
+                // was looked: every curve against every other is too many in a drawing of
+                // thousands.)
+                let mut reach = near.max(f64::MIN_POSITIVE) * 4.0;
+                let nearest = loop {
+                    let around = drift_core::Bounds {
+                        min: p - DVec2::splat(reach),
+                        max: p + DVec2::splat(reach),
+                    };
+                    let nearest = index
+                        .near(&around)
+                        .into_iter()
+                        .map(|i| drift_geom::nearest_point(&twins[i].1, p).distance(p))
+                        .fold(f64::INFINITY, f64::min);
+                    if nearest <= reach || reach > 1e6 {
+                        break nearest;
+                    }
+                    reach *= 4.0;
                 };
-                let nearest = index
-                    .near(&reach)
-                    .into_iter()
-                    .map(|i| drift_geom::nearest_point(&twins[i].1, p).distance(p))
-                    .fold(f64::INFINITY, f64::min);
                 if nearest.is_finite() {
                     differed = differed.max(nearest);
                 }

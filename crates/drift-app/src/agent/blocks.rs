@@ -224,12 +224,17 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     if !simplify && args::opt_bool(a, "flatten")?.unwrap_or(false) {
         return Err("`flatten` goes with `simplify`".into());
     }
+    if !simplify && a.get("view").is_some_and(|v| !v.is_null()) {
+        return Err("`view` goes with `simplify`".into());
+    }
     if simplify && a.get("name").is_some_and(|n| !n.is_null()) {
         return Err("`simplify` mends the whole drawing as one block: leave out `name`".into());
     }
+    let mut views = None;
     let (at, sum, file, mended, changed) =
         if simplify || a.get("unit").is_some_and(|u| !u.is_null()) {
             let m = super::files::read_blocks_mended(s, raw, a)?;
+            views = m.views;
             (m.path, m.sum, m.file, m.report, m.changed)
         } else {
             let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
@@ -307,6 +312,9 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     }
     if let Some(mended) = mended {
         v["simplified"] = mended;
+    }
+    if let Some(views) = views {
+        v["views"] = views;
     }
     // Filled as asked, and its closed areas numbered, with a picture: of a block that was
     // mended or filled.

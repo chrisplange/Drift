@@ -262,6 +262,10 @@ update together. Keep a copy of anything you may need in an older version.
 - **Lopsided blocks come in symmetric.** A manufacturer's block that was meant to be the same
   on both sides and was drawn a little differently on each is made exactly symmetric as it is
   inserted over the AI link: the cleaner half is kept and mirrored.
+- **One view of a manufacturer's sheet as a block.** A DWG that holds a front, a side, a plan
+  and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
+  a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
+  repair tolerance now follows the size of what is drawn, not only the size of the sheet.
 - **Smoother joints.** Simplify makes curves that meet a degree or two off smoothly meet
   smoothly: an arc is fitted to the two lines it rounds, and a curve carries on from the
   line it leaves.

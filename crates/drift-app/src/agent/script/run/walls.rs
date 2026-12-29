@@ -650,19 +650,17 @@ impl Runner<'_> {
     }
 
     /// Add a dimension, unless the walls beside it hold that size already.
-    fn dim_unless_held(&mut self, ln: usize, name: &str, d: Value) -> R<()> {
-        match self.dims(vec![d]) {
-            Ok(_) => Ok(()),
-            Err(e) if e.contains("already defined") => {
-                self.calls.pop();
-                self.skipped.push(json!({
-                    "line": ln,
-                    "why": format!("a size of {name} already follows from the walls it shares"),
-                }));
-                Ok(())
-            }
-            Err(e) => Err(e),
+    fn dim_unless_held(&mut self, ln: usize, name: &str, mut d: Value) -> R<()> {
+        // (Asked of the tool, so that a replay of its calls has the same ids.)
+        d["if_free"] = json!(true);
+        let v = self.dims(vec![d])?;
+        if v["already_held"].is_array() {
+            self.skipped.push(json!({
+                "line": ln,
+                "why": format!("a size of {name} already follows from the walls it shares"),
+            }));
         }
+        Ok(())
     }
 
     /// The three walls of a room against one drawn with lines, which can't hold them.

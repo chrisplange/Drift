@@ -16,6 +16,7 @@ use crate::agent::Session;
 
 type R<T> = Result<T, String>;
 
+mod dims;
 mod label;
 mod place;
 mod plan_layers;
@@ -121,6 +122,15 @@ pub(super) struct Runner<'s> {
     labels: Vec<label::Waiting>,
     /// What trims took off whole shapes, in order.
     trims: Vec<label::Trimmed>,
+    /// The walls that were there before it.
+    walls_before: BTreeSet<drift_core::WallId>,
+    /// The room or wall being drawn, whose sizes are its own.
+    sizing: Option<String>,
+    own_sizes: Vec<dims::OwnSize>,
+    /// The plan's dimensions, which go in once all is drawn, before the labels.
+    dims_later: dims::WaitingDims,
+    /// What the rooms' dimensions take of them, for the labels.
+    dim_bands: Vec<Vec<DVec2>>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
     pub sources: HashMap<usize, String>,
@@ -214,7 +224,11 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             out.extend(b);
             out.extend(at);
         }
-        Stmt::Label { of, .. } | Stmt::Hatch { of, .. } | Stmt::Fill { of, .. } => out.push(of),
+        Stmt::Label { of, .. }
+        | Stmt::Hatch { of, .. }
+        | Stmt::Fill { of, .. }
+        | Stmt::DimRoom { of } => out.push(of),
+        Stmt::DimPlan { .. } => {}
         Stmt::Use { ids, .. } => out.extend(ids),
         Stmt::Trim { what, by, .. } => {
             out.push(what);
@@ -563,6 +577,12 @@ pub(super) fn meant(st: &Stmt) -> String {
                 (None, false) => what,
             }
         }
+        Stmt::DimPlan { sides } if sides.len() < 4 => {
+            let sides: Vec<&str> = sides.iter().map(|s| s.name()).collect();
+            format!("dimension the plan's {} side", sides.join(" and "))
+        }
+        Stmt::DimPlan { .. } => "dimension the plan on every side".to_owned(),
+        Stmt::DimRoom { of } => format!("dimension the width and depth of {of}"),
         Stmt::Label { of, text, .. } => format!("label {of} \"{text}\""),
         Stmt::Text { text, at, .. } => format!("the text \"{text}\" at {}", pos_text(at)),
         Stmt::Hatch { of, pattern, .. } => {
@@ -694,6 +714,7 @@ fn values_arg(values: &[(String, Expr)]) -> Value {
 
 impl<'s> Runner<'s> {
     pub fn new(s: &'s mut Session) -> Self {
+        let walls_before = s.editor.doc.walls().map(|(id, _)| id).collect();
         Self {
             s,
             objs: HashMap::new(),
@@ -708,6 +729,11 @@ impl<'s> Runner<'s> {
             rooms: Vec::new(),
             labels: Vec::new(),
             trims: Vec::new(),
+            walls_before,
+            sizing: None,
+            own_sizes: Vec::new(),
+            dims_later: Default::default(),
+            dim_bands: Vec::new(),
             image: None,
             sources: HashMap::new(),
             trim_areas: HashMap::new(),
@@ -752,7 +778,7 @@ impl<'s> Runner<'s> {
     /// The scale that would suit the drawing, where its own leaves text too small to read.
     pub fn too_small(&self) -> Option<String> {
         let doc = self.doc();
-        let n = super::suiting(self.size(), doc);
+        let n = super::suiting(self.size(), false, doc);
         (n >= 2.0 * doc.draft_style().scale)
             .then(|| drift_core::sheets::scale_label(n, !doc.units().length.is_metric()))
     }
@@ -791,7 +817,9 @@ impl<'s> Runner<'s> {
     }
 
     fn dims(&mut self, dims: Vec<Value>) -> R<Value> {
-        self.exec("add_dimensions", json!({ "dimensions": dims }))
+        let v = self.exec("add_dimensions", json!({ "dimensions": dims }))?;
+        self.note_sizes(&v);
+        Ok(v)
     }
 
     /// A value's text as written or, when that doesn't evaluate, with plain numbers that are
@@ -1246,6 +1274,23 @@ impl<'s> Runner<'s> {
         self.relations(line, vec![json!({ "type": "fix", "point": s(p) })])
     }
 
+    /// Draw dimensions and notes by architectural practice, at the scale the drawing is at.
+    pub fn architectural(&mut self) -> R<()> {
+        let style = self.doc().draft_style();
+        // (Not over a style the user has given it.)
+        let given = drift_core::DraftStyle {
+            scale: 1.0,
+            ..style
+        } != drift_core::DraftStyle::default();
+        if !given {
+            self.exec(
+                "set_scale",
+                json!({ "scale": style.scale, "style": "architectural" }),
+            )?;
+        }
+        Ok(())
+    }
+
     /// The drawing's scale, saying what it does to what was drawn before.
     pub fn scale(&mut self, ln: usize, n: f64, text: &str) -> R<()> {
         let doc = self.doc();
@@ -1269,6 +1314,10 @@ impl<'s> Runner<'s> {
     /// Run a statement. Errors are plain messages; the caller adds the line.
     pub fn statement(&mut self, st: &Statement) -> R<()> {
         self.line = st.line;
+        self.sizing = match &st.stmt {
+            Stmt::Room { name, .. } | Stmt::Wall { name, .. } => Some(name.clone()),
+            _ => None,
+        };
         if matches!(st.stmt, Stmt::Grid { .. }) && st.layer.is_none() && !self.layer_said {
             self.plan_grid(st.line)?;
         }
@@ -1583,6 +1632,8 @@ impl<'s> Runner<'s> {
                 let to = [b.as_ref(), at.as_ref()];
                 self.dimension(*kind, a, to, *dir, value.as_ref(), *reference)?;
             }
+            Stmt::DimPlan { sides } => self.dim_plan(ln, sides)?,
+            Stmt::DimRoom { of } => self.dim_room(ln, of)?,
             Stmt::Label {
                 of,
                 text,

@@ -42,6 +42,8 @@ const INDEXED: usize = 64;
 pub struct Clip {
     rings: Vec<Vec<DVec2>>,
     winding: bool,
+    /// For what is in any of several regions: those, and where they are. (`rings` has them all.)
+    parts: Option<(Vec<Clip>, BoxIndex)>,
     /// Made when first asked for, if there are [`INDEXED`] edges or more.
     index: OnceCell<Edges>,
     /// How many of its edges have been looked at.
@@ -56,6 +58,7 @@ impl std::fmt::Debug for Clip {
         f.debug_struct("Clip")
             .field("rings", &self.rings)
             .field("winding", &self.winding)
+            .field("parts", &self.parts.as_ref().map(|(parts, _)| parts))
             .finish_non_exhaustive()
     }
 }
@@ -118,6 +121,7 @@ impl Clip {
         Clip {
             rings: vec![vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]],
             winding: false,
+            parts: None,
             index: OnceCell::new(),
             looked: Cell::new(0),
             convex: true,
@@ -147,6 +151,41 @@ impl Clip {
         let mut clip = Clip::from_rings(rings)?;
         clip.winding = true;
         Some(clip)
+    }
+
+    /// The region a clipping path makes, by its rule.
+    pub(crate) fn by_rule(subpaths: &[Subpath], rule: FillRule) -> Option<Clip> {
+        match rule {
+            FillRule::EvenOdd => Clip::from_subpaths(subpaths),
+            FillRule::Winding => Clip::from_subpaths_winding(subpaths),
+        }
+    }
+
+    /// What is in any of several regions. `None` if there are none.
+    pub(crate) fn any_of(mut parts: Vec<Clip>) -> Option<Clip> {
+        if parts.len() < 2 {
+            return parts.pop();
+        }
+        // One convex region with the others in it is all of it: fills can be cut to that.
+        let size = |k: &usize| parts[*k].rings.first().map_or(0.0, |r| area(r).abs());
+        let largest = (0..parts.len())
+            .filter(|k| parts[*k].convex)
+            .max_by(|a, b| size(a).total_cmp(&size(b)));
+        let rings: Vec<&[Vec<DVec2>]> = parts.iter().map(|p| &p.rings[..]).collect();
+        if let Some(k) = largest
+            && holds(&rings[k][0], &rings)
+        {
+            return Some(parts.swap_remove(k));
+        }
+        let mut all = Clip::from_rings(parts.iter().flat_map(|p| p.rings.clone()).collect())?;
+        // (Its edges can have the inside on both sides, as by the winding rule.)
+        all.winding = true;
+        let boxes = BoxIndex::new(parts.iter().map(|p| {
+            let (min, max) = p.bounds();
+            Bounds { min, max }
+        }));
+        all.parts = Some((parts, boxes));
+        Some(all)
     }
 
     /// What a path fills, by its rule.
@@ -179,6 +218,7 @@ impl Clip {
         Some(Clip {
             rings,
             winding: false,
+            parts: None,
             index: OnceCell::new(),
             looked: Cell::new(0),
             convex,
@@ -236,6 +276,10 @@ impl Clip {
 
     /// Whether a point is inside: over all the rings together, so one inside a hole is outside.
     pub fn contains(&self, p: DVec2) -> bool {
+        if let Some((parts, boxes)) = &self.parts {
+            let near = boxes.near(&Bounds::from_point(p));
+            return near.into_iter().any(|k| parts[k].contains(p));
+        }
         self.inside(self.turns(p))
     }
 
@@ -385,6 +429,17 @@ impl Clip {
         };
         if points.len() < 3 || !points.iter().all(|p| p.is_finite()) {
             return points.iter().map(|p| self.contains(*p)).collect();
+        }
+        if let Some((parts, boxes)) = &self.parts {
+            let mut inside = vec![false; points.len()];
+            for k in boxes.near(&Bounds {
+                min: first.min(*last),
+                max: first.max(*last),
+            }) {
+                let part = parts[k].contains_along(points);
+                inside.iter_mut().zip(part).for_each(|(i, p)| *i |= p);
+            }
+            return inside;
         }
         let rising = first.y <= last.y;
         let mut change = vec![0; points.len() + 1];
@@ -546,14 +601,18 @@ fn left_of(p: DVec2, a: DVec2, b: DVec2) -> bool {
 /// Whether `outer`, which is among `rings`, is convex and has them all in it, running the same
 /// way round.
 fn holds_rings(outer: &[DVec2], rings: &[Vec<DVec2>]) -> bool {
+    let turn = area(outer).signum();
+    rings.iter().all(|r| area(r).signum() == turn) && is_convex(outer) && holds(outer, &[rings])
+}
+
+/// Whether a convex ring has all of these in it.
+fn holds(outer: &[DVec2], rings: &[&[Vec<DVec2>]]) -> bool {
     /// The most work this is worth: past it the clip is taken as an intricate one.
     const MOST: usize = 1_000_000;
-    let points = rings.iter().map(Vec::len).sum::<usize>();
+    let points = rings.iter().copied().flatten().map(Vec::len).sum::<usize>();
     let turn = area(outer).signum();
     points * outer.len() <= MOST
-        && is_convex(outer)
-        && rings.iter().all(|r| area(r).signum() == turn)
-        && rings.iter().flatten().all(|p| {
+        && rings.iter().copied().flatten().flatten().all(|p| {
             (0..outer.len()).all(|i| {
                 let (a, b) = (outer[i], outer[(i + 1) % outer.len()]);
                 (b - a).perp_dot(*p - a) * turn >= -tolerance::SAME * a.distance(b)
@@ -610,9 +669,11 @@ fn piece(from: DVec2, seg: &Seg, t0: f64, t1: f64) -> (DVec2, Seg) {
     }
 }
 
+/// Whether a ring turns one way all along, and once round (a star turns twice).
 fn is_convex(ring: &[DVec2]) -> bool {
     let n = ring.len();
     let mut sign = 0.0;
+    let mut round = 0.0;
     for i in 0..n {
         let (a, b, c) = (ring[i], ring[(i + 1) % n], ring[(i + 2) % n]);
         let turn = (b - a).perp_dot(c - b);
@@ -624,8 +685,9 @@ fn is_convex(ring: &[DVec2]) -> bool {
         } else if turn.signum() != sign {
             return false;
         }
+        round += turn.atan2((b - a).dot(c - b)).abs();
     }
-    true
+    round < std::f64::consts::TAU * 1.5
 }
 
 /// A stroked subpath's parts inside a clip: whole if it doesn't cross the clip's edges,
@@ -799,7 +861,7 @@ struct Ring {
     inner: Vec<DVec2>,
 }
 
-/// How far beside an edge is looked at/// How far beside an edge is looked at, to tell what is on each side of it (points or
+/// How far beside an edge is looked at, to tell what is on each side of it (points or
 /// millimetres, as the file has it): over the rounding of the coordinates files give, and
 /// under anything seen.
 const BESIDE: f64 = 1e-3;
@@ -1097,6 +1159,59 @@ mod tests {
                 (near(s.start.x), near(s.segs[0].end().x))
             })
             .collect()
+    }
+
+    /// Shapes of boxes on a grid, by either rule, so that edges and corners meet all the time.
+    #[test]
+    fn several_regions_show_what_is_in_any_of_them() {
+        let mut seed = 7_u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from((seed >> 16) % n)
+        };
+        for _ in 0..2000 {
+            let shapes: Vec<(Vec<Subpath>, FillRule)> = (0..1 + next(3) as usize)
+                .map(|_| {
+                    let mut boxes = Vec::new();
+                    for _ in 0..1 + next(3) as usize {
+                        let (x, y) = (next(5), next(5));
+                        let (w, h) = (1.0 + next(4), 1.0 + next(4));
+                        boxes.push(if next(2) == 0.0 {
+                            boxed(x, y, x + w, y + h)
+                        } else {
+                            boxed(x + w, y, x, y + h)
+                        });
+                    }
+                    let winding = next(2) == 0.0;
+                    let rule = [FillRule::EvenOdd, FillRule::Winding][usize::from(winding)];
+                    (boxes, rule)
+                })
+                .collect();
+            let parts = shapes.iter().filter_map(|(s, r)| Clip::by_rule(s, *r));
+            let clip = Rc::new(Clip::any_of(parts.collect()).unwrap());
+            // Boxes round a point, by hand: a turn each way.
+            let turns = |s: &Subpath, p: DVec2| {
+                let (a, b) = (s.start, s.segs[1].end());
+                let within = p.cmpge(a.min(b)).all() && p.cmple(a.max(b)).all();
+                i32::from(within) * if a.x < b.x { 1 } else { -1 }
+            };
+            let shows = |p: DVec2| {
+                shapes.iter().any(|(boxes, rule)| match rule {
+                    FillRule::Winding => boxes.iter().map(|s| turns(s, p)).sum::<i32>() != 0,
+                    FillRule::EvenOdd => boxes.iter().filter(|s| turns(s, p) != 0).count() % 2 == 1,
+                })
+            };
+            for row in 0..9 {
+                let y = f64::from(row) + 0.4;
+                let shown = runs(&clip, y);
+                for column in 0..9 {
+                    let p = v(f64::from(column) + 0.5, y);
+                    assert_eq!(clip.contains(p), shows(p), "{p} {shapes:?}");
+                    let drawn = shown.iter().any(|(a, b)| (*a..*b).contains(&p.x));
+                    assert_eq!(drawn, shows(p), "{p} {shapes:?}");
+                }
+            }
+        }
     }
 
     #[test]

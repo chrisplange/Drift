@@ -48,7 +48,7 @@ def guards(r):
 def corpus_cell(r):
     c = r.get("corpus")
     if c is None:
-        return "not run", False, False
+        return "not run", False, (0, 0)
     by = ", ".join(f"{n} `{l}`" for l, n in c["worse"].items() if n)
     cell = f"{c['newly_failing']} newly fail" + (f" ({by})" if by else "")
     if c["newly_passing"]:

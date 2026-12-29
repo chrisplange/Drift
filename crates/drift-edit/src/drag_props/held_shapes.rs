@@ -628,7 +628,8 @@ fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
 }
 
 /// #377's random census cases 4808 and 5549, pinned (#689): each drag goes on every frame
-/// with its held radius kept.
+/// with its held radius kept, and without the work of settling between the radius and a
+/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 124 and 30).
 #[test]
 fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
     let p = DVec2::new;
@@ -658,6 +659,7 @@ fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
             p(-10.47739235715786, 13.139101467271777),
             4,
             vec![0],
+            200,
         ),
         (
             "5549",
@@ -697,14 +699,18 @@ fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
             p(-5.431260322054451, -2.475357992848023),
             5,
             vec![0],
+            60,
         ),
     ];
-    for (name, sketch, dragged, by, frames, held) in cases {
+    for (name, sketch, dragged, by, frames, held, most) in cases {
         let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
         let ids: Vec<EntityId> = dragged.iter().map(|&c| built.curves[c]).collect();
         let before = radii(&built);
+        let _ = drift_solver::exits::take();
         let run = drag(&mut built, &ids, by, frames).unwrap();
+        let iterations = drift_solver::exits::take().drag_iterations;
         assert_eq!(run.refused, 0, "{name}: a frame was refused");
+        assert!(iterations <= most, "{name}: {iterations} iterations");
         assert!(run.committed, "{name}");
         // (And goes somewhere: a point of it as far as the pointer went, or nearly.)
         let far = run

@@ -725,6 +725,26 @@
    ]
   }
  },
+ "held-radii-early": {
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept"
+   ]
+  }
+ },
+ "held-rows-curvature": {
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept"
+   ]
+  }
+ },
  "landing-passes": {
   "corpus": {
    "drags": 9580,

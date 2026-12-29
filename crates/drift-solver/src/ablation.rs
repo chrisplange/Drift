@@ -43,6 +43,11 @@ pub enum Switch {
     /// A drag's part left with a kept radius off is solved again with its free radii as rows
     /// (`run`).
     HeldRadiiAsRows,
+    /// That solve comes as soon as the first can tell it is settling between a radius and a
+    /// length (`Pass::Leaving`).
+    HeldRadiiEarly,
+    /// Where the rows hold radii, the second stage's steps are Newton's (`newton`).
+    HeldRowsCurvature,
     /// The landing passes (`land`).
     LandingPasses,
     /// A row that holds with next to no gradient left is left out of the step
@@ -157,7 +162,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 65] = [
+    pub const ALL: [Switch; 67] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -171,6 +176,8 @@ impl Switch {
         Switch::RadiiHoldStationary,
         Switch::UnkeptRadiusUnfinished,
         Switch::HeldRadiiAsRows,
+        Switch::HeldRadiiEarly,
+        Switch::HeldRowsCurvature,
         Switch::LandingPasses,
         Switch::NegligibleRows,
         Switch::RowScaling,
@@ -241,6 +248,8 @@ impl Switch {
             Switch::RadiiHoldStationary => "radii-hold-stationary",
             Switch::UnkeptRadiusUnfinished => "unkept-radius-unfinished",
             Switch::HeldRadiiAsRows => "held-radii-as-rows",
+            Switch::HeldRadiiEarly => "held-radii-early",
+            Switch::HeldRowsCurvature => "held-rows-curvature",
             Switch::LandingPasses => "landing-passes",
             Switch::NegligibleRows => "negligible-rows",
             Switch::RowScaling => "row-scaling",

@@ -754,7 +754,8 @@ pub const FOLD_MET: f64 = 1e-9;
 
 /// How many times the iterations of a drag's solve that left a held radius off the solve that
 /// holds its radii as rows may take (see `run`), and the fewest it is allowed. Where the radii
-/// can be held, that solve is the easier of the two: over #377's random census, of 732 such
+/// can be held, that solve is the easier of the two: over #377's random census (in #919,
+/// before its steps were Newton's and the first solve was left off early: #926), of 732 such
 /// solves 636 were kept, in 3 iterations at the median and 35 at the ninetieth percentile,
 /// half the first solve's at the median. The other 96 all ran to this limit with their rows
 /// unmet, creeping towards radii the rows can't hold, and would creep to the cap if let. It
@@ -763,6 +764,22 @@ pub const FOLD_MET: f64 = 1e-9;
 /// same drag went at one size and was split at another).
 const HELD_WORK: usize = 3;
 const HELD_WORK_LEAST: usize = 20;
+
+/// The iterations within which the rows must hold, where a drag's solve is left off early for
+/// one that holds its radii as rows (see [`Pass::Leaving`]). The first solve met the relations,
+/// and the radii are free, so rows that can hold them do within a step or two (census case
+/// 4808); rows that creep are radii that come to a fold (1606 and 5424, whose frames are
+/// refused either way), and the first solve then runs whole. At 3 or 100 no verdict of the
+/// random census's first 6,000 cases changes, only the work.
+const HELD_ROWS_IN: usize = 4;
+
+/// Where the rows hold radii, the second stage's steps are Newton's (see `newton`): the bars
+/// over which the change in the gradient is measured (the curvature is that over the step: a
+/// millionth of the part, five decades above round-off), how much of the gradient a step may
+/// leave (the next takes it up), and the most times a gradient is projected.
+const BEND_STEP: f64 = 1e3;
+const NEWTON_LEFT: f64 = 1e-4;
+const PROJECTIONS: usize = 8;
 
 /// [`MIN_CHANGE`], [`KEEP_SHAPE`] and [`FOLD_MET`] as a solve reads them: themselves, but
 /// where the heuristic ledger's ablation has thrown their switch (test builds with the
@@ -2244,6 +2261,22 @@ fn scaled_norm2(res: &[f64], scales: &[f64]) -> f64 {
     res.iter().zip(scales).map(|(f, s)| (f * s).powi(2)).sum()
 }
 
+/// Which solve of a component [`newton`] runs (see [`run`]).
+#[derive(Clone, Copy)]
+enum Pass {
+    /// The component's rows, and then its kept shapes, to a stop.
+    Whole,
+    /// The same, in a drag's part that keeps a radius and a length or direction, but left off
+    /// ([`ComponentOutcome::left`]) once a step of the second stage is refused with a radius
+    /// off that the free geometry can still change: the shapes can't be met by following
+    /// their linearisation, most often because they can't all be met, and settling how far
+    /// each is left off takes many times the work of holding the radii.
+    Leaving,
+    /// The rows hold radii an earlier solve left off: the most iterations it may take, in
+    /// place of [`MAX_ITERATIONS`], and those within which its rows must hold.
+    Held { cap: usize, rows_in: usize },
+}
+
 struct ComponentOutcome {
     converged: bool,
     iterations: usize,
@@ -2262,6 +2295,9 @@ struct ComponentOutcome {
     /// ended. What `run`'s second solve must leave met: it judges which radii are free with
     /// its new rows in place, and one of these could read there as the rows' to decide.
     free_at_first: Vec<usize>,
+    /// The solve was left off part way for one that holds [`free_radii`](Self::free_radii) as
+    /// rows (see [`Pass::Leaving`]).
+    left: bool,
     /// The length bar it was solved to: the component's, or tighter where the solve made the
     /// part smaller.
     bar: f64,
@@ -2322,13 +2358,24 @@ enum Stop {
 ///
 /// `dragging` is a drag's solve (for the counts, and `fold`). `fold`: a drag's last resort
 /// (see [`SolveOptions::fold`]), where the rows' minimum change comes down as they close, so
-/// a double root of the rows is met rather than stalled a hair from it. `held`: the rows hold
-/// radii a first solve left off (see `run`), with the iterations it may take in place of
-/// [`MAX_ITERATIONS`]; a kept length or direction has given way to
-/// them and is far off; the second stage then isn't settled by how much nearer a step would
-/// bring the shapes, which with a shape that far off leaves the geometry a tenth of a micron
-/// or more from where the shapes are nearest, wherever round-off stopped it (the heavy
-/// matrix's similarity seed 15), but by its other stops. `values` are in the
+/// a double root of the rows is met rather than stalled a hair from it. `pass`: which of a
+/// drag's solves this is (see [`Pass`]).
+///
+/// Where the rows hold radii ([`System::held_rows`]), a kept length or direction has given way
+/// to them and is far off, which the second stage allows for in three ways. It isn't settled
+/// by how much nearer a step would bring the shapes, which with a shape that far off leaves
+/// the geometry a tenth of a micron or more from where the shapes are nearest, wherever
+/// round-off stopped it (the heavy matrix's similarity seed 15), but by its other stops. Its
+/// steps are Newton's, on the shapes' and the rows' own curvature, not only the
+/// Gauss–Newton `GᵀG`: where a length is as near as the rows let it be, its gradient along
+/// them vanishes and `GᵀG` with it, so every Gauss–Newton step was as long as the region
+/// allowed, and was refused until the region had shrunk to the bar: of census case 4808's 719
+/// iterations, 469 (#926). And its gradients are projected until projecting changes nothing:
+/// the share of a gradient the rows take up that one projection leaves is too small to matter
+/// beside most steps, but with a length that far off it was the most of the last ones, and
+/// the way back onto the rows undid it.
+///
+/// `values` are in the
 /// component's frame, `bar` is what its stops are measured against (`bar_now` that bar where
 /// the geometry stands: the bar only ever tightens within a solve), and `shapes` are the kept
 /// shapes over its unknowns ([`reach`]).
@@ -2343,7 +2390,7 @@ fn newton(
     dragging: bool,
     across: f64,
     fold: bool,
-    held: Option<usize>,
+    pass: Pass,
 ) -> ComponentOutcome {
     // (The bar only ever tightens within a solve: see where the rows first hold.)
     let bar = std::cell::Cell::new(bar);
@@ -2429,6 +2476,7 @@ fn newton(
             unkept: false,
             free_radii: Vec::new(),
             free_at_first: Vec::new(),
+            left: false,
             bar: bar.get().length,
         };
     }
@@ -2691,6 +2739,7 @@ fn newton(
                 Some(free) if unkept => (0..free.len()).filter(|&k| free[k]).collect(),
                 _ => Vec::new(),
             },
+            left: false,
             bar: bar.get().length.max(bar.get().floor),
         }
     };
@@ -2704,7 +2753,17 @@ fn newton(
     let stage2 = |_: usize, _: f64| {};
     let mut last_stationary = f64::NAN;
     let mut in_stage2 = false;
-    let cap = held.unwrap_or_else(max_iterations);
+    let held = matches!(pass, Pass::Held { .. });
+    let (cap, rows_in) = match pass {
+        Pass::Held { cap, rows_in } => (cap, rows_in),
+        _ => (max_iterations(), usize::MAX),
+    };
+    // Whether the second stage's steps are Newton's: where the rows hold radii.
+    let curved = dragging
+        && sys
+            .held_rows
+            .is_some_and(|first| comp.rows.iter().any(|&r| r >= first))
+        && !ablation::off(Switch::HeldRowsCurvature);
     for iteration in 0..cap {
         if !res.iter().all(|f| f.is_finite()) || !jac.iter().flatten().all(|(_, g)| g.is_finite()) {
             return finish(Stop::NoStep, iteration, false, wandered, false);
@@ -2920,10 +2979,92 @@ fn newton(
                     r[c] += g * off;
                 }
             }
-            let mut v = once(&r);
+            // (Where the rows hold radii, projected until that changes nothing: see `newton`.)
+            let onto_rows = |r: &[f64]| {
+                let mut v = once(r);
+                if curved {
+                    for _ in 0..PROJECTIONS {
+                        let weighted: Vec<f64> =
+                            v.iter().zip(&mobility).map(|(v, m)| v / m).collect();
+                        let again = once(&weighted);
+                        let change: Vec<f64> = again.iter().zip(&v).map(|(a, v)| a - v).collect();
+                        let settled = moved(&change) <= 1e-6 * moved(&again);
+                        v = again;
+                        if settled {
+                            break;
+                        }
+                    }
+                }
+                v
+            };
+            // The rows' multipliers, where the steps are Newton's: how hard each row holds the
+            // shapes off, which weighs its curvature in the model.
+            let multipliers: Vec<f64> = if curved {
+                let v = once(&r);
+                scaled_jac
+                    .iter()
+                    .zip(&row_scale)
+                    .map(|(row, s)| -s * row.iter().map(|&(c, g)| g * v[c]).sum::<f64>() / mu)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // The gradient of the shapes and of the rows by their multipliers, at `at`, with
+            // the shapes' offsets as they are now: how it changes along a step is what the
+            // shapes' and the rows' curvature adds to `GᵀG`.
+            let bend = |at: &[f64], jac: &[Vec<(usize, f64)>]| {
+                let mut out = vec![0.0; n];
+                for (row, m) in jac.iter().zip(&multipliers) {
+                    for &(c, g) in row {
+                        out[c] += m * g;
+                    }
+                }
+                for (shape, w) in shapes.iter().zip(&shape_weights) {
+                    let (Some((_, off)), Some((gradient, _))) =
+                        (shape.offset(value), shape.offset(|p| at[sys.group_of[p]]))
+                    else {
+                        continue;
+                    };
+                    for (p, g) in shape.params().iter().zip(gradient) {
+                        if let Some(&c) = col_of.get(&sys.group_of[*p]) {
+                            out[c] += w * off * g;
+                        }
+                    }
+                }
+                out
+            };
+            let bend_here = if curved {
+                bend(values, &jac)
+            } else {
+                Vec::new()
+            };
+            // The model's curvature applied to a step: `GᵀG`, and where the rows hold radii
+            // what the bend adds, by how much it changes over [`BEND_STEP`] bars that way.
+            let curvature = |p: &[f64]| {
+                let mut out = curvature(p);
+                let along = moved(p);
+                if curved && along > 0.0 {
+                    let h = BEND_STEP * bar.get().length / along;
+                    let mut at = values.to_vec();
+                    for (g, p) in comp.unknowns.iter().zip(p) {
+                        at[*g] += h * p;
+                    }
+                    let (_, jac_there) = evaluate(sys, &comp.rows, &at, &col_of);
+                    let there = bend(&at, &jac_there);
+                    for (c, out) in out.iter_mut().enumerate() {
+                        if !pinned[c] {
+                            *out += (there[c] - bend_here[c]) / h;
+                        }
+                    }
+                }
+                out
+            };
+            let gradient = r.clone();
+            let mut v = onto_rows(&r);
             let mut rv = dot(&r, &v);
-            // (The stop reads the gradient projected twice; the steps, once.)
-            let stationary = dot(&r, &project(&r));
+            let rv_first = rv;
+            // (The stop reads the gradient projected twice; the steps, once, but as above.)
+            let stationary = if curved { rv } else { dot(&r, &project(&r)) };
             // Stationary: the shapes' projected gradient, in the weighted metric, is below the
             // bar. (Not while a kept radius is off, nor with the fold steps, which finish only
             // where every shape is met: at a fold a shape's gradient vanishes where it can
@@ -2965,6 +3106,11 @@ fn newton(
                 let hp = curvature(&p);
                 let kappa = dot(&p, &hp);
                 if kappa <= 0.0 {
+                    // (Newton's model may curve down. A step begun ends there: what is left of
+                    // its gradient is mostly round-off, and would go to the region's edge.)
+                    if curved && x.iter().any(|x| *x != 0.0) {
+                        break;
+                    }
                     let t = to_edge(&x, &p);
                     x.iter_mut().zip(&p).for_each(|(x, p)| *x += t * p);
                     break;
@@ -2978,17 +3124,22 @@ fn newton(
                 }
                 x = next;
                 r.iter_mut().zip(&hp).for_each(|(r, h)| *r += alpha * h);
-                v = once(&r);
+                v = onto_rows(&r);
                 let rv_next = dot(&r, &v);
-                if rv_next.max(0.0).sqrt() <= bar.get().length {
+                if rv_next.max(0.0).sqrt() <= bar.get().length
+                    || (curved && rv_next <= NEWTON_LEFT * NEWTON_LEFT * rv_first)
+                {
                     break;
                 }
                 let beta = rv_next / rv;
                 p.iter_mut().zip(&v).for_each(|(p, v)| *p = -v + beta * *p);
                 rv = rv_next;
             }
-            // What the step promises: the shapes' linearisation, half their offsets squared.
-            let promised = {
+            // What the step promises: the shapes' linearisation, half their offsets squared
+            // (Newton's model of them, where the rows hold radii).
+            let promised = if curved {
+                -dot(&gradient, &x) - 0.5 * dot(&x, &curvature(&x))
+            } else {
                 let terms: Vec<f64> = soft_terms
                     .iter()
                     .map(|(grad, off)| off + grad.iter().map(|&(c, g)| g * x[c]).sum::<f64>())
@@ -2996,15 +3147,16 @@ fn newton(
                 phi_now - phi(&terms)
             };
             // Settled where the most the step could gain is below the bar squared, or (but
-            // with `fold`, which meets every shape it can, and `held`) where it would bring the shapes'
-            // offsets, as one length, no more than a bar nearer: at a shape the relations hold
-            // off, a step can gain a sliver of a large misfit (more than the bar squared) while
-            // moving the misfit itself by far less than the bar, and the solve would creep on.
+            // with `fold`, which meets every shape it can, and where the rows hold radii) where
+            // it would bring the shapes' offsets, as one length, no more than a bar nearer: at a
+            // shape the relations hold off, a step can gain a sliver of a large misfit (more
+            // than the bar squared) while moving the misfit itself by far less than the bar,
+            // and the solve would creep on.
             let nearer = (2.0 * phi_now).sqrt() - (2.0 * (phi_now - promised).max(0.0)).sqrt();
             if promised <= bar.get().length * bar.get().length
                 || (!fold
                     && !ablation::off(Switch::PreferenceNearerStop)
-                    && held.is_none()
+                    && !(held || curved)
                     && nearer <= bar.get().length)
             {
                 stage2(
@@ -3093,7 +3245,14 @@ fn newton(
                 // promised went somewhere the linearisation says nothing about, and taken, it
                 // would slide geometry along a direction the shapes hardly feel, as far as
                 // round-off had it go.)
-                let gain = (phi_now - phi(&terms)) / promised;
+                // (Where the rows hold radii, less what the rows being off within their bars
+                // gives the shapes: with a length far off that is more than a last step gains.)
+                let on_rows = |res: &[f64]| dot(res, &multipliers);
+                let gain = if curved {
+                    (phi_now + on_rows(&res) - phi(&terms) - on_rows(&evaluated.0.0)) / promised
+                } else {
+                    (phi_now - phi(&terms)) / promised
+                };
                 let kept = if ablation::off(Switch::PreferenceQuarterGain) {
                     gain > 0.0
                 } else {
@@ -3112,7 +3271,19 @@ fn newton(
                     jac = trial_jac;
                     own = trial_own;
                 }
-                None => radius = stepped / 4.0,
+                None => {
+                    radius = stepped / 4.0;
+                    // (Not where a radius left off has come to a fold: see `still_free`.)
+                    if matches!(pass, Pass::Leaving) {
+                        note_free_at_the_end(values);
+                        if unkept(&free_radius, values) && !still_free.borrow().is_empty() {
+                            return ComponentOutcome {
+                                left: true,
+                                ..finish(Stop::Settled, iteration + 1, true, wandered, true)
+                            };
+                        }
+                    }
+                }
             }
             if radius <= bar.get().length {
                 stage2(4, stationary);
@@ -3134,6 +3305,9 @@ fn newton(
         }
 
         // The first stage: the relations.
+        if iteration >= rows_in {
+            return finish(Stop::Cap, iteration, false, wandered, false);
+        }
         normal.clear();
         let mut rhs = vec![Dd::default(); n];
         for (row, f) in scaled_jac.iter().zip(&scaled_res) {
@@ -3589,18 +3763,89 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             } else {
                 Vec::new()
             };
-            let mut outcome = newton(
-                sys,
-                comp,
-                shapes,
-                &mut values,
-                bar,
-                &|values| bar_at(sys, values),
-                dragging,
-                across,
-                options.fold,
-                None,
-            );
+            // The part solved again from where it began, with the radii `first` left free
+            // (`ComponentOutcome::free_radii`) as rows: how that ended, and whether it is kept,
+            // its rows then staying in the system. Kept where it converged with no radius off,
+            // and every radius of `ComponentOutcome::free_at_first` met too.
+            let hold = |sys: &mut System, values: &mut [f64], first: &ComponentOutcome, rows_in| {
+                let (rows_before, held_before) = (sys.rows.len(), sys.held_rows);
+                for &k in &first.free_radii {
+                    let (length, value) = match sys.keep[shapes[k]] {
+                        Shape::Distance(points, value) => (Length::Points(points), value),
+                        Shape::Radius(radius, value) => (Length::Param(radius), value),
+                        Shape::Direction(..) => continue,
+                    };
+                    let owner = length.params().first().map(|&p| sys.params[p].entity());
+                    sys.rows.push(system::Row {
+                        equation: Equation::LengthValue { length, value },
+                        source: None,
+                        owner,
+                    });
+                }
+                sys.held_rows.get_or_insert(rows_before);
+                let held = Component {
+                    unknowns: comp.unknowns.clone(),
+                    rows: comp
+                        .rows
+                        .iter()
+                        .copied()
+                        .chain(rows_before..sys.rows.len())
+                        .collect(),
+                };
+                for (&g, v) in comp.unknowns.iter().zip(&entry) {
+                    values[g] = *v;
+                }
+                // (With the work the first solve took, [`HELD_WORK`] times over: see there.)
+                let cap = (HELD_WORK * first.iterations)
+                    .max(HELD_WORK_LEAST)
+                    .min(max_iterations());
+                let again = newton(
+                    sys,
+                    &held,
+                    shapes,
+                    values,
+                    bar,
+                    &|values| bar_at(sys, values),
+                    dragging,
+                    across,
+                    options.fold,
+                    Pass::Held { cap, rows_in },
+                );
+                let all_met = first.free_at_first.iter().all(|&k| {
+                    let shape = &sys.keep[shapes[k]];
+                    let value = |p: usize| values[sys.group_of[p]];
+                    shape
+                        .offset(value)
+                        .is_none_or(|(_, off)| off.abs() <= met_within(shape, value, again.bar))
+                });
+                let kept = again.converged && !again.unkept && all_met;
+                if !kept {
+                    sys.rows.truncate(rows_before);
+                    sys.held_rows = held_before;
+                }
+                // (Both solves' iterations count, kept or not: they are the work a frame
+                // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
+                let outcome = ComponentOutcome {
+                    iterations: first.iterations + again.iterations,
+                    wandered: again.wandered.max(first.wandered),
+                    ..again
+                };
+                (outcome, kept)
+            };
+            let solve = |sys: &System, values: &mut [f64], pass| {
+                newton(
+                    sys,
+                    comp,
+                    shapes,
+                    values,
+                    bar,
+                    &|values| bar_at(sys, values),
+                    dragging,
+                    across,
+                    options.fold,
+                    pass,
+                )
+            };
             // A drag's kept radii are held, and its kept lengths and directions only
             // preferred, but the second stage weighs them alike: where the move leaves no way
             // to keep both (a hanging line whose middle is dragged from the centre of a held
@@ -3626,81 +3871,45 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             // free-move seeds 6 and 17, but where such a drag rested turned on round-off
             // (similarity seed 6, by up to 4 mm), one jumped a hundred times the pointer's
             // move in a frame, and one that stops either way took four times the solves.)
-            let weighed = shapes.iter().any(|&k| k >= sys.radii_kept);
-            if outcome.unkept
-                && weighed
-                && !outcome.free_radii.is_empty()
-                && dragging
-                && !ablation::off(Switch::HeldRadiiAsRows)
-            {
-                let first: Vec<f64> = comp.unknowns.iter().map(|&g| values[g]).collect();
-                let rows_before = sys.rows.len();
-                for &k in &outcome.free_radii {
-                    let (length, value) = match sys.keep[shapes[k]] {
-                        Shape::Distance(points, value) => (Length::Points(points), value),
-                        Shape::Radius(radius, value) => (Length::Param(radius), value),
-                        Shape::Direction(..) => continue,
-                    };
-                    let owner = length.params().first().map(|&p| sys.params[p].entity());
-                    sys.rows.push(system::Row {
-                        equation: Equation::LengthValue { length, value },
-                        source: None,
-                        owner,
-                    });
-                }
-                let held = Component {
-                    unknowns: comp.unknowns.clone(),
-                    rows: comp
-                        .rows
-                        .iter()
-                        .copied()
-                        .chain(rows_before..sys.rows.len())
-                        .collect(),
+            // Where the first solve can tell early that it is settling between them
+            // ([`Pass::Leaving`]), it is left off there for the one that holds the radii, whose
+            // rows must then hold within a few iterations ([`HELD_ROWS_IN`]); where they don't,
+            // it runs whole after all, and is judged as above.
+            let weighed = dragging
+                && shapes.iter().any(|&k| k >= sys.radii_kept)
+                && !ablation::off(Switch::HeldRadiiAsRows);
+            let early = weighed
+                && shapes.iter().any(|&k| k < sys.radii_kept)
+                && !ablation::off(Switch::HeldRadiiEarly)
+                && !ablation::off(Switch::UnkeptRadiusUnfinished);
+            let pass = if early { Pass::Leaving } else { Pass::Whole };
+            let mut outcome = solve(sys, &mut values, pass);
+            if outcome.left {
+                let (held, kept) = hold(sys, &mut values, &outcome, HELD_ROWS_IN);
+                outcome = if kept {
+                    held
+                } else {
+                    for (&g, v) in comp.unknowns.iter().zip(&entry) {
+                        values[g] = *v;
+                    }
+                    let whole = solve(sys, &mut values, Pass::Whole);
+                    ComponentOutcome {
+                        iterations: held.iterations + whole.iterations,
+                        ..whole
+                    }
                 };
-                for (&g, v) in comp.unknowns.iter().zip(&entry) {
-                    values[g] = *v;
-                }
-                // (With the work the first solve took, [`HELD_WORK`] times over: see there.)
-                let allowed = (HELD_WORK * outcome.iterations)
-                    .max(HELD_WORK_LEAST)
-                    .min(max_iterations());
-                let again = newton(
-                    sys,
-                    &held,
-                    shapes,
-                    &mut values,
-                    bar,
-                    &|values| bar_at(sys, values),
-                    dragging,
-                    across,
-                    options.fold,
-                    Some(allowed),
-                );
-                // (Both solves' iterations count, kept or not: they are the work a frame
-                // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
-                let iterations = outcome.iterations + again.iterations;
-                // (Every radius that was free in the first solve is met, too: see
-                // `ComponentOutcome::free_at_first`.)
-                let all_met = outcome.free_at_first.iter().all(|&k| {
-                    let shape = &sys.keep[shapes[k]];
-                    let value = |p: usize| values[sys.group_of[p]];
-                    shape
-                        .offset(value)
-                        .is_none_or(|(_, off)| off.abs() <= met_within(shape, value, again.bar))
-                });
-                if again.converged && !again.unkept && all_met {
+            }
+            if outcome.unkept && weighed && !outcome.free_radii.is_empty() {
+                let first: Vec<f64> = comp.unknowns.iter().map(|&g| values[g]).collect();
+                let (held, kept) = hold(sys, &mut values, &outcome, usize::MAX);
+                if kept {
                     // (Its rows stay in the system, on purpose: the landing passes solve
                     // the part again, and hold the radii as it did. Nothing else reads them:
                     // a drag's solve asks for no analysis, and the next solve builds its own
                     // system.)
-                    outcome = ComponentOutcome {
-                        iterations,
-                        wandered: again.wandered.max(outcome.wandered),
-                        ..again
-                    };
+                    outcome = held;
                 } else {
-                    outcome.iterations = iterations;
-                    sys.rows.truncate(rows_before);
+                    outcome.iterations = held.iterations;
                     for (&g, v) in comp.unknowns.iter().zip(&first) {
                         values[g] = *v;
                     }

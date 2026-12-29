@@ -2,6 +2,7 @@
 //! turns that go through the solver.
 
 use super::*;
+use crate::walls::TeedEnd;
 
 /// What a line's length weighs in an edit's solve against its direction and the arcs' radii,
 /// where they can't all be met (see [`Editor::kept_shapes`]): a line keeps its direction
@@ -1206,7 +1207,9 @@ impl Editor {
     ///
     /// Horizontal / vertical relations and dimensions entirely within the rotated set are
     /// lifted (they can't hold at an arbitrary angle) and returned, so a quarter-turn can put
-    /// them back; fixed points are re-fixed where they land. Returns false if the solve
+    /// them back; fixed points are re-fixed where they land. Where only one of two T-joined
+    /// walls turns, it stays where the turn puts it: the other, if it is the one that ends
+    /// there, stretches to reach it, and if not they part (#985). Returns false if the solve
     /// conflicts.
     pub fn rotate_geometry(
         &mut self,
@@ -1219,9 +1222,12 @@ impl Editor {
         let turn = |p: DVec2| pivot + rotor.rotate(p - pivot);
         let inside: BTreeSet<EntityId> =
             ids.iter().copied().chain(points.iter().copied()).collect();
-        // Only what's connected to the turned geometry is solved (worked out before any
-        // relations are lifted, so it's the same every move).
-        let seeds: Vec<EntityId> = inside.iter().copied().collect();
+        // Only what's connected to the turned geometry, and to the walls that end on it, is
+        // solved (worked out before any relations are lifted, so it's the same every move).
+        let teed = self.tees_parted_by(points);
+        let mut seeds: Vec<EntityId> = inside.iter().copied().collect();
+        let ends = teed.iter().map(|t| t.point);
+        seeds.extend(ends.filter(|p| !inside.contains(p)));
         let scope = self.drag_scope(&seeds);
         let locked = self.held_points(&scope);
         let internal: Vec<(ConstraintId, Constraint)> = self
@@ -1281,11 +1287,53 @@ impl Editor {
         }
         self.put_back(&locked);
         let dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
-        let report = self.solve_in(&dragged, scope.clone());
-        let ok = !self.new_conflicts(&report);
+        let held = |p: EntityId| is_locked(p) || !scope.contains(&p);
+        let ok = self.solve_turned(points, &dragged, &teed, held, &scope) || {
+            let report = self.solve_in(&dragged, scope.clone());
+            !self.new_conflicts(&report)
+        };
         self.index.update_moved(&self.doc, scope.iter().copied());
         self.carry_hatches();
         (ok, removed)
+    }
+
+    /// Solve `scope` with `points` turned, keeping them where they are, and the `teed` ends of
+    /// walls with them (see [`follow_turned_hosts`](Self::follow_turned_hosts)). False, with
+    /// all as it was, where that conflicts: a wall kept square to the one it ends on, say, when
+    /// only one of them turned.
+    fn solve_turned(
+        &mut self,
+        points: &BTreeSet<EntityId>,
+        dragged: &[Param],
+        teed: &[TeedEnd],
+        held: impl Fn(EntityId) -> bool,
+        scope: &std::rc::Rc<HashSet<EntityId>>,
+    ) -> bool {
+        if teed.is_empty() {
+            return false;
+        }
+        let start = self.geometry_of(scope);
+        let walls: Vec<_> = teed
+            .iter()
+            .filter_map(|t| Some((t.wall, self.doc.wall(t.wall)?.clone())))
+            .collect();
+        let brought = self.follow_turned_hosts(teed, points, held);
+        let options = SolveOptions {
+            dragged: dragged.to_vec(),
+            carried: brought.into_iter().flat_map(Param::point).collect(),
+            scope: Some(scope.clone()),
+            lowering: self.lowering(),
+            ..Default::default()
+        };
+        let report = drift_solver::solve(&mut self.doc, &options);
+        if !self.new_conflicts(&report) {
+            return true;
+        }
+        self.restore_geometry(&start);
+        for (id, wall) in walls {
+            let _ = self.doc.set_wall(id, wall);
+        }
+        false
     }
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by

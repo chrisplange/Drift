@@ -1165,6 +1165,121 @@ impl Editor {
         }
     }
 
+    /// The teed ends a turn of `points` parts from their hosts: each end, which end of which
+    /// wall it is, that turns while its host doesn't, or stays while (some of) its host turns.
+    pub(crate) fn tees_parted_by(&self, points: &BTreeSet<EntityId>) -> Vec<TeedEnd> {
+        // Whether a wall has a centreline point that turns (or one that doesn't).
+        let has = |w: &Wall, turns: bool| {
+            let curves = self.doc.path(w.centre).map_or(&[][..], |c| &c.curves);
+            let mut on = curves.iter().filter_map(|c| self.doc.get(*c));
+            on.any(|e| e.kind.points().any(|p| points.contains(&p) == turns))
+        };
+        let mut out = Vec::new();
+        for (wall, w) in self.doc.walls() {
+            for (which, end) in w.ends.iter().enumerate() {
+                let Some((host, _)) = end.tee.filter(|_| end.join) else {
+                    continue;
+                };
+                // (Most of a plan is far from what turns: asked first, on every frame.)
+                if let Some(host) = self.doc.wall(host)
+                    && (has(w, true) || has(host, true))
+                    && let Some(point) = self.run_end_point(w, which)
+                    && has(host, !points.contains(&point))
+                {
+                    out.push(TeedEnd { wall, which, point });
+                }
+            }
+        }
+        out
+    }
+
+    /// Settle the teed `ends` a turn of `points` [parts](Self::tees_parted_by) from their hosts,
+    /// once the turned points are where the turn puts them and before anything is solved: what
+    /// is turned stays there, and the other wall comes to it (#985). An end whose host turned
+    /// goes to the nearest place on it, and is given back, for the solve to keep there; one that
+    /// turned away from its host lets go of it. This is what a commit does with walls no
+    /// relations hold ([`follow_tees`](Self::follow_tees)). It can't be left to the commit where
+    /// they do: its solve comes first, holds the end on its host's line, and knows nothing of
+    /// which of the two was turned.
+    ///
+    /// An end that is `held`, or that [relations hold](Self::end_is_held), is left for the solve
+    /// to bring.
+    pub(crate) fn follow_turned_hosts(
+        &mut self,
+        ends: &[TeedEnd],
+        points: &BTreeSet<EntityId>,
+        held: impl Fn(EntityId) -> bool,
+    ) -> Vec<EntityId> {
+        let snap = drift_geom::walls::regen::snap(&self.doc);
+        let mut brought = Vec::new();
+        for &TeedEnd { wall, which, point } in ends {
+            let Some(mut changed) = self.doc.wall(wall).cloned() else {
+                continue;
+            };
+            let Some((id, host)) = changed.ends[which]
+                .tee
+                .and_then(|(h, _)| Some((h, self.doc.wall(h)?)))
+            else {
+                continue;
+            };
+            let (Ok(at), Ok((segs, run, closed))) = (
+                self.doc.point(point),
+                drift_geom::walls::regen::centreline(&self.doc, host),
+            ) else {
+                continue;
+            };
+            let on = |s: &drift_geom::walls::Seg| s.at(s.param(at).clamp(0.0, s.length()));
+            let nearest = segs
+                .iter()
+                .map(on)
+                .enumerate()
+                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+            let Some((seg, to)) = nearest else {
+                continue;
+            };
+            if points.contains(&point) {
+                if to.distance(at) > host.thickness / 2.0 + snap {
+                    changed.ends[which].tee = None;
+                    let _ = self.doc.set_wall(wall, changed);
+                }
+                continue;
+            }
+            if held(point) || self.end_is_held(point) {
+                continue;
+            }
+            // (Near a free end of the run they make a corner, which would take that end back to
+            // where this one is: it goes to the run's end instead.)
+            let corner = changed.thickness / 2.0 + host.thickness + snap;
+            let free = [run.first(), run.last()]
+                .into_iter()
+                .zip(&host.ends)
+                .filter(|(_, end)| !closed && end.join)
+                .filter_map(|(p, _)| p.filter(|p| self.doc.users_of(**p).count() == 1))
+                .filter_map(|p| self.doc.point(*p).ok())
+                .filter(|end| end.distance(to) <= corner)
+                .min_by(|a, b| a.distance(to).total_cmp(&b.distance(to)));
+            changed.ends[which].tee = Some((id, seg as u16));
+            let _ = self.doc.set_wall(wall, changed);
+            let _ = self.doc.set_point(point, free.unwrap_or(to));
+            brought.push(point);
+        }
+        brought
+    }
+
+    /// Whether a driving relation names point `p` (a Fix, a dimension from it), or holds more of
+    /// a curve that ends there than its direction: the curve can't just stretch to take `p`
+    /// elsewhere.
+    fn end_is_held(&self, p: EntityId) -> bool {
+        let driving = |of: EntityId| {
+            self.doc
+                .constraints_on(of)
+                .filter(|c| !self.doc.is_driven(*c))
+                .filter_map(|c| self.doc.constraint(c))
+        };
+        driving(p).next().is_some()
+            || (self.doc.users_of(p)).any(|curve| driving(curve).any(|c| !slide_keeps(c, curve)))
+    }
+
     /// The centreline point at a run's start (0) or end (1); None for a closed run.
     fn run_end_point(&self, wall: &Wall, which: usize) -> Option<EntityId> {
         let (_, points, closed) = drift_geom::walls::regen::centreline(&self.doc, wall).ok()?;
@@ -2496,6 +2611,14 @@ pub(crate) struct WallFillFound {
     holes: Vec<drift_core::PathId>,
     uses: std::collections::HashSet<EntityId>,
     region: Option<drift_geom::regions::Region>,
+}
+
+/// An end of a wall that tees into another: which end of which wall, and its centreline point.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TeedEnd {
+    pub wall: WallId,
+    pub which: usize,
+    pub point: EntityId,
 }
 
 /// What holds geometry where a solve put it, beyond the stored relations, for a join made

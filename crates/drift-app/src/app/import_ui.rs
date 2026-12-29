@@ -4,7 +4,8 @@
 //! and whether edges that only bound a fill print), then the import and its report.
 //!
 //! An Illustrator file is read through the PDF copy of its artwork that Illustrator saves in
-//! it (its own data is private), one page an artboard; one in the PostScript form
+//! it, one page an artboard, or from Illustrator's own data where it has none
+//! ([`drift_io::pdf_import`]); one in the PostScript form
 //! (Illustrator 8 and earlier, and what other programs export) is read as it is
 //! ([`drift_io::ai`]).
 

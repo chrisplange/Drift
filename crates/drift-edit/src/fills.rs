@@ -246,7 +246,7 @@ impl UncrossedFound {
 }
 
 /// A point a shape is placed by: where a move of it shows.
-fn anchor(shape: &Shape) -> DVec2 {
+pub(crate) fn anchor(shape: &Shape) -> DVec2 {
     match *shape {
         Shape::Point(p) => p,
         Shape::Line { a, .. } => a,
@@ -633,6 +633,8 @@ struct TransactionMoves<'a> {
     /// How far everything touched moved, if it all moved as one (and not by nothing): then
     /// nothing touched moved otherwise.
     common: Option<DVec2>,
+    /// ...and every point of the drawing was touched: everything in it moved so.
+    all: bool,
     /// ...and moved every point a curve the index has uses: everything a fill's look round
     /// it finds moved with any fill (points on no such curve are passed by).
     everything: bool,
@@ -641,16 +643,16 @@ struct TransactionMoves<'a> {
 impl<'a> TransactionMoves<'a> {
     fn of(ed: &'a Editor) -> Self {
         // (In id order, and so the points.)
-        let touched = ed.doc.entities_touched_in_transaction();
-        let mut points: Vec<(EntityId, Option<DVec2>)> = Vec::with_capacity(touched.len());
+        let before = ed.doc.entities_before_in_transaction();
+        let mut points: Vec<(EntityId, Option<DVec2>)> = Vec::with_capacity(before.len());
         // Whether everything touched moved as one (`common`, to well within rounding): every
         // touched point by it, every touched curve unchanged with all its points touched.
         // Then nothing touched moved otherwise.
         let mut common: Option<DVec2> = None;
         let mut as_one = true;
-        for &e in &touched {
+        for &(e, was) in &before {
             if let Ok(now) = ed.doc.point(e) {
-                let was = match ed.doc.entity_before_transaction(e).map(|e| e.kind) {
+                let was = match was.map(|e| e.kind) {
                     Some(drift_core::EntityKind::Point(p)) => Some(p),
                     _ => None,
                 };
@@ -666,7 +668,7 @@ impl<'a> TransactionMoves<'a> {
                 }
             } else if as_one {
                 as_one = ed.doc.get(e).is_some_and(|entity| {
-                    ed.doc.entity_before_transaction(e).map(|b| b.kind) == Some(entity.kind)
+                    was.map(|b| b.kind) == Some(entity.kind)
                         && entity
                             .kind
                             .points()
@@ -681,8 +683,10 @@ impl<'a> TransactionMoves<'a> {
         // it ([`carried`](Self::carried)) finds moved with any fill. (It passes by points on
         // no such curve: a loose point, or the end of a curve on a hidden layer, which a move
         // of all that shows leaves where it was.)
+        let all = common.is_some()
+            && points.len() == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count();
         let everything = common.is_some()
-            && (points.len() == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count()
+            && (all
                 || ed.doc.iter().all(|(id, e)| {
                     e.kind.is_point()
                         || ed.index.shape(id).is_none()
@@ -690,9 +694,10 @@ impl<'a> TransactionMoves<'a> {
                 }));
         Self {
             ed,
-            touched,
+            touched: before.into_iter().map(|(e, _)| e).collect(),
             points,
             common,
+            all,
             everything,
         }
     }
@@ -799,7 +804,9 @@ impl<'a> TransactionMoves<'a> {
             .curves
             .first()
             .and_then(|&c| self.offset_of(c, size))?;
-        if offset == DVec2::ZERO || !shape.curves.iter().all(|&c| self.moved_as(c, offset, size)) {
+        // (Everything in the drawing moved so: its other curves needn't be asked.)
+        let moved = |c| self.all || self.moved_as(c, offset, size);
+        if offset == DVec2::ZERO || !shape.curves.iter().all(|&c| moved(c)) {
             return None;
         }
         let pad = drift_core::tolerance::same(size + offset.abs().max_element());
@@ -3759,19 +3766,28 @@ pub struct MeshCache {
     frame: u64,
     /// How many tessellations were made (tests).
     made: usize,
+    /// How many of the meshes a move carried may still be made afresh this frame.
+    afresh: usize,
 }
+
+/// Meshes a move carried that are made afresh a frame once it has landed: a move of thousands
+/// of fills made them all in the frame it was let go in, the longest wait of the move (#253).
+const AFRESH_A_FRAME: usize = 64;
 
 struct KeptMesh {
     region: Region,
     mesh: Mesh,
+    /// The area where a move left it, and `mesh` moved there, until it is made afresh: always
+    /// from the one that was tessellated, so rounding doesn't add up from move to move.
+    moved: Option<(Region, Mesh)>,
     frame: u64,
 }
 
 impl MeshCache {
-    /// `id`'s mesh for `region`. While `moving` (a move in progress), an area that is the
-    /// one it was made from moved by one offset takes that mesh moved by the offset (#253):
-    /// the same as tessellating it again to rounding, and tessellated afresh once the move
-    /// lands.
+    /// `id`'s mesh for `region`. An area that is the one it was made from moved by one offset
+    /// takes that mesh moved by the offset (#253), the same as tessellating it again to
+    /// rounding, while `moving` (a move in progress). Once the move has landed it is tessellated
+    /// afresh, so many a frame ([`AFRESH_A_FRAME`]); the others stay moved until their turn.
     fn get(&mut self, id: MeshKey, region: &Region, moving: bool) -> Mesh {
         let frame = self.frame;
         if let Some(kept) = self.meshes.get_mut(&id) {
@@ -3779,18 +3795,34 @@ impl MeshCache {
             if kept.region == *region {
                 return kept.mesh.clone();
             }
-            if moving && let Some(d) = translation_of(&kept.region, region) {
+            let moved = moving || self.afresh == 0;
+            if moved
+                && let Some((at, mesh)) = &kept.moved
+                && *at == *region
+            {
+                return mesh.clone();
+            }
+            // (Landed, it may stay a while: held closer than a move that is over in a moment.)
+            let most = if moving { f64::INFINITY } else { MESH_OFF };
+            if moved && let Some(d) = translation_of(&kept.region, region, most) {
                 let (vertices, indices) = &*kept.mesh;
-                return Rc::new((vertices.iter().map(|p| *p + d).collect(), indices.clone()));
+                let mesh: Mesh =
+                    Rc::new((vertices.iter().map(|p| *p + d).collect(), indices.clone()));
+                if !moving {
+                    kept.moved = Some((region.clone(), mesh.clone()));
+                }
+                return mesh;
             }
         }
         let mesh = tessellate_fill(region);
         self.made += 1;
+        self.afresh = self.afresh.saturating_sub(1);
         self.meshes.insert(
             id,
             KeptMesh {
                 region: region.clone(),
                 mesh: mesh.clone(),
+                moved: None,
                 frame,
             },
         );
@@ -3805,6 +3837,7 @@ impl MeshCache {
     /// Begin a frame's lookups.
     fn begin(&mut self) {
         self.frame += 1;
+        self.afresh = AFRESH_A_FRAME;
     }
 
     /// `id` is still in the drawing (drawn this frame or not: hidden or out of view).
@@ -3837,9 +3870,14 @@ fn tessellate_fill(region: &Region) -> Mesh {
     Rc::new(tessellate(region, drift_core::tolerance::FLATTEN_MM).unwrap_or_default())
 }
 
+/// How far a point of a landed area may be off the mesh moved to it: a thousandth of what a
+/// tessellation is off its curves.
+const MESH_OFF: f64 = drift_core::tolerance::FLATTEN_MM * 1e-3;
+
 /// The offset `now` is `was` moved by, if it is exactly that: the same edges (lines, and
-/// arcs of the same radius and angles) with every point moved by one offset, to rounding.
-fn translation_of(was: &Region, now: &Region) -> Option<DVec2> {
+/// arcs of the same radius and angles) with every point moved by one offset, to rounding
+/// and to `most`.
+fn translation_of(was: &Region, now: &Region, most: f64) -> Option<DVec2> {
     use drift_geom::regions::{Edge, Loop};
     fn start(e: &Edge) -> DVec2 {
         match *e {
@@ -3850,7 +3888,8 @@ fn translation_of(was: &Region, now: &Region) -> Option<DVec2> {
     let d = start(was.outer.edges.first()?) - start(now.outer.edges.first()?);
     let d = -d;
     let near = |a: DVec2, b: DVec2| {
-        a.distance(b) <= 1e-9 * a.abs().max_element().max(b.abs().max_element()).max(1.0)
+        let size = a.abs().max_element().max(b.abs().max_element()).max(1.0);
+        a.distance(b) <= (1e-9 * size).min(most)
     };
     let same = |a: &Loop, b: &Loop| {
         a.edges.len() == b.edges.len()

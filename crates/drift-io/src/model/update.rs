@@ -21,6 +21,9 @@ pub struct ModelFile {
     /// Its name, without its folder.
     pub name: String,
     pub hash: u64,
+    /// Where it is from the drawing's folder ([`ModelSource::relative`]): "" where that isn't
+    /// known.
+    pub relative: String,
 }
 
 impl ModelFile {
@@ -28,6 +31,21 @@ impl ModelFile {
         Self {
             name: name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned(),
             hash: BlockLink::sum_of(bytes),
+            relative: String::new(),
+        }
+    }
+
+    /// The same, read from a file that is `relative` from the drawing's folder.
+    pub fn at(mut self, relative: &str) -> Self {
+        self.relative = relative.to_owned();
+        self
+    }
+
+    /// Where a record's file is from now on: here, or where `old` had it if this one doesn't say.
+    pub(crate) fn place(&self, old: Option<&ModelSource>) -> String {
+        match old {
+            Some(old) if self.relative.is_empty() => old.relative.clone(),
+            _ => self.relative.clone(),
         }
     }
 }
@@ -113,9 +131,11 @@ impl Model {
             }
         });
         let views = views.collect();
+        let relative = file.place(None);
         let source = ModelSource {
             file: file.name.clone(),
             hash: file.hash,
+            relative,
             unit_mm: options.unit_mm,
             turn: options.turn.axes(),
             middle: set.frame.middle,
@@ -175,9 +195,11 @@ impl Model {
         let near = (old.size.length().max(posed.across) * SAME_PLACE).max(1e-9);
         let laid = self.laid(old, &posed, &options, near);
         let recentered = laid.recentered;
+        let relative = file.place(Some(old));
         let mut source = ModelSource {
             file: file.name.clone(),
             hash: file.hash,
+            relative,
             unit_mm,
             turn: old.turn,
             middle: old.middle * old.unit_mm / unit_mm,

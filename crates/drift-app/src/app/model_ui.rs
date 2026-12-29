@@ -1030,7 +1030,7 @@ impl DriftApp {
                 let (lo, hi) = model.mesh.bounds();
                 let longest = (hi - lo).max_element();
                 let from = ModelFrom {
-                    file: Some(ModelFile::new(name, bytes)),
+                    file: Some(self.located_file(ModelFile::new(name, bytes), path.as_ref())),
                     path,
                     unit_mm: starting_unit(longest, blender, self.model_unit),
                     blender,

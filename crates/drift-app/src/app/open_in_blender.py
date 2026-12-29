@@ -3,7 +3,8 @@
 
 Blender gets this text as it is, with --python-expr. What Drift says comes after "--", and is read
 from there and never made part of the code: the link file, then ``addon=`` with Drift's own add-on as
-a file to install, and ``wants-model`` where Drift draws views from the model.
+a file to install, ``wants-model`` where Drift draws views from the model, and ``drift=`` with the
+Drift that is asking, for the add-on's Open in Drift to start.
 """
 
 
@@ -26,6 +27,7 @@ def open_from_drift():
     path = said[0]
     ours = next((a[len("addon=") :] for a in said[1:] if a.startswith("addon=")), None)
     wants_model = "wants-model" in said[1:]
+    drift = next((a[len("drift=") :] for a in said[1:] if a.startswith("drift=")), None)
     install = [
         "Download the drift_profiles zip of your version of Drift, and install it here:",
         "Edit → Preferences → Get Extensions → Install from Disk, in the menu at the top right.",
@@ -214,9 +216,23 @@ def open_from_drift():
             bpy.app.timers.register(when_shown, first_interval=0.1)
             return {"FINISHED"}
 
+    def remember_drift():
+        """Note which Drift this is, among Blender's settings: see the add-on's ``source``."""
+        import json
+
+        if not drift or not os.path.isabs(drift):
+            return
+        try:
+            note = os.path.join(bpy.utils.user_resource("CONFIG"), "drift.json")
+            with open(note, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({"program": drift}, f)
+        except (OSError, TypeError):
+            pass
+
     asked = []
 
     def run():
+        remember_drift()
         # Nothing is installed without a yes, asked for once: after a no nothing more is done, and
         # where installing fails the message says how to do it by hand. (Without a window there is
         # nobody to ask, and nobody but a test to have started it so.)

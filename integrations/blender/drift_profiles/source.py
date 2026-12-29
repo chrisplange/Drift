@@ -178,6 +178,27 @@ def stop_beat():
             pass
 
 
+#: Where Drift says which program it is, when it opens a drawing here: Open in Drift starts that.
+DRIFT_NOTE = "drift.json"
+
+
+def drift_note():
+    """The file Drift's word is kept in, among this Blender's settings."""
+    return os.path.join(bpy.utils.user_resource("CONFIG"), DRIFT_NOTE)
+
+
+def drift_program():
+    """The Drift that last opened a drawing in this Blender: its program, if it is still there."""
+    try:
+        with open(drift_note(), encoding="utf-8") as f:
+            program = json.load(f).get("program")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(program, str) and os.path.isabs(program) and os.path.isfile(program):
+        return program
+    return None
+
+
 def remember_blend(links, blend):
     """The .blend at ``blend`` was saved with plans that follow the link files ``links``: say so
     beside each drawing (``Plan.drift-blend.json``), for Drift to open this .blend again and not a

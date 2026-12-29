@@ -80,6 +80,7 @@ fn every_menu_item_comes_from_the_registry() {
         "Arrange",
         "Join",
         "Combine",
+        "Edit dimensions",
         "Appearance",
         "Dimensions and notes",
         "System",
@@ -101,6 +102,7 @@ fn every_menu_item_comes_from_the_registry() {
             "Arrange",
             "Join",
             "Combine",
+            "Edit dimensions",
             "Appearance",
         ] {
             // (A submenu's name ends in its arrow: "Export ⏵".)
@@ -127,6 +129,41 @@ fn every_menu_item_comes_from_the_registry() {
             assert!(ok, "{menu} → {label} isn't a registry command");
         }
         press(&mut h, Key::Escape);
+    }
+}
+
+/// The top bar's menus have only what can work on the canvas shown: a sheet's rows aren't
+/// in the model's menus, nor the model's in a sheet's.
+#[test]
+fn menus_leave_out_what_the_canvas_cannot_do() {
+    let Some(mut h) = harness() else { return };
+    let has = |h: &mut Harness<'_, DriftApp>, menu: &str, item: &str| {
+        h.get_all_by_label(menu).next().unwrap().click();
+        h.run();
+        h.run();
+        let found = items(h).iter().any(|l| is_item(l, item));
+        press(h, Key::Escape);
+        found
+    };
+    assert!(has(&mut h, "Draw", "Polygon"));
+    assert!(!has(&mut h, "Draw", "Tables"));
+    assert!(!has(&mut h, "Annotate", "North arrow"));
+    assert!(!has(&mut h, "File", "Sheet setup…"));
+    h.get_by_label("Add a sheet").click();
+    h.run();
+    h.state_mut().show_newest_sheet();
+    h.run();
+    assert!(!has(&mut h, "Draw", "Polygon"));
+    assert!(has(&mut h, "Draw", "Line"));
+    assert!(has(&mut h, "Draw", "Tables"));
+    assert!(has(&mut h, "Annotate", "North arrow"));
+    assert!(has(&mut h, "File", "Sheet setup…"));
+    // Nothing of these works on a sheet: their names stay, greyed.
+    for menu in ["Build", "Modify"] {
+        assert!(
+            h.get_by_label(menu).accesskit_node().is_disabled(),
+            "{menu}"
+        );
     }
 }
 

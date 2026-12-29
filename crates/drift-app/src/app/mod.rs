@@ -83,6 +83,7 @@ pub(crate) mod relate_ui;
 pub(crate) mod rename_ui;
 pub(crate) mod revisions_ui;
 pub(crate) mod room_ui;
+pub(crate) mod room_views_ui;
 pub(crate) mod scale_menu;
 pub(crate) mod select_pie;
 #[cfg(not(target_arch = "wasm32"))]

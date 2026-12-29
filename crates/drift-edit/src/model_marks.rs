@@ -16,6 +16,7 @@ use drift_core::{
     ModelSource, ModelView, View, ViewId, sheets,
 };
 use drift_draft::page::text_width;
+use drift_io::model::rooms::is_room;
 use drift_io::model::{AtMark, Model, ModelFile, VIEW_MARGIN, Wanted};
 
 use crate::editor::Editor;
@@ -52,13 +53,13 @@ struct Asked {
 }
 
 /// The view a way of a mark points at, if there is one.
-fn points_at(doc: &Document, a: &Annotation, arm: usize) -> Option<ViewId> {
+pub(crate) fn points_at(doc: &Document, a: &Annotation, arm: usize) -> Option<ViewId> {
     let (view, _) = *a.links().get(arm)?;
     view.filter(|v| doc.view(*v).is_some())
 }
 
 /// The mark and which of its ways a view of the record is of now, or why it is none's.
-fn mark_of(doc: &Document, v: &ModelView) -> Result<(AnnotationId, usize), String> {
+pub(crate) fn mark_of(doc: &Document, v: &ModelView) -> Result<(AnnotationId, usize), String> {
     let cut = v.mark.as_ref().ok_or("it is at no mark")?;
     let own = cut.mark.and_then(|id| Some((id, doc.annotation(id)?)));
     let Some(view) = v.view.filter(|w| doc.view(*w).is_some()) else {
@@ -141,7 +142,7 @@ fn asked(doc: &Document, source: Option<&ModelSource>) -> Asked {
 impl Editor {
     /// The record of the views at marks, if there are any.
     fn model_at_marks(&self) -> Option<(ModelId, &ModelSource)> {
-        let mut all = self.doc.models().filter(|(_, m)| m.at_marks());
+        let mut all = self.doc.models().filter(|(_, m)| m.at_marks() && !is_room(m));
         all.find(|(id, _)| self.doc.model_is_drawn(*id))
     }
 
@@ -279,7 +280,7 @@ impl Editor {
 
     /// Say where views there were none of go: in a row to the right of all there is, on the level
     /// of those there are, so floors line up.
-    fn set_out(&self, source: &ModelSource, new: &mut [drift_io::model::ViewNow]) {
+    pub(crate) fn set_out(&self, source: &ModelSource, new: &mut [drift_io::model::ViewNow]) {
         let doc = &self.doc;
         let mut all = self.bounds();
         let plan = all;

@@ -102,6 +102,9 @@ pub mod pick_cycle;
 pub mod picks;
 pub mod point_angles;
 pub mod prefs;
+pub mod room_views;
+#[cfg(test)]
+mod room_views_tests;
 pub mod rooms;
 pub mod sandbox;
 pub mod sheet_annotations;

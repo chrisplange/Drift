@@ -47,6 +47,7 @@ impl DriftApp {
             || self.drawing.editor.out.pending_driven.is_some()
             || self.drawing.swap_prompt.is_some()
             || self.drawing.renaming.is_some()
+            || self.drawing.room_views.ask.is_some()
             || self.drawing.naming_group.is_some()
             || self.drawing.renumber.is_some()
             || self.drawing.confirm_delete_view.is_some()
@@ -373,6 +374,7 @@ impl DriftApp {
         self.selection_filter_pie(ctx);
         self.snap_pie(ctx);
         self.rename_dialog(ctx);
+        self.room_heights_dialog(ctx);
         self.new_group_dialog(ctx);
         self.renumber_dialog(ctx);
         self.type_picker(ctx);

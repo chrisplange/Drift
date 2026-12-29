@@ -270,6 +270,17 @@ impl RoomWalls {
         Some(RoomArea::of(&self.areas.all[i], &self.edges))
     }
 
+    /// [`at`](Self::at), edge by edge: the area, and what each edge of its outline and then of
+    /// its holes is a piece of.
+    pub fn outline_at(&self, p: DVec2) -> Option<(&Region, Vec<Vec<RoomEdge>>)> {
+        let i = self.areas.at(p).filter(|i| !self.material[*i])?;
+        let region = &self.areas.all[i];
+        let of = std::iter::once(&region.outer)
+            .chain(&region.holes)
+            .map(|l| l.sources.iter().map(|k| self.edges[*k]).collect());
+        Some((region, of.collect()))
+    }
+
     /// The areas along any of `edges`: which, and what is along each.
     pub fn along<'a>(
         &'a self,

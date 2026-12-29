@@ -266,6 +266,8 @@ pub struct Editor {
     pub(crate) fill_near_points: std::cell::Cell<usize>,
     pub(crate) wall_fills_found: std::cell::Cell<usize>,
     pub history: History,
+    /// Where each thing is on the rooms' elevations, as last drawn (see `room_views`).
+    pub(crate) room_places: crate::room_views::Places,
     pub selection: BTreeSet<EntityId>,
     /// The active element: the one picked last, by a click, which a relation added between
     /// picked elements keeps (#333). Editor state, not saved; see [`active`](Self::active).

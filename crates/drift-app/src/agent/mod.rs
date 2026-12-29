@@ -597,3 +597,6 @@ mod tests;
 
 #[cfg(test)]
 mod hunt_tests;
+
+#[cfg(test)]
+mod room_views_demo;

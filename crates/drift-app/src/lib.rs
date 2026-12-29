@@ -590,6 +590,8 @@ struct Drawing {
     wall_thickness_text: Option<(Vec<drift_core::WallId>, String)>,
     /// The height or sill being typed into a field: whose it is, and the field.
     height_text: Option<(app::heights_ui::HeightOf, egui::Id, String)>,
+    /// Its rooms' elevations drawn from the plan.
+    room_views: app::room_views_ui::RoomViews,
     /// The Inspector's offset distance field while it is being typed into, for these offsets.
     offset_distance_text: Option<(Vec<drift_core::OffsetId>, String)>,
     /// The picked opening's offset (0) or width (1) being typed in the Inspector.
@@ -1174,6 +1176,8 @@ pub struct DriftApp {
     ai_link: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
+    /// A room's elevations are drawn from its plan (a preference, off: a prototype).
+    room_views: bool,
     /// The views at the drawing's marks are updated from Blender's model without asking (a
     /// preference, off).
     model_by_itself: bool,
@@ -1433,6 +1437,7 @@ impl DriftApp {
             updates: Default::default(),
             ai_link: false,
             model_views: false,
+            room_views: false,
             model_by_itself: false,
             #[cfg(not(target_arch = "wasm32"))]
             said_model_views_off: false,
@@ -1713,6 +1718,7 @@ impl eframe::App for DriftApp {
     /// doesn't): a close request must be answered here or it goes through unasked.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_close(ctx);
+        self.follow_rooms();
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]

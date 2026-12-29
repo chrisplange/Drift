@@ -812,6 +812,7 @@ impl DriftApp {
             PrefsPage::Blocks => self.block_prefs(ui),
             PrefsPage::Experimental => {
                 self.model_prefs(ui);
+                self.room_views_prefs(ui);
                 #[cfg(not(target_arch = "wasm32"))]
                 self.link_prefs(ui);
             }

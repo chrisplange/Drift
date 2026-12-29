@@ -278,6 +278,7 @@ impl DriftApp {
                 self.drawing.editor.change_room(id, to, "Room bounds");
             }
         }
+        self.room_views_row(ui, id);
         let picking = self.drawing.editor.repick_room == Some(id);
         if ui
             .add(egui::Button::new("Re-pick area").selected(picking))

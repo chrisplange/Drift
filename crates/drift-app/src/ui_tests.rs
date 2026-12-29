@@ -132,6 +132,7 @@ mod preferences;
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
 mod relations_shown;
+mod room_views;
 mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;

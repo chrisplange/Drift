@@ -1110,7 +1110,7 @@ fn fates(doc: &Document, was: &ModelView, now: &ViewNow, at: DVec2, near: f64) -
 }
 
 /// How far a view was moved in the drawing since its record was made.
-fn offset(doc: &Document, was: &ModelView, near: f64) -> Result<DVec2, String> {
+pub(crate) fn offset(doc: &Document, was: &ModelView, near: f64) -> Result<DVec2, String> {
     let there: Vec<(Shape, Shape)> = was
         .curves
         .iter()

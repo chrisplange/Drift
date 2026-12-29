@@ -409,7 +409,10 @@ impl DriftApp {
             return;
         }
         let undone = self.model_by_itself && offer.as_ref().is_some_and(|o| self.is_undone(o));
-        let first = !self.drawing.editor.doc.models().any(|(_, m)| m.at_marks());
+        let of_blender = |m: &drift_core::ModelSource| {
+            m.at_marks() && !drift_io::model::rooms::is_room(m)
+        };
+        let first = !self.drawing.editor.doc.models().any(|(_, m)| of_blender(m));
         let follow = &self.drawing.model_follow;
         let name = follow.model.as_ref().map_or("", |(f, _)| f.name.as_str());
         let room = ctx.content_rect().size();
@@ -479,7 +482,7 @@ impl DriftApp {
         match offer {
             Some(offer) if update => {
                 self.draw_at_marks(offer);
-                if first && self.drawing.editor.doc.models().any(|(_, m)| m.at_marks()) {
+                if first && self.drawing.editor.doc.models().any(|(_, m)| of_blender(m)) {
                     // (They are out of sight else.)
                     self.show_sheet(None);
                     self.drawing.view.fit_target = Some(self.fit_bounds());

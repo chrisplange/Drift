@@ -315,6 +315,7 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("roomviews", self.room_views),
             ("modelfollows", self.model_by_itself),
             ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
@@ -511,6 +512,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "roomviews" => self.room_views = on,
                 "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,

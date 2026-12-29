@@ -1146,7 +1146,10 @@ impl DriftApp {
                     )
                     .clicked()
                 {
-                    self.make_view_from_mark(id);
+                    match self.mark_in_room(id) {
+                        Some(at) => self.draw_room_views(at, Some(id)),
+                        None => drop(self.make_view_from_mark(id)),
+                    }
                     ui.close();
                 }
             }

@@ -2095,6 +2095,9 @@ impl DriftApp {
             }
             if response.clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::Click(released, mods));
+                if self.tool.kind() == ToolKind::Select && mods == Modifiers::default() {
+                    self.pick_through_elevation();
+                }
             }
             if self.canvas_double_clicked(response) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::DoubleClick(p));

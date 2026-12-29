@@ -19,6 +19,7 @@ mod mesh;
 mod outline_tests;
 mod parts;
 mod project;
+pub mod rooms;
 mod snap;
 mod solid;
 #[cfg(any(test, feature = "test-support"))]

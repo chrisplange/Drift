@@ -1,0 +1,20 @@
+# A kitchen for trying elevations drawn from the plan (room_views).
+scale 1/2" = 1'-0"
+layers plan
+let T = 5 in
+room kitchen 14 ft x 12 ft at 0,0 walls T fixed
+window kit_w1 48 in in kitchen.north offset 60 in from kitchen.nw
+door kit_d1 36 in in kitchen.south offset 12 in from kitchen.se
+opening kit_o1 60 in in kitchen.east centred
+label kitchen "KITCHEN"
+
+place sink "Sink base double door" against kitchen.north offset 66 in from kitchen.nw
+place dw "Dishwasher" right of sink
+place kit_b1 "Base cabinet single door" left of sink with Width = 18 in
+place kit_b2 "Base cabinet single door" left of kit_b1 with Width = 24 in
+place kit_b3 "Base cabinet double door" right of dw with Width = 36 in
+place kit_u1 "Wall cabinet double door" against kitchen.north offset 24 in from kitchen.nw with Width = 33 in
+place kit_u2 "Wall cabinet double door" against kitchen.north offset 111 in from kitchen.nw with Width = 36 in
+place fridge "Refrigerator" against kitchen.west offset 12 in from kitchen.sw
+place stove "Range 4 burners" against kitchen.west offset 62 in from kitchen.sw
+place island "Base cabinet double door" at 126 in,44 in angle 180 with Width = 60 in

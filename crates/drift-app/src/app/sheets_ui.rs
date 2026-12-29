@@ -705,6 +705,22 @@ pub(crate) struct ViewActions {
 }
 
 /// A view's menu: the actions `a` offers, in the one order. Returns the one chosen.
+/// A picked view's "Export view as PNG…" in a right-click menu: whether it was chosen. It
+/// opens Export PNG on Selected view.
+pub(crate) fn export_view_item(ui: &mut egui::Ui) -> bool {
+    let chosen = ui
+        .button("Export view as PNG…")
+        .on_hover_text(
+            "A picture of this view by itself, as a sheet shows it: its size, background and \
+             look are chosen next",
+        )
+        .clicked();
+    if chosen {
+        ui.close();
+    }
+    chosen
+}
+
 pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAction> {
     let mut chose = None;
     if let Some((sheet, label, here)) = &a.place {
@@ -1345,25 +1361,38 @@ impl DriftApp {
         ))
     }
 
-    /// The views picked on the sheet shown, by themselves on its paper (see
-    /// [`crate::output::views_drawing`]). `None` off a sheet, with no view picked, or when
-    /// they draw nothing.
+    /// The views picked, by themselves on paper (see [`crate::output::views_drawing`]): those
+    /// picked on the sheet shown, as it has them; or the one whose crop is picked on the model
+    /// canvas (with nothing else picked), as a sheet would have it, at its scale. `None` with
+    /// no view picked, or when they draw nothing.
     pub(crate) fn picked_views_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
-        if !self.drawing.view.sheet_preview {
-            return None;
-        }
-        let sheet = self
-            .drawing
-            .editor
-            .doc
-            .sheet(self.current_sheet()?)?
-            .clone();
-        let picked = self.picked_views(&sheet);
-        let views: Vec<PlacedView> = (self.drawing.editor.doc.placed_views(&sheet).into_iter())
-            .enumerate()
-            .filter(|(i, _)| picked.contains(i))
-            .map(|(_, v)| v)
-            .collect();
+        let (sheet, views) = if self.drawing.view.sheet_preview {
+            let sheet = self
+                .drawing
+                .editor
+                .doc
+                .sheet(self.current_sheet()?)?
+                .clone();
+            let picked = self.picked_views(&sheet);
+            let views: Vec<PlacedView> = (self.drawing.editor.doc.placed_views(&sheet))
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| picked.contains(i))
+                .map(|(_, v)| v)
+                .collect();
+            (sheet, views)
+        } else {
+            if !crate::commands::When::PickedView.holds(self) {
+                return None;
+            }
+            // A sheet of its own, never kept, with the view on it.
+            let view = self.drawing.picked_view?;
+            let mut sheet = Sheet::new("");
+            let middle = sheet.size() / 2.0;
+            sheet.viewports.push(Viewport::new(view, middle));
+            let views = self.drawing.editor.doc.placed_views(&sheet);
+            (sheet, views)
+        };
         if views.is_empty() {
             return None;
         }
@@ -1484,7 +1513,8 @@ impl DriftApp {
                 };
                 theme::radio_value(ui, &mut prompt.whole_drawing, false, name).on_hover_text(
                     if prompt.views {
-                        "The views picked on this sheet, as the sheet shows them"
+                        "The view picked, as a sheet shows it: at its scale, cropped, with its \
+                         layers and looks"
                     } else {
                         "What is picked in the drawing"
                     },
@@ -3963,7 +3993,7 @@ impl DriftApp {
                     ..Default::default()
                 }
             };
-            let mut chose = None;
+            let (mut chose, mut export) = (None, false);
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.thing_menu(ui);
@@ -3987,10 +4017,14 @@ impl DriftApp {
                     );
                 }
                 chose = view_actions(ui, &actions);
+                export = export_view_item(ui);
                 self.hold_menu(ui);
             });
             if let Some(a) = chose {
                 self.run_view_action(picked, Some(id), a);
+            }
+            if export {
+                self.export_png(painter);
             }
         } else if self.picked_sheet_note().is_some() && !self.typing_sheet_note() {
             response.context_menu(|ui| {

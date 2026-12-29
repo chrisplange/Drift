@@ -2252,6 +2252,15 @@ pub fn views_drawing(
     drift_draft::font::set_drawing_font(d.font.clone());
     let draw: &mut DrawView = &mut |ed, s, _, d| view(ed, patterns, painter, s, d);
     views_onto(ed, sheet, views, draw, &mut d);
+    // (The first view's own paper has nothing under it to cover: without it the page is
+    // measured by what the view draws, not by its frame.)
+    let paper = |i: &Item| {
+        i.layer == drift_draft::sheet::FRAME_LAYER
+            && matches!(i.prim, Prim::Fill { mask: true, .. })
+    };
+    if d.items.first().is_some_and(paper) {
+        d.items.remove(0);
+    }
     d.fade_halftones();
     d.crop_to_windows();
     d

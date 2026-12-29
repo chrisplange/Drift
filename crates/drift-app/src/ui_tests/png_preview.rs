@@ -454,8 +454,40 @@ fn a_view_picked_on_a_sheet_exports_as_a_png_by_itself() {
     // With the paper picked there is no view to export: the model, as before.
     h.state_mut().drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
     assert!(h.state_mut().picked_views_page(&painter).is_none());
-    // Off the sheet too.
+    // On the model canvas, the view whose crop is picked (and nothing else) is the same
+    // picture; with none picked there is no view to export.
     h.state_mut().drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
     h.state_mut().drawing.view.sheet_preview = false;
+    h.state_mut().drawing.picked_view = Some(view.id);
+    h.state_mut().drawing.editor.selection.clear();
+    h.run();
+    let (on_canvas, n) = h.state_mut().png_page(&painter, false).expect("the view");
+    assert_eq!(n, 1.0);
+    assert!((on_canvas.size - page.size).abs().max_element() < 0.5);
+    // Right-click on the canvas: straight to the dialog, on the view.
+    // (Where nothing is drawn.)
+    let at = h.state().drawing.view.canvas_rect.min + egui::vec2(25.0, 25.0);
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run();
+    }
+    assert_eq!(h.state().drawing.picked_view, Some(view.id), "still picked");
+    h.run();
+    save_png("drift_ui_view_menu.png", &mut h);
+    h.get_by_label("Export view as PNG…").click();
+    settle(&mut h);
+    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    assert!(prompt.views && !prompt.whole_drawing);
+    assert!(h.query_by_label("Selected view").is_some());
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.state_mut().drawing.picked_view = None;
     assert!(h.state_mut().picked_views_page(&painter).is_none());
 }

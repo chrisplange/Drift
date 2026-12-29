@@ -86,6 +86,9 @@ pub struct Session {
     ghost: Vec<drift_core::Shape>,
     /// Labels the next picture shows over the drawing: the numbers of its closed areas.
     marks: Vec<(drift_core::DVec2, String)>,
+    /// The next picture is on tinted paper, so that a paper fill (opaque, in the paper's
+    /// colour) shows white against it and can be told from an area with no fill.
+    tinted: bool,
 }
 
 /// A drawing open in Drift, lent to the tools for one call through the live link.
@@ -153,6 +156,7 @@ pub fn call_live(
         plain_arrays: false,
         ghost: Vec::new(),
         marks: Vec::new(),
+        tinted: false,
     };
     if let Some(root) = root {
         s = s.with_root(root);
@@ -198,6 +202,7 @@ impl Session {
             plain_arrays: false,
             ghost: Vec::new(),
             marks: Vec::new(),
+            tinted: false,
         }
     }
 

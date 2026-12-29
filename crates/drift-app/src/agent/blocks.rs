@@ -730,7 +730,8 @@ fn from_group(s: &mut Session, a: &Value) -> Res {
 
 /// What the picture of a block's areas shows.
 const BLOCK_PICTURE: &str = "the block as a copy of it is drawn, fills and all, each closed area \
-     with its number (`regions`) in red; where it was just mended, over an amber band where \
+     with its number (`regions`) in red; where the block has fills the paper is tinted grey, so \
+     that an area filled with paper shows white and one with no fill shows grey; where it was just mended, over an amber band where \
      curves changed, with an amber dot at each end of every curve that was there";
 
 /// The block `id`, if its areas can be filled here: a plain block of the drawing's own.
@@ -809,7 +810,10 @@ fn describe_areas(
         let mut shown = Editor::new(doc);
         std::mem::swap(&mut s.editor, &mut shown);
         let marks = super::regions::marks(most);
+        // (On tinted paper where it has fills: a paper fill then shows, white.)
+        s.tinted = !block.fills.is_empty();
         super::simplify::picture_with(s, changed, marks, None, image);
+        s.tinted = false;
         std::mem::swap(&mut s.editor, &mut shown);
     }
     (list, block.fills.len())

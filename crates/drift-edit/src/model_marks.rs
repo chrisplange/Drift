@@ -142,7 +142,10 @@ fn asked(doc: &Document, source: Option<&ModelSource>) -> Asked {
 impl Editor {
     /// The record of the views at marks, if there are any.
     fn model_at_marks(&self) -> Option<(ModelId, &ModelSource)> {
-        let mut all = self.doc.models().filter(|(_, m)| m.at_marks() && !is_room(m));
+        let mut all = self
+            .doc
+            .models()
+            .filter(|(_, m)| m.at_marks() && !is_room(m));
         all.find(|(id, _)| self.doc.model_is_drawn(*id))
     }
 

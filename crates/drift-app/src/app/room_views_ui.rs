@@ -162,7 +162,11 @@ impl DriftApp {
                 .evaluate_text(text, Kind::Length)
                 .map_err(|e| e.to_string())?
                 .value;
-            let least = if matches!(what, Missing::Sill(_)) { 0.0 } else { 1.0 };
+            let least = if matches!(what, Missing::Sill(_)) {
+                0.0
+            } else {
+                1.0
+            };
             if value >= least {
                 Ok((*what, value))
             } else {
@@ -183,8 +187,10 @@ impl DriftApp {
         let named = |o| {
             let opening = self.drawing.editor.doc.opening(o);
             let kind = opening.map_or(FamilyKind::Opening, |o| o.kind()).label();
-            let mark = opening.and_then(|o| o.mark.clone()).unwrap_or_default();
-            format!("{kind} {mark}").trim().to_owned()
+            // (W01, as the plan has it: its kind only where it has no mark.)
+            let mark = opening.and_then(|o| o.mark.clone());
+            mark.filter(|m| !m.is_empty())
+                .unwrap_or_else(|| kind.into())
         };
         match m {
             Missing::Walls => "Ceiling".into(),
@@ -250,7 +256,9 @@ impl DriftApp {
         let text = egui::RichText::new("Elevations: have a look").color(color);
         if ui
             .button(text)
-            .on_hover_text("Pick what was drawn on them that the plan\u{2019}s change may have left wrong")
+            .on_hover_text(
+                "Pick what was drawn on them that the plan\u{2019}s change may have left wrong",
+            )
             .clicked()
         {
             let look = std::mem::take(&mut self.drawing.room_views.look_at);
@@ -262,8 +270,9 @@ impl DriftApp {
     /// what is changed is the thing itself.
     pub(crate) fn pick_through_elevation(&mut self) {
         let ed = &mut self.drawing.editor;
-        let one = ed.selection.iter().next().copied();
-        let Some(id) = one.filter(|_| ed.selection.len() == 1) else {
+        // (At a line's middle, a click picks that.)
+        let mut picked = ed.selection.iter().chain(&ed.selected_midpoints);
+        let (Some(id), None) = (picked.next().copied(), picked.next()) else {
             return;
         };
         match ed.drawn_from(id) {

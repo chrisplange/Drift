@@ -15,9 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::openings::FamilyKind;
 use drift_core::{
-    Amount, Annotation, AnnotationId, Bounds, DVec2, Document, EntityId, EntityKind,
-    Instance, InstanceId, MarkCut, ModelId, ModelSource, ModelView, OpeningId, Part, Shape, TextId,
-    WallId,
+    Amount, Annotation, AnnotationId, Bounds, DVec2, Document, EntityId, EntityKind, Instance,
+    InstanceId, MarkCut, ModelId, ModelSource, ModelView, OpeningId, Part, Shape, TextId, WallId,
 };
 use drift_geom::regions::Edge;
 use drift_geom::rooms::{RoomEdge, RoomWalls};
@@ -177,16 +176,15 @@ impl<'a> Plan<'a> {
         let mut faces: Vec<Face> = Vec::new();
         let mut reach: Vec<DVec2> = Vec::new();
         let mut ceiling: f64 = 0.0;
-        let mut upright =
-            |part: String, lot: &str, a: DVec2, b: DVec2, (z0, z1): (f64, f64)| {
-                if let Some((a, b)) = before(a, b).filter(|_| z1 > z0) {
-                    faces.push(Face {
-                        part,
-                        corners: [a.extend(z0), b.extend(z0), b.extend(z1), a.extend(z1)],
-                        lot: lot.to_owned(),
-                    });
-                }
-            };
+        let mut upright = |part: String, lot: &str, a: DVec2, b: DVec2, (z0, z1): (f64, f64)| {
+            if let Some((a, b)) = before(a, b).filter(|_| z1 > z0) {
+                faces.push(Face {
+                    part,
+                    corners: [a.extend(z0), b.extend(z0), b.extend(z1), a.extend(z1)],
+                    lot: lot.to_owned(),
+                });
+            }
+        };
         for s in &sides {
             let Some((a, b)) = before(s.a, s.b) else {
                 continue;
@@ -227,8 +225,7 @@ impl<'a> Plan<'a> {
                 let Some(side) = sides.iter().find(|s| {
                     let along = (s.b - s.a).normalize_or_zero();
                     let t = (middle - s.a).dot(along);
-                    s.of == Some((o.wall, o.seg, part))
-                        && (0.0..=s.a.distance(s.b)).contains(&t)
+                    s.of == Some((o.wall, o.seg, part)) && (0.0..=s.a.distance(s.b)).contains(&t)
                 }) else {
                     continue;
                 };
@@ -295,9 +292,8 @@ fn straight(edge: &Edge) -> Vec<(DVec2, DVec2)> {
             sweep,
         } => {
             let n = (sweep.abs().to_degrees() / 7.5).ceil().max(1.0) as usize;
-            let at = |k: usize| {
-                center + DVec2::from_angle(start + sweep * k as f64 / n as f64) * radius
-            };
+            let at =
+                |k: usize| center + DVec2::from_angle(start + sweep * k as f64 / n as f64) * radius;
             (0..n).map(|k| (at(k), at(k + 1))).collect()
         }
     }
@@ -621,11 +617,7 @@ impl Editor {
         done
     }
 
-    fn draw_new_room_views(
-        &mut self,
-        mark: AnnotationId,
-        at: DVec2,
-    ) -> Result<RoomReport, String> {
+    fn draw_new_room_views(&mut self, mark: AnnotationId, at: DVec2) -> Result<RoomReport, String> {
         let a = self.doc.annotation(mark).ok_or("the mark is gone")?.clone();
         let free: Vec<bool> = a
             .links()
@@ -678,8 +670,7 @@ impl Editor {
         let all = self.doc.instances();
         all.filter(|(_, i)| {
             let own = self.doc.block(i.block).map(|b| cabinets::body(b, i.set));
-            own.is_some_and(|b| within(i.apply(b.center())))
-                && Standing::of(&self.doc, i).is_none()
+            own.is_some_and(|b| within(i.apply(b.center()))) && Standing::of(&self.doc, i).is_none()
         })
         .count()
     }
@@ -753,7 +744,10 @@ impl Editor {
         let now = to.source.middle.truncate();
         let places: Vec<BTreeMap<String, Bounds>> = views
             .iter()
-            .map(|v| v.as_ref().map_or_else(|_| BTreeMap::new(), |e| e.things(now)))
+            .map(|v| {
+                v.as_ref()
+                    .map_or_else(|_| BTreeMap::new(), |e| e.things(now))
+            })
             .collect();
         let was = self
             .room_places
@@ -765,7 +759,7 @@ impl Editor {
         }
         // (Nothing here is the user's to undo by itself: undone, the plan and these go together.)
         let loose = match &was {
-            Some(was) => self.loose_on(&source, was, &places, to.near),
+            Some(was) => self.loose_on(&source, was, &places, &to),
             None => Vec::new(),
         };
         match self.put_model_views(Some(id), &to) {
@@ -775,7 +769,9 @@ impl Editor {
                 report.notes.extend(done.notes);
                 self.carry(loose, report);
             }
-            Err(why) => report.notes.push(format!("The elevations stay as they were: {why}")),
+            Err(why) => report
+                .notes
+                .push(format!("The elevations stay as they were: {why}")),
         }
     }
 
@@ -818,7 +814,11 @@ impl Editor {
             let _ = self.doc.set_point(*p, *a);
             let _ = self.doc.set_point(*q, *b);
         }
-        if self.commit("Elevations") { wrong.len() } else { 0 }
+        if self.commit("Elevations") {
+            wrong.len()
+        } else {
+            0
+        }
     }
 
     /// What a curve of an elevation is drawn from.
@@ -858,6 +858,7 @@ impl Editor {
     /// Pick what an elevation's line is drawn from, in the plan.
     pub fn pick_thing(&mut self, thing: Thing) {
         self.selection.clear();
+        self.selected_midpoints.clear();
         self.selected_fills.clear();
         self.selected_instances.clear();
         self.selected_texts.clear();
@@ -884,12 +885,7 @@ impl Editor {
 
 const NO_ROOM: &str = "There are no walls all round it: elevations are of a closed room";
 
-fn elevation_mark(
-    at: DVec2,
-    angle: f64,
-    label: String,
-    more: Vec<drift_core::Arm>,
-) -> Annotation {
+fn elevation_mark(at: DVec2, angle: f64, label: String, more: Vec<drift_core::Arm>) -> Annotation {
     Annotation::Elevation {
         set: Default::default(),
         at,
@@ -961,12 +957,20 @@ impl Editor {
         source: &ModelSource,
         was: &[BTreeMap<String, Bounds>],
         is: &[BTreeMap<String, Bounds>],
-        near: f64,
+        to: &Redrawn,
     ) -> Vec<Loose> {
-        let doc = &self.doc;
+        let (doc, near) = (&self.doc, to.near);
         let pieces = self.loose_pieces();
         let mut out = Vec::new();
-        for ((v, was), is) in source.views.iter().zip(was).zip(is) {
+        for (k, v) in source.views.iter().enumerate() {
+            let Some(Ok(now)) = to.views.get(k).map(|v| &v.now) else {
+                continue;
+            };
+            let went = Went {
+                was: (&was[k], v.bounds),
+                is: (&is[k], now.view.bounds),
+                near,
+            };
             let at = v.at + offset(doc, v, near).unwrap_or(DVec2::ZERO);
             let room = v.bounds.size().max_element() * drift_io::model::VIEW_MARGIN;
             let around = Bounds {
@@ -978,7 +982,7 @@ impl Editor {
                 piece.bounds.min -= at;
                 piece.bounds.max -= at;
                 if is_in(&around, piece.bounds.center()) {
-                    settle(&mut piece, was, is, near);
+                    went.settle(&mut piece);
                     out.push(piece);
                 }
             }
@@ -1051,7 +1055,9 @@ impl Editor {
             let Some(shape) = doc.shape(*id).filter(|_| !tied.contains(&lead)) else {
                 continue;
             };
-            let own = pieces.entry(lead).or_insert_with(|| Loose::new(Bounds::EMPTY));
+            let own = pieces
+                .entry(lead)
+                .or_insert_with(|| Loose::new(Bounds::EMPTY));
             own.curves.push(*id);
             let b = shape.bounds();
             own.bounds.include(b.min);
@@ -1119,72 +1125,116 @@ impl Editor {
     }
 }
 
-/// What becomes of a piece: it goes with the thing it is on, or close round.
-fn settle(
-    piece: &mut Loose,
-    was: &BTreeMap<String, Bounds>,
-    is: &BTreeMap<String, Bounds>,
+/// Where the things of one elevation, and its room, were and are.
+struct Went<'a> {
+    was: (&'a BTreeMap<String, Bounds>, Bounds),
+    is: (&'a BTreeMap<String, Bounds>, Bounds),
     near: f64,
-) {
-    let own = piece.bounds;
-    let all_now = is;
-    let within = |outer: &Bounds, inner: &Bounds| {
-        inner.min.cmpge(outer.min - 1.0).all() && inner.max.cmple(outer.max + 1.0).all()
-    };
-    let close = |b: &Bounds| {
-        (b.min - own.min).cmple(DVec2::splat(ROUND)).all()
-            && (own.max - b.max).cmple(DVec2::splat(ROUND)).all()
-    };
-    let things = || was.iter().filter(|(name, _)| !name.starts_with('w'));
-    let area = |b: &Bounds| b.size().element_product();
-    let on = things()
-        .filter(|(_, b)| within(b, &own))
-        .min_by(|a, b| area(a.1).total_cmp(&area(b.1)));
-    let host = on.or_else(|| {
-        // (Round one, and only that one: a line round the whole room is nobody's.)
-        let mut round = things().filter(|(_, b)| within(&own, b));
-        let one = round.next()?;
-        (round.next().is_none() && close(one.1)).then_some(one)
-    });
-    // Whether something at `b` runs into another thing than the one it is on.
-    let into = |b: &Bounds, on: &str| {
-        let others = all_now.iter().filter(|(n, _)| *n != on && !n.starts_with('w'));
-        others.into_iter().any(|(_, o)| {
-            b.min.cmplt(o.max - JOINED).all() && b.max.cmpgt(o.min + JOINED).all()
-        })
-    };
-    let same = |a: &Bounds, b: &Bounds| {
-        a.min.distance(b.min) <= near && a.max.distance(b.max) <= near
-    };
-    if let Some((name, was)) = host {
-        match is.get(name) {
-            Some(is) if same(was, is) => {}
-            Some(is) => {
-                let by = is.center() - was.center();
-                piece.by = Some(by);
-                // (Another size, it may no longer fit; and what it came up against, a cabinet
-                // that now hides part of its window, doesn't hide it.)
-                let resized = (is.size() - was.size()).abs().max_element() > near;
-                let there = Bounds {
-                    min: own.min + by,
-                    max: own.max + by,
-                };
-                piece.look = resized || into(&there, name) && !into(&own, name);
-            }
-            None => piece.look = true,
-        }
-        return;
+}
+
+/// Whether a thing is one, and not a stretch of wall.
+fn stands(name: &str) -> bool {
+    !name.starts_with('w') && !name.starts_with("room")
+}
+
+impl Went<'_> {
+    fn same(&self, a: &Bounds, b: &Bounds) -> bool {
+        a.min.distance(b.min) <= self.near && a.max.distance(b.max) <= self.near
     }
-    // On the wall, it stays; but not without a word if something came to it, or left it.
-    let touches = |b: &Bounds| {
-        own.min.cmple(b.max + BY).all() && own.max.cmpge(b.min - BY).all()
-    };
-    let changed = things().any(|(name, was)| match is.get(name) {
-        Some(is) => !same(was, is) && (touches(was) || touches(is)),
-        None => touches(was),
-    });
-    let came = is
-        .iter()
-        .filter(|(name, _)| !name.starts_with('w') && !was.contains_key(*name));
-    piece.look = changed || came.into_iter().any(|(_, b)| touches(b));
+
+    /// Whether something at `b` runs into another thing than the one it is on.
+    fn into_another(&self, b: &Bounds, on: &str) -> bool {
+        let mut others = self.is.0.iter().filter(|(n, _)| *n != on && stands(n));
+        others.any(|(_, o)| b.min.cmplt(o.max - JOINED).all() && b.max.cmpgt(o.min + JOINED).all())
+    }
+
+    /// The thing a piece is on, or close round.
+    fn host(&self, own: &Bounds) -> Option<(&String, &Bounds)> {
+        let within = |outer: &Bounds, inner: &Bounds| {
+            inner.min.cmpge(outer.min - 1.0).all() && inner.max.cmple(outer.max + 1.0).all()
+        };
+        let close = |b: &Bounds| {
+            (b.min - own.min).cmple(DVec2::splat(ROUND)).all()
+                && (own.max - b.max).cmple(DVec2::splat(ROUND)).all()
+        };
+        let things = || self.was.0.iter().filter(|(name, _)| stands(name));
+        let area = |b: &Bounds| b.size().element_product();
+        let on = things()
+            .filter(|(_, b)| within(b, own))
+            .min_by(|a, b| area(a.1).total_cmp(&area(b.1)));
+        on.or_else(|| {
+            // (Round one, and only that one: a line round the whole room is nobody's.)
+            let mut round = things().filter(|(_, b)| within(own, b));
+            let one = round.next()?;
+            (round.next().is_none() && close(one.1)).then_some(one)
+        })
+    }
+
+    /// Say what becomes of a piece: it goes with what it is on, or hangs from.
+    fn settle(&self, piece: &mut Loose) {
+        let own = piece.bounds;
+        if let Some((name, was)) = self.host(&own) {
+            match self.is.0.get(name) {
+                Some(is) if self.same(was, is) => {}
+                Some(is) => {
+                    let by = is.center() - was.center();
+                    piece.by = Some(by);
+                    // (Another size, it may no longer fit; and what it came up against, a
+                    // cabinet that now hides part of its window, doesn't hide it.)
+                    let resized = (is.size() - was.size()).abs().max_element() > self.near;
+                    let there = Bounds {
+                        min: own.min + by,
+                        max: own.max + by,
+                    };
+                    piece.look = resized
+                        || self.into_another(&there, name) && !self.into_another(&own, name);
+                }
+                None => piece.look = true,
+            }
+            return;
+        }
+        // On the wall. What is at one end of it (a lamp from the ceiling, a skirting on the
+        // floor) goes with that end; what goes from one to the other no longer does.
+        let (was, is) = (self.was.1, self.is.1);
+        let end = |own: [f64; 2], was: [f64; 2], is: [f64; 2]| -> (f64, bool) {
+            let at = [0, 1].map(|k| (own[k] - was[k]).abs() <= BY);
+            let by = [0, 1].map(|k| is[k] - was[k]);
+            let resized = ((is[1] - is[0]) - (was[1] - was[0])).abs() > self.near;
+            match at {
+                [true, true] => (by[0], resized),
+                [true, false] => (by[0], false),
+                [false, true] => (by[1], false),
+                [false, false] => (0.0, false),
+            }
+        };
+        let (x, wide) = end(
+            [own.min.x, own.max.x],
+            [was.min.x, was.max.x],
+            [is.min.x, is.max.x],
+        );
+        let (y, high) = end(
+            [own.min.y, own.max.y],
+            [was.min.y, was.max.y],
+            [is.min.y, is.max.y],
+        );
+        let by = DVec2::new(x, y);
+        piece.by = (by.length() > self.near).then_some(by);
+        // And not without a word if something came to it, or left it.
+        let touches =
+            |b: &Bounds| own.min.cmple(b.max + BY).all() && own.max.cmpge(b.min - BY).all();
+        let things = |all: &'_ BTreeMap<String, Bounds>| -> Vec<(String, Bounds)> {
+            let own = all.iter().filter(|(n, _)| stands(n));
+            own.map(|(n, b)| (n.clone(), *b)).collect()
+        };
+        let changed = things(self.was.0)
+            .iter()
+            .any(|(name, was)| match self.is.0.get(name) {
+                Some(is) => !self.same(was, is) && (touches(was) || touches(is)),
+                None => touches(was),
+            });
+        let came = things(self.is.0)
+            .iter()
+            .any(|(name, b)| !self.was.0.contains_key(name) && touches(b));
+        piece.look = wide || high || changed || came;
+    }
 }

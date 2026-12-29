@@ -110,7 +110,12 @@ fn ends(ed: &Editor, id: EntityId) -> [DVec2; 2] {
 #[test]
 fn a_rooms_elevations_are_its_own_walls_and_no_more() {
     // Two rooms: the other, to the right, isn't in the first one's elevations.
-    let (mut ed, p, _) = room(&[V(0.0, 0.0), V(4000.0, 0.0), V(4000.0, 3000.0), V(0.0, 3000.0)]);
+    let (mut ed, p, _) = room(&[
+        V(0.0, 0.0),
+        V(4000.0, 0.0),
+        V(4000.0, 3000.0),
+        V(0.0, 3000.0),
+    ]);
     ed.doc.begin();
     let q = [V(9000.0, 0.0), V(9000.0, 3000.0)].map(|at| ed.doc.add_point(at));
     wall(&mut ed.doc, p[1], q[0]);
@@ -225,9 +230,7 @@ fn what_is_drawn_on_a_window_goes_with_it_and_the_rest_stays() {
     let rail = draw(&mut ed, &[at(x0 - 900.0, 800.0), at(x1 + 900.0, 800.0)]);
     let curtain = draw(&mut ed, &[at(x0 - 40.0, 100.0), at(x0 - 40.0, 2100.0)]);
     assert_eq!(ed.follow_room_views(), None, "nothing in the plan changed");
-    let drawn = |ed: &Editor| {
-        [casing[0], blind[0], rail[0], curtain[0]].map(|id| ends(ed, id)[0])
-    };
+    let drawn = |ed: &Editor| [casing[0], blind[0], rail[0], curtain[0]].map(|id| ends(ed, id)[0]);
     let was = drawn(&ed);
     let before = ed.doc.clone();
     let steps = ed.history.undo_depth();
@@ -257,7 +260,10 @@ fn a_plan_moved_whole_leaves_its_elevations_where_they_are() {
     let (mut ed, p, windows) = long_room();
     ed.make_room_views(MIDDLE, None).unwrap();
     let was = uprights(&ed, 0, Thing::Opening(windows[0]));
-    let loose = draw(&mut ed, &[V(was[0].1 - 700.0, 0.0), V(was[0].1 - 700.0, 90.0)]);
+    let loose = draw(
+        &mut ed,
+        &[V(was[0].1 - 700.0, 0.0), V(was[0].1 - 700.0, 90.0)],
+    );
     ed.follow_room_views();
     let at = ends(&ed, loose[0]);
     let by = V(1234.0, -777.0);
@@ -266,14 +272,22 @@ fn a_plan_moved_whole_leaves_its_elevations_where_they_are() {
         let to = ed.doc.point(*p).unwrap() + by;
         ed.doc.set_point(*p, to).unwrap();
     }
-    let (id, mut mark) = ed.doc.annotations().map(|(id, a)| (id, a.clone())).next().unwrap();
+    let (id, mut mark) = ed
+        .doc
+        .annotations()
+        .map(|(id, a)| (id, a.clone()))
+        .next()
+        .unwrap();
     if let Annotation::Elevation { at, .. } = &mut mark {
         *at += by;
     }
     ed.doc.set_annotation(id, mark).unwrap();
     assert!(ed.commit("Move the plan"));
     ed.follow_room_views();
-    for (now, was) in uprights(&ed, 0, Thing::Opening(windows[0])).iter().zip(&was) {
+    for (now, was) in uprights(&ed, 0, Thing::Opening(windows[0]))
+        .iter()
+        .zip(&was)
+    {
         assert_eq!(now.0, was.0);
         assert!((now.1 - was.1).abs() < 1e-3, "{now:?} {was:?}");
     }
@@ -325,14 +339,20 @@ fn a_nearer_wall_of_a_room_in_an_l_hides_what_is_behind_it() {
         panic!("{inner:?}");
     };
     let step = up.bounds.min.x + 3000.0;
-    assert!((a.x - step).abs() < 1e-6 && (b.x - step).abs() < 1e-6, "{inner:?}");
+    assert!(
+        (a.x - step).abs() < 1e-6 && (b.x - step).abs() < 1e-6,
+        "{inner:?}"
+    );
 }
 
 #[test]
 fn a_cabinet_is_as_high_as_it_says_and_follows_its_values() {
     let (mut ed, _, _) = long_room();
     let all = crate::library::cabinets::entries();
-    let entry = all.iter().find(|e| e.block.name.starts_with("Wall Cabinet")).unwrap();
+    let entry = all
+        .iter()
+        .find(|e| e.block.name.starts_with("Wall Cabinet"))
+        .unwrap();
     let (block, set) = ed.library_type(entry);
     ed.place_copy(block, set, V(1000.0, 3000.0), 0.0, false);
     let (copy, _) = ed.doc.instances().next().unwrap();
@@ -374,4 +394,42 @@ fn elevations_go_on_following_after_the_drawing_is_opened_again() {
         assert_eq!(now.0, was.0);
         assert!((now.1 - was.1 + 150.0).abs() < 1e-3);
     }
+}
+
+#[test]
+fn what_hangs_from_the_ceiling_goes_with_it_and_a_full_line_is_said_to_fall_short() {
+    let (mut ed, p, _) = long_room();
+    ed.make_room_views(MIDDLE, None).unwrap();
+    let v = &record(&ed).views[0];
+    let (lo, hi) = (v.bounds.min + v.at, v.bounds.max + v.at);
+    let lamp = draw(
+        &mut ed,
+        &[V(lo.x + 400.0, hi.y), V(lo.x + 400.0, hi.y - 300.0)],
+    );
+    let tile = draw(
+        &mut ed,
+        &[V(lo.x + 10.0, lo.y + 850.0), V(hi.x - 10.0, lo.y + 850.0)],
+    );
+    let end = draw(
+        &mut ed,
+        &[V(hi.x, lo.y + 200.0), V(hi.x - 90.0, lo.y + 200.0)],
+    );
+    ed.follow_room_views();
+    let at = |ed: &Editor, l: &[EntityId]| ends(ed, l[0])[0];
+    let was = [&lamp, &tile, &end].map(|l| at(&ed, l));
+    ed.set_drawing_wall_height("2700").unwrap();
+    let report = ed.follow_room_views().unwrap();
+    assert_eq!((report.carried, report.to_look_at), (1, 0));
+    assert!((at(&ed, &lamp) - was[0] - V(0.0, 300.0)).length() < 1e-6);
+    assert_eq!([at(&ed, &tile), at(&ed, &end)], [was[1], was[2]]);
+    // The room longer to the right by 500: the tile no longer reaches.
+    ed.doc.begin();
+    for p in &p[1..3] {
+        let to = ed.doc.point(*p).unwrap() + V(500.0, 0.0);
+        ed.doc.set_point(*p, to).unwrap();
+    }
+    assert!(ed.commit("Longer"));
+    let report = ed.follow_room_views().unwrap();
+    assert!((at(&ed, &end) - was[2] - V(500.0, 0.0)).length() < 1e-6);
+    assert_eq!(report.look_at.into_iter().collect::<Vec<_>>(), tile);
 }

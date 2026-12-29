@@ -399,7 +399,7 @@ fn a_cabinet_is_placed_from_its_tile_and_takes_values() {
         h.run();
         let ed = &mut h.state_mut().drawing.editor;
         let names: Vec<_> = ed.copy_values().into_iter().map(|v| v.name).collect();
-        assert_eq!(names, ["Width", "Depth", "Swing", "Open", "Knob"]);
+        assert_eq!(names, ["Width", "Depth", "Swing", "Open", "Knob", "Height"]);
         let set = |ed: &mut drift_edit::editor::Editor, name: &str, text: &str| {
             let v = ed.copy_values().into_iter().find(|v| v.name == name);
             ed.set_copy_value(v.expect(name).variable, text)

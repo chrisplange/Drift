@@ -22,6 +22,10 @@ fn kitchen() -> Session {
     assert!(!out.is_error, "{}", out.json);
     println!("{}", out.json["warnings"]);
     let at = DVec2::new(84.0, 92.0) * INCH;
+    let named = s.editor.add_room_at(at, false).unwrap();
+    let mut room = s.editor.doc.room(named).unwrap().clone();
+    room.name = "Kitchen".into();
+    s.editor.change_room(named, room, "Name");
     let missing = s.editor.room_heights_missing(at).unwrap();
     println!("missing: {missing:?}");
     let usual = |m: &Missing| match m {

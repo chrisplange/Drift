@@ -907,6 +907,7 @@ impl<'a> Reader<'a> {
                     at,
                     across,
                     down,
+                    jpeg: None,
                 });
             }
             Err(why) => *self.unread.entry(why).or_insert(0) += 1,

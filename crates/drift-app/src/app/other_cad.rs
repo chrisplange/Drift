@@ -59,10 +59,8 @@ const OTHER_FILES: &[OtherFile] = &[
     program(&["fcstd"], "FreeCAD"),
 ];
 
-/// Photos and other pictures.
-const PICTURES: [&str; 11] = [
-    "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif",
-];
+/// Pictures of kinds Drift can't place (a PNG or JPEG it can).
+const PICTURES: [&str; 8] = ["gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif"];
 
 /// What to say of the file called `name` that couldn't be read as a drawing, if it isn't
 /// called one: what Drift does open.
@@ -83,8 +81,7 @@ pub(crate) fn unknown(name: &str) -> Option<String> {
 pub(crate) fn refusal(name: &str, models: bool) -> Option<String> {
     if crate::app::import_ui::is_one_of(name, &PICTURES) {
         return Some(format!(
-            "Could not open {name}: Drift can't place pictures by themselves yet. Put it in a \
-             PDF or an SVG, and import that"
+            "Could not open {name}: Drift places PNG and JPEG pictures. Save it as one of those"
         ));
     }
     let (_, ext) = name.rsplit_once('.')?;
@@ -112,6 +109,7 @@ fn is_read(path: &std::path::Path) -> bool {
     let name = drift_platform::file_name(path).to_ascii_lowercase();
     crate::app::document::is_sketch_file(path)
         || crate::app::import_ui::importable(&name)
+        || drift_io::picture::is_picture_name(&name)
         || [FONT_FILE, PAT_FILE]
             .iter()
             .flat_map(|t| t.extensions)

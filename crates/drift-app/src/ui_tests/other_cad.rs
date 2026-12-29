@@ -127,18 +127,18 @@ fn every_listed_type_says_what_to_export_and_changes_nothing() {
     }
 }
 
-/// A picture says what to do instead, and a file of no kind Drift knows what it does open:
+/// A picture of a kind Drift can't place says what to do instead, and a file of no kind Drift knows what it does open:
 /// neither is read as a drawing and said to be a bad one.
 #[test]
 fn a_picture_and_an_unknown_file_say_what_to_do() {
     let Some(mut h) = harness() else { return };
-    let photo = file("pictures", "Site photo.JPG", b"\xff\xd8\xff\xe0");
+    let photo = file("pictures", "Site photo.WebP", b"RIFF");
     let notes = file("pictures", "notes.txt", b"not a drawing");
     let bak = file("pictures", "Plan.drift.bak", b"{ broken");
     drop_file(&mut h, &photo);
     h.run_steps(2);
-    let picture = "Could not open Site photo.JPG: Drift can't place pictures by themselves yet. \
-                   Put it in a PDF or an SVG, and import that";
+    let picture = "Could not open Site photo.WebP: Drift places PNG and JPEG pictures. Save it as \
+                   one of those";
     assert_eq!(error(&h), picture);
     drop_file(&mut h, &notes);
     h.run_steps(2);
@@ -175,6 +175,9 @@ fn listed_types_are_not_offered_and_what_drift_reads_is_not_refused() {
             }
         }
         for ext in drift_io::model::EXTENSIONS {
+            assert_eq!(refusal(&format!("a.{ext}"), models), None);
+        }
+        for ext in crate::app::underlays_ui::PICTURE_FILE.extensions {
             assert_eq!(refusal(&format!("a.{ext}"), models), None);
         }
         // By the whole of the last extension only.

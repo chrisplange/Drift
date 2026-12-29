@@ -58,6 +58,7 @@ mod pick_chain_tests;
 #[cfg(test)]
 mod pick_cycle_tests;
 mod picking;
+mod picture;
 mod place_block;
 mod point;
 mod polygon;
@@ -100,6 +101,7 @@ pub use self::{
     offset_mirror::{MirrorTool, OffsetTool},
     opening::OpeningTool,
     pen::PenTool,
+    picture::PictureTool,
     place_block::BlockTool,
     polygon::PolygonTool,
     room::RoomTool,
@@ -351,6 +353,10 @@ pub enum ToolKind {
     Calibrate,
     /// Move an underlay by two points (from the Layers tab).
     MoveUnderlay,
+    /// Place a picture chosen from a file or dropped (Insert picture…).
+    PlacePicture,
+    /// Cut a picture to a rectangle by two corners (from the Layers tab).
+    CropPicture,
     /// Pick a block's base point (Set base point, or Make block).
     BasePoint,
     /// Name an area.
@@ -467,6 +473,8 @@ impl ToolKind {
             ToolKind::Align => "Align",
             ToolKind::Calibrate => "Calibrate underlay",
             ToolKind::MoveUnderlay => "Move underlay",
+            ToolKind::PlacePicture => "Place picture",
+            ToolKind::CropPicture => "Crop picture",
             ToolKind::BasePoint => "Base point",
             ToolKind::Array => "Array",
         }
@@ -536,6 +544,8 @@ impl ToolKind {
                 "Two points on the underlay, then the real distance between them"
             }
             ToolKind::MoveUnderlay => "A point on the underlay, then where it goes",
+            ToolKind::PlacePicture => "A corner of the picture, then the opposite one or its width",
+            ToolKind::CropPicture => "Two opposite corners of the part of the picture to keep",
             ToolKind::BasePoint => "Click the block's base point; Enter keeps the centre",
             ToolKind::Array => "Set an array's spacing, length or center on the canvas",
         }
@@ -594,6 +604,8 @@ impl ToolKind {
             ToolKind::Mirror => Box::<MirrorTool>::default(),
             ToolKind::Calibrate => Box::new(UnderlayTool::new(UnderlayMode::Calibrate)),
             ToolKind::MoveUnderlay => Box::new(UnderlayTool::new(UnderlayMode::Move)),
+            ToolKind::PlacePicture => Box::<PictureTool>::default(),
+            ToolKind::CropPicture => Box::new(UnderlayTool::new(UnderlayMode::Crop)),
             ToolKind::BasePoint => Box::<BasePointTool>::default(),
             ToolKind::Array => Box::<ArrayTool>::default(),
         }

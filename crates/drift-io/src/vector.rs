@@ -881,8 +881,11 @@ fn circular(p0: DVec2, c1: DVec2, c2: DVec2, p3: DVec2) -> Option<(DVec2, f64, f
     if radius.is_nan() || radius <= tolerance::SAME || !radius.is_finite() {
         return None;
     }
-    // The approximation strays from the circle by under 0.03% of its radius.
-    let tol = radius * 5e-4;
+    // The approximation strays from the circle by under 0.03% of its radius. (And by no more
+    // than a sliver of the piece's own length: a gentle S has its ends' normals meet so far
+    // off that any curve is within a part of that radius.)
+    let chord = p0.distance(p3);
+    let tol = (radius * 5e-4).min(chord * 3e-3);
     let on = |q: DVec2| (center.distance(q) - radius).abs() <= tol;
     let p = [p0, c1, c2, p3];
     if !on(p3) || ![0.25, 0.5, 0.75].iter().all(|t| on(cubic_at(p, *t))) {
@@ -901,7 +904,7 @@ fn circular(p0: DVec2, c1: DVec2, c2: DVec2, p3: DVec2) -> Option<(DVec2, f64, f
     }
     // Its handles are as long as an arc's are.
     let handle = 4.0 / 3.0 * (sweep.abs() / 4.0).tan() * radius;
-    let close = |len: f64| (len - handle).abs() <= radius * 2e-3;
+    let close = |len: f64| (len - handle).abs() <= (radius * 2e-3).min(chord * 1e-2);
     (close(t0.length()) && close(t1.length())).then_some((center, radius, a0, sweep))
 }
 
@@ -913,6 +916,37 @@ mod tests {
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)
+    }
+
+    #[test]
+    fn a_curve_that_only_nearly_turns_one_way_is_a_curve() {
+        let one = |p: [DVec2; 4]| {
+            shapes_of(&Subpath {
+                start: p[0],
+                segs: vec![Seg::Cubic(p[1], p[2], p[3])],
+                closed: false,
+            })
+        };
+        // An S the same either way round: its ends' normals are parallel but for rounding, so
+        // they meet kilometres off.
+        let s = [
+            v(0.0, 0.0),
+            v(20.0, 25.0),
+            v(40.0, -25.0 + 1e-6),
+            v(60.0, 0.0),
+        ];
+        assert_eq!(one(s), [Shape::Bezier { p: s }]);
+        // A shallow arc is still one, its points rounded to a hundredth of a point as PDF
+        // writers do: 40 mm of a 2 m radius.
+        let (r, a) = (2000.0, 0.02_f64);
+        let k = 4.0 / 3.0 * (a / 4.0).tan() * r;
+        let end = v(r * a.cos(), r * a.sin());
+        let round = |p: DVec2| (p / 0.0035).round() * 0.0035;
+        let arc = [v(r, 0.0), v(r, k), end + v(a.sin(), -a.cos()) * k, end].map(round);
+        match one(arc)[..] {
+            [Shape::Arc { radius, .. }] => assert!((radius - r).abs() < 0.03 * r, "{radius}"),
+            ref other => panic!("{other:?}"),
+        }
     }
 
     /// A circle of radius r about c as four cubics, as PDF and SVG writers make it.

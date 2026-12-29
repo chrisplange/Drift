@@ -111,8 +111,8 @@ session, so the next start is fresh.
   a DWG, DXF, SVG, PDF or `.ai` file opens the import dialog, which asks what to bring it in
   as: a new drawing, geometry or an underlay in this one, or (a DWG or DXF) a block. A `.drift`
   file dropped on a drawing can also go in with **Insert as a block**. If several files
-  are dropped, only the first is opened. Pictures (PNG, JPG) can't be placed by themselves yet:
-  put one in a PDF or an SVG. A file that can't be read leaves the drawing open
+  are dropped, only the first is opened. A PNG or JPEG
+  picture is placed on the drawing in front by two clicks. A file that can't be read leaves the drawing open
   now as it is.
   See [Dropping a file on the window](../tutorials/11-underlays-and-dxf.md#dropping-a-file-on-the-window).
 - On Windows, the installer can make `.drift` files open in Drift. On macOS, Drift opens
@@ -141,6 +141,7 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Import | SVG | A title-block logo: **Logo → Choose SVG…** in **File → Drawing settings… → Project**. |
 | Export | PDF | The sheets you choose, true scale, in one file with a bookmark for each sheet, or in a file each. With no sheets, Drift asks how to place the drawing (Print asks the same): 1:1 (true scale) on a page sized to it with a 5 mm margin, its dimensions and notes at paper size (the choice shows the page size), or fitted to A3 (the choice shows the scale that gives). 1:1 is chosen to start with unless its page would be bigger than A0. Each view holds only what shows through its window. |
 | Export | SVG | The sheets you choose, a file each, true scale: a named group per layer (Inkscape layers; Illustrator groups, which **Release to Layers** turns into layers) and joined paths. Each view holds only what shows through its window. |
+| Export | Illustrator (`.ai`) | The sheets you choose, a file each (with no sheets, the drawing at 1 : 1), or the model or selection with **Model as Illustrator…**: a native Illustrator document with the drawing's layers as Illustrator layers, joined paths, fills as compound paths, each layer's hatching on a layer of its own under it (`Walls - HATCH`), views as clipping masks and text as text, at true size. When it says the file has text from a previous version, choose **Update**: the text can then be edited. |
 | Export | DWG, DXF (AutoCAD 2018) | The model at full size, and the sheets as layouts with viewports: true curves, layers in true colour with line types and weights, blocks, fills and hatches (with their patterns), dimensions that can be edited, text in any script. **File → Export → DWG / DXF…**. See [About DWG and DXF](../tutorials/10-sheets-and-output.md#about-dwg-and-dxf). |
 | Export | DXF (R12) | The same dialog: the model at full size in R12's own entities (lines, circles, arcs and polylines; curves as fine polylines, fills as solid triangles, hatches as lines; text), with layers, line types and blocks but no line weights, for laser cutters, CNC and older software. |
 | Export | SVG, PDF (model) | The model, or the selection, at 1 : 1 on a page fitted to it with a 5 mm margin: no sheet, title block or border. A named group per layer and joined paths (SVG). Points, construction and hidden or non-printing layers are left out; **Dimensions and notes** includes them. **File → Export → Model as SVG… / Model as PDF…**. |

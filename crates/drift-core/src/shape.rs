@@ -737,4 +737,7 @@ pub struct CanvasImage {
     pub height: u32,
     pub corners: [DVec2; 4],
     pub opacity: f32,
+    /// The part of it to draw, as a convex outline in world coordinates (a cropped
+    /// picture's). `None`: all of it.
+    pub region: Option<Vec<DVec2>>,
 }

@@ -561,3 +561,169 @@ fn a_font_file_chosen_in_a_font_menu_is_kept_in_the_drawing() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// #755: a PNG dropped on the window is placed by two clicks, keeping its shape, on the
+/// current layer; the select tool follows, and Undo takes it away again.
+#[test]
+fn a_dropped_picture_is_placed_by_two_clicks() {
+    let Some(mut h) = harness() else { return };
+    // Two pixels wide, one high: red and blue.
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let path = temp_file("picture", "chair.png", &file);
+    drop_file(&mut h, &path);
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.pending_import.is_none(), "no import dialog");
+    assert_eq!(app.tool.kind(), ToolKind::PlacePicture);
+    let status = app.status.as_ref().map(|s| s.text.clone());
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|s| s.contains("chair.png (2 × 1 pixels)")),
+        "{status:?}"
+    );
+    click_world(&mut h, DVec2::new(10.0, 10.0));
+    assert_eq!(h.state().tool.kind(), ToolKind::PlacePicture);
+    // Up and to the right, further across than its shape asks up: 40 wide, so 20 high.
+    click_world(&mut h, DVec2::new(50.0, 15.0));
+    h.run();
+    let app = h.state();
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    let doc = &app.drawing.editor.doc;
+    let (id, u) = doc.underlays().next().expect("the picture is placed");
+    assert_eq!(u.name, "chair");
+    assert_eq!(u.layer, Some(doc.current_layer()));
+    let b = u.bounds();
+    assert!(b.min.distance(DVec2::new(10.0, 10.0)) < 0.5, "{b:?}");
+    assert!(
+        ((b.max.x - b.min.x) / (b.max.y - b.min.y) - 2.0).abs() < 1e-9,
+        "{b:?}"
+    );
+    assert!((b.max.x - 50.0).abs() < 0.5, "{b:?}");
+    assert_eq!(app.drawing.editor.selected_underlay, Some(id));
+    save_png("drift_ui_picture_placed.png", &mut h);
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.underlays().next().is_none());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #755: Insert picture… takes a JPEG, and a typed width places it.
+#[test]
+fn a_picture_chosen_in_the_picker_is_placed_at_a_typed_width() {
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::InsertPicture);
+    assert_eq!(
+        h.state().picking,
+        Some(crate::app::document::Picking::Picture)
+    );
+    let jpeg = include_bytes!("../../../drift-io/tests/fixtures/tiny.jpg");
+    let path = temp_file("jpeg", "photo.jpg", jpeg);
+    h.state().files.open_path(&path);
+    h.run_steps(3);
+    assert_eq!(h.state().tool.kind(), ToolKind::PlacePicture);
+    click_world(&mut h, DVec2::new(0.0, 0.0));
+    h.hover_at(screen(&h, DVec2::new(20.0, 20.0)));
+    h.run();
+    type_text(&mut h, "80");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.run();
+    let app = h.state();
+    let doc = &app.drawing.editor.doc;
+    let (_, u) = doc.underlays().next().expect("the picture is placed");
+    let b = u.bounds();
+    // 2 × 1 pixels, 80 wide: 40 high.
+    assert!((b.max.x - b.min.x - 80.0).abs() < 1e-6, "{b:?}");
+    assert!((b.max.y - b.min.y - 40.0).abs() < 1e-6, "{b:?}");
+    assert!(u.images[0].jpeg.is_some(), "kept as the file it came as");
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #755: a placed picture is picked by a click on the canvas, scaled with S and deleted
+/// with Delete, as geometry is.
+#[test]
+fn a_placed_picture_is_picked_scaled_and_deleted_on_the_canvas() {
+    let Some(mut h) = harness() else { return };
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("chair.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.state_mut().drawing.editor.selected_underlay = None;
+    h.run();
+    // A click on it picks it; one on nothing lets it go.
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    save_png("drift_ui_picture_picked.png", &mut h);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    // S: from 5 off its middle (30, 20) out to 10 off it is twice the size.
+    h.hover_at(screen(&h, DVec2::new(35.0, 20.0)));
+    h.run();
+    h.key_press(egui::Key::S);
+    h.run();
+    assert!(h.state().tool.is_modal(), "S scales the picked picture");
+    click_world(&mut h, DVec2::new(40.0, 20.0));
+    let b = h.state().drawing.editor.doc.underlay(id).unwrap().bounds();
+    assert!((b.max.x - b.min.x - 80.0).abs() < 1.0, "{b:?}");
+    assert!(b.center().distance(DVec2::new(30.0, 20.0)) < 1e-6, "{b:?}");
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    // Delete takes it away, and Undo brings it back.
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_none());
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+}
+
+/// #755: a pinned picture is still picked by a click, but a drag over it is a selection
+/// box and S, G and Delete leave it; Unpin lets it move again by a drag from its body.
+#[test]
+fn a_pinned_picture_stays_where_it_is() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("site.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.run();
+    let offered = |h: &mut Harness<'_, DriftApp>, c: Command| {
+        crate::commands::spec(c).unwrap().when.holds(h.state_mut())
+    };
+    let at = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.doc.underlay(id).unwrap().at;
+    // Pin is offered for it picked, Unpin not; pinned, the other way round.
+    assert!(offered(&mut h, Command::PinPicture));
+    assert!(!offered(&mut h, Command::UnpinPicture));
+    h.state_mut().run_command(&ctx, Command::PinPicture);
+    assert!(h.state().drawing.editor.picture_pinned(id));
+    assert!(offered(&mut h, Command::UnpinPicture));
+    // A click still picks it; a drag from its body moves nothing; Delete leaves it.
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert_eq!(at(&h), DVec2::new(10.0, 10.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+    // Unpinned, a drag from its body moves it, picked or not.
+    h.state_mut().run_command(&ctx, Command::UnpinPicture);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert!(at(&h).distance(DVec2::new(30.0, 20.0)) < 0.5, "{}", at(&h));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+}

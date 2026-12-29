@@ -133,6 +133,50 @@ impl Canvas {
         down: DVec2,
         opacity: f64,
     ) {
+        let size = (image.width, image.height);
+        self.pixels(size, &image.rgba, [at, across, down], opacity, None);
+    }
+
+    /// A picture of the page (#755): what shows of it, where it lies.
+    fn picture(&mut self, p: &drift_draft::page::PicturePrim) {
+        let size = (p.width, p.height);
+        let place = [p.at, p.across, p.down];
+        self.pixels(size, &p.rgba, place, p.opacity, p.region.as_deref());
+    }
+
+    /// Pixels (RGBA, rows from the top) with their top-left corner at `at` and their top and
+    /// left edges along `across` and `down` (page mm), seen through `region` if there is one.
+    fn pixels(
+        &mut self,
+        (width, height): (u32, u32),
+        rgba: &[u8],
+        [at, across, down]: [DVec2; 3],
+        opacity: f64,
+        region: Option<&[DVec2]>,
+    ) {
+        struct Sized<'a> {
+            width: u32,
+            height: u32,
+            rgba: &'a [u8],
+        }
+        let image = Sized {
+            width,
+            height,
+            rgba,
+        };
+        let mask = match region {
+            Some(region) => {
+                let (Some(path), Some(mut mask)) = (
+                    self.path(region, true),
+                    tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()),
+                ) else {
+                    return;
+                };
+                mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                Some(mask)
+            }
+            None => None,
+        };
         let premultiplied: Vec<u8> = image
             .rgba
             .as_chunks::<4>()
@@ -167,7 +211,7 @@ impl Canvas {
             ..Default::default()
         };
         self.pixmap
-            .draw_pixmap(0, 0, picture.as_ref(), &paint, t, None);
+            .draw_pixmap(0, 0, picture.as_ref(), &paint, t, mask.as_ref());
     }
 
     /// Whether any of an item could show in it, however far a hand strays.
@@ -684,6 +728,7 @@ fn draw(
             }
             Prim::Text { .. } => draw_text(canvas, hand.as_mut(), &d, it, None),
             Prim::Insert { .. } => {}
+            Prim::Picture(p) => canvas.picture(p),
             prim => {
                 let Some((pts, closed)) = prim_polyline(prim) else {
                     continue;
@@ -1248,6 +1293,7 @@ mod tests {
             pen: Pen::new(0.35),
             prim,
             clip: None,
+            hatch: false,
         }
     }
 

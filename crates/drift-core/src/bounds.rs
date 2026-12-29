@@ -14,6 +14,39 @@ pub struct Bounds {
 pub const FAR_MM: f64 = 1e11;
 
 impl Bounds {
+    /// The part of a convex outline inside the box (Sutherland–Hodgman, a side at a time):
+    /// nothing when they don't overlap.
+    pub fn clip_polygon(&self, outline: &[DVec2]) -> Vec<DVec2> {
+        let (min, max) = (self.min, self.max);
+        // How far inside each side a point is (negative: out).
+        let sides: [&dyn Fn(DVec2) -> f64; 4] =
+            [&|p| p.x - min.x, &|p| max.x - p.x, &|p| p.y - min.y, &|p| {
+                max.y - p.y
+            }];
+        let mut poly = outline.to_vec();
+        for inside in sides {
+            if poly.len() < 3 {
+                return Vec::new();
+            }
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            for (k, p) in poly.iter().enumerate() {
+                let q = poly[(k + 1) % poly.len()];
+                let (dp, dq) = (inside(*p), inside(q));
+                if dp >= 0.0 {
+                    next.push(*p);
+                }
+                if (dp < 0.0) != (dq < 0.0) {
+                    next.push(*p + (q - *p) * (dp / (dp - dq)));
+                }
+            }
+            poly = next;
+        }
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+        poly
+    }
+
     /// Whether the box reaches further than [`FAR_MM`] from the origin, or isn't finite.
     pub fn is_far_off(&self) -> bool {
         !(self.min.is_finite() && self.max.is_finite())

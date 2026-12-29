@@ -1232,6 +1232,7 @@ impl DriftApp {
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
+                    Some(C::InsertPicture),
                     Some(C::LinkFile),
                     Some(C::LinkedFiles),
                 ],
@@ -1246,9 +1247,11 @@ impl DriftApp {
                     &[
                         Some(C::ExportPdf),
                         Some(C::ExportSvg),
+                        Some(C::ExportAi),
                         Some(C::ExportDxf),
                         None,
                         Some(C::ExportModelSvg),
+                        Some(C::ExportModelAi),
                         Some(C::ExportModelPdf),
                         Some(C::ExportPng),
                     ],
@@ -1372,6 +1375,7 @@ impl DriftApp {
                     Some(C::ExplodeToGroup),
                     None,
                     Some(C::InsertBlock),
+                    Some(C::InsertPicture),
                     Some(C::SaveBlock),
                     Some(C::ReplaceBlock),
                     Some(C::PurgeBlocks),
@@ -1824,6 +1828,15 @@ impl DriftApp {
         match selection.as_slice() {
             [] if !ed.selected_midpoints.is_empty() => {}
             [] if ed.selected_region.is_some() => {}
+            // A picture picked on the canvas (#755): what the Layers panel has for it.
+            [] if let Some(id) = ed.selected_underlay.filter(|id| ed.is_placed_picture(*id)) => {
+                let name = ed
+                    .doc
+                    .underlay(id)
+                    .map_or(String::new(), |u| u.name.clone());
+                sk.title(ui, Some(ToolKind::PlacePicture), "Picture", &name);
+                self.picture_inspector(ui, id);
+            }
             [] => {
                 // A title saying so, a hint, and the sketch's totals.
                 sk.title(ui, Some(ToolKind::Select), "Nothing selected", "");

@@ -796,7 +796,24 @@ fn describe_areas(
             .filter(|f| !f.under)
             .find(|f| a.region.contains(f.seed))
     };
-    let list = super::regions::listing(most, units, |a| fill_in(a).map(fill_words));
+    // (Paper under another fill: that fill is opaque.)
+    let backed = |a: &super::regions::Numbered| {
+        let mut here = block
+            .fills
+            .iter()
+            .filter(|f| !f.under && a.region.contains(f.seed));
+        let first = here.next();
+        first.is_some_and(|f| f.kind == drift_core::FillKind::Paper) && here.next().is_some()
+    };
+    let list = super::regions::listing(most, units, |a| {
+        fill_in(a).map(|f| {
+            let mut words = fill_words(f);
+            if backed(a) {
+                words["opaque"] = json!(true);
+            }
+            words
+        })
+    });
     if let Some(image) = image {
         // A drawing of one copy of the block, with the drawing's units and patterns.
         let mut doc = drift_core::Document::new();
@@ -849,8 +866,9 @@ fn fill(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     Ok(v)
 }
 
-/// What an area is to be filled with: a style, or nothing (its fill goes).
-type Wanted = Option<drift_edit::fills::FillStyle>;
+/// What an area is to be filled with: a style, and whether paper goes under it (a hatch
+/// that hides what the block is placed over); or nothing (its fill goes).
+type Wanted = Option<(drift_edit::fills::FillStyle, bool)>;
 
 /// One area's fill as `fills` gives it: "paper", "none", or what add_fill takes.
 fn wanted(s: &mut Session, v: &Value) -> Result<Wanted, String> {
@@ -859,16 +877,23 @@ fn wanted(s: &mut Session, v: &Value) -> Result<Wanted, String> {
     match v {
         Value::String(t) if t == "none" => Ok(None),
         Value::String(t) if t == "paper" => {
-            super::edit::fill_style(s, &json!({ "kind": "paper" })).map(Some)
+            let paper = super::edit::fill_style(s, &json!({ "kind": "paper" }))?;
+            Ok(Some((paper, false)))
         }
         Value::Object(_) => {
             if let Some(extra) = v.as_object().and_then(|o| {
-                let known = ["kind", "pattern", "scale", "angle", "color", "opacity"];
+                let known = [
+                    "kind", "pattern", "scale", "angle", "color", "opacity", "opaque",
+                ];
                 o.keys().find(|k| !known.contains(&k.as_str()))
             }) {
                 return Err(format!("unknown fill setting `{extra}`: {SHAPE}"));
             }
-            super::edit::fill_style(s, v).map(Some)
+            let style = super::edit::fill_style(s, v)?;
+            // (Paper is opaque itself, and so is a solid fill at full opacity.)
+            let opaque = args::opt_bool(v, "opaque")?.unwrap_or(false)
+                && !matches!(style.kind, drift_core::FillKind::Paper);
+            Ok(Some((style, opaque)))
         }
         _ => Err(SHAPE.into()),
     }
@@ -955,12 +980,17 @@ fn fill_block(s: &mut Session, id: drift_core::BlockId, a: &Value) -> Result<usi
                 block.fill_layers.remove(*i);
             }
         }
-        if let Some(style) = &want {
-            let mut fill = drift_core::Fill::new(Vec::new(), area.at, drift_core::FillKind::Solid);
+        if let Some((style, opaque)) = &want {
+            // (Fills draw bottom first: the paper under a hatch goes in before it.)
+            let new = |kind| drift_core::Fill::new(Vec::new(), area.at, kind);
+            let paper = opaque.then(|| new(drift_core::FillKind::Paper));
+            let mut fill = new(drift_core::FillKind::Solid);
             style.apply(&mut fill);
-            block.fills.push(fill);
-            if layered {
-                block.fill_layers.push(0);
+            for fill in paper.into_iter().chain([fill]) {
+                block.fills.push(fill);
+                if layered {
+                    block.fill_layers.push(0);
+                }
             }
         }
         changed += usize::from(want.is_some() || !had.is_empty());

@@ -14,7 +14,7 @@ use super::args::{num, pt};
 
 /// Twins are as large as each other within this part of their size, and a twin's middle is
 /// within this part of the whole shape's size of where the other's is seen in the line.
-const TWIN_ALIKE: f64 = 0.03;
+const TWIN_ALIKE: f64 = 0.10;
 const TWIN_NEAR: f64 = 0.02;
 
 /// One closed area. Its number is its place in the list, from 1.

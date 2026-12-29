@@ -4074,3 +4074,68 @@ fn simplify_numbers_the_areas_it_leaves() {
     assert_eq!(v["regions"].as_array().map(Vec::len), Some(3), "{v}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A hatch hides nothing, so a part that is hatched lets what the block is placed over
+/// show through: `opaque` puts paper under it. The gaps between parts are left open.
+#[test]
+fn a_hatched_part_of_a_block_can_be_opaque() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-opaque-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("panel.dxf"), panel_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "panel.dxf", "picture": false, "fills": {
+            "1": { "kind": "hatch", "pattern": "ANSI31", "opaque": true },
+            "3": { "kind": "hatch", "pattern": "ANSI31" },
+            "4": "none",
+        } }),
+    );
+    let fill = |n: usize| &v["regions"][n - 1]["fill"];
+    // The sides (twins): a hatch over paper each. The middle: a hatch alone. The top: open.
+    assert_eq!(
+        (&fill(1)["kind"], &fill(1)["opaque"]),
+        (&json!("hatch"), &json!(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (&fill(2)["kind"], &fill(2)["opaque"]),
+        (&json!("hatch"), &json!(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (&fill(3)["kind"], &fill(3)["opaque"]),
+        (&json!("hatch"), &Value::Null),
+        "{v}"
+    );
+    assert!(fill(4).is_null(), "{v}");
+    let block = s
+        .editor
+        .doc
+        .blocks()
+        .next()
+        .map(|(_, b)| b.clone())
+        .unwrap();
+    let kinds: Vec<bool> = block
+        .fills
+        .iter()
+        .map(|f| f.kind == drift_core::FillKind::Paper)
+        .collect();
+    // (Bottom first: each side's paper is under its hatch.)
+    assert_eq!(
+        kinds,
+        [true, false, true, false, false],
+        "{:?}",
+        block.fills
+    );
+    // Filled again, an area loses both.
+    let id = v["block"].as_str().unwrap();
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": id, "fills": { "1": "none" }, "picture": false }),
+    );
+    assert_eq!(v["fills"], 1, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

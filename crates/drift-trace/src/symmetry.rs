@@ -164,7 +164,9 @@ fn parts(strokes: &Strokes) -> Vec<Vec<usize>> {
 /// and their widths overlap, both take the one between them, by how much each has drawn.
 fn shared_lines(strokes: &Strokes, smoothness: f64) -> Vec<Option<(f64, DVec2, DVec2, f64)>> {
     // Each part's own line, and how many points it has.
-    let mut found: Vec<Option<(f64, DVec2, DVec2, f64, f64)>> = Vec::new();
+    // (Its place, the part's box, how near is near, and how many points the part has.)
+    type Own = Option<(f64, DVec2, DVec2, f64, f64)>;
+    let mut found: Vec<Own> = Vec::new();
     for part in parts(strokes) {
         found.push((|| {
             let all: Vec<DVec2> = part
@@ -254,8 +256,8 @@ fn shared_lines(strokes: &Strokes, smoothness: f64) -> Vec<Option<(f64, DVec2, D
         }
     }
     let mut sums = vec![(0.0, 0.0); n];
-    for i in 0..n {
-        if let Some((at, .., weight)) = found[i] {
+    for (i, own) in found.iter().enumerate() {
+        if let Some((at, .., weight)) = *own {
             let r = root(&mut group, i);
             sums[r].0 += at * weight;
             sums[r].1 += weight;

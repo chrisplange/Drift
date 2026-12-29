@@ -169,6 +169,9 @@ impl Artwork {
                 plural(c.hidden)
             ));
         }
+        if c.texts > 0 {
+            parts.push(format!("{} text{} left out", c.texts, plural(c.texts)));
+        }
         if !parts.is_empty() {
             self.note(format!("Clipping is applied: {}", parts.join(", ")));
         }

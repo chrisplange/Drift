@@ -1081,6 +1081,10 @@ impl DriftApp {
                 if let Some(a) = crate::app::sheets_ui::view_actions(ui, &actions) {
                     self.run_view_action(view, None, a);
                 }
+                if crate::app::sheets_ui::export_view_item(ui) {
+                    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                    self.export_png(&painter);
+                }
             }
             ui.separator();
         }

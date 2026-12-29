@@ -70,6 +70,36 @@ fn offset_of(doc: &Document, x: OffsetId) -> Offset {
     doc.offset(x).unwrap().clone()
 }
 
+/// A new offset is written as every later regeneration writes it, a corner an arc shares
+/// with a line included: made again, as opening its file does, nothing in it changes.
+#[test]
+fn a_new_offset_with_an_arc_is_as_it_is_made_again() {
+    for k in 0..64 {
+        // Two lines joined by an arc that leaves the first at (100, 20) heading +x and turns
+        // left by `turn`, so rounding puts the ends off the circle one way or another.
+        let turn = 0.3 + 0.04 * f64::from(k);
+        let (center, radius) = (v(100.0, 50.0), 30.0);
+        let out = DVec2::from_angle(turn);
+        let end = center - out.perp() * radius;
+        let mut doc = Document::new();
+        let [a, s, e, b, c] =
+            [v(0.0, 20.0), v(100.0, 20.0), end, end + out * 70.0, center].map(|p| doc.add_point(p));
+        let first = doc.add_line(a, s).unwrap();
+        doc.add_arc(c, s, e).unwrap();
+        doc.add_line(e, b).unwrap();
+        for side in [Side::Left, Side::Right] {
+            let (chain, _) = chain_through(&doc, first);
+            let source = chain.iter().map(|(c, _)| *c).collect();
+            doc.add_offset(Offset::new(source, side, 7.3)).unwrap();
+        }
+        let r = regenerate(&mut doc);
+        assert!(r.created > 0 && r.notices.is_empty(), "{r:?}");
+        let was = doc.clone();
+        assert_eq!(regenerate(&mut doc), Report::default(), "turn {turn}");
+        assert!(doc == was, "turn {turn}");
+    }
+}
+
 /// Every piece's shape is `d` from the source chain (sampled), for lines and arcs exactly.
 fn gap_to(doc: &Document, source: &[EntityId], p: DVec2) -> f64 {
     source

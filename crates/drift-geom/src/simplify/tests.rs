@@ -1307,3 +1307,29 @@ fn a_curve_drawn_in_uneven_segments_is_one_curve() {
     };
     assert!(center.length() < 1e-6 && (radius - 400.0).abs() < 1e-6);
 }
+
+#[test]
+fn ends_are_looked_round_farther_for_only_where_they_are_few() {
+    let tol = 0.05;
+    let mut wide = Options::new(tol);
+    wide.stretch = 3.0;
+    // An outline with two gaps of two tolerances: both are closed, the two ends at each
+    // meeting half way.
+    let mut s = Sketch::default();
+    s.line(v(0.0, 0.0), v(100.0, 0.0));
+    s.line(v(100.0, 0.1), v(100.0, 50.0));
+    s.line(v(100.0, 50.0), v(0.0, 50.0));
+    s.line(v(0.0, 50.0), v(0.0, 0.1));
+    let p = plan(&s.curves, &HashSet::new(), &wide);
+    assert_eq!(p.stretched, 4, "{p:?}");
+    // The strokes of a texture: forty short lines, each two tolerances from the next. They
+    // are what the drawing is made of, not gaps in it: none is moved.
+    let mut s = Sketch::default();
+    for k in 0..40 {
+        let x = f64::from(k) * 1.1;
+        s.line(v(x, 0.0), v(x + 1.0, 0.0 + f64::from(k % 2)));
+    }
+    let p = plan(&s.curves, &HashSet::new(), &wide);
+    assert_eq!(p.stretched, 0);
+    assert!(p.snaps.is_empty(), "{:?}", p.snaps);
+}

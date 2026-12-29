@@ -19,7 +19,7 @@ use drift_core::tolerance;
 use drift_core::{DVec2, RefPrim, Rgb, UnderlayImage};
 use lopdf::{Dictionary, Document, Object};
 
-use crate::clip::{Clip, ClipCount, clip_paint, uncovered};
+use crate::clip::{Clip, ClipCount, clip_painted, shows_text, uncovered};
 use crate::icc::CmykProfile;
 use crate::pdf_text::Font;
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
@@ -291,8 +291,8 @@ impl PageDrawing {
 
     /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
     /// earlier), from Illustrator's own data, if that has them and shows all the page does.
-    /// What a clipping mask hides comes in whole that way, which is easier to put right than
-    /// a drawing with all its layers in one; an image left out isn't.
+    /// What a mask made of text hides comes in whole that way, which is easier to put right
+    /// than a drawing with all its layers in one; an image left out isn't.
     fn layered_artwork(&self, name: &str) -> Option<Artwork> {
         let data = self.own.as_ref()?.as_ref().ok()?;
         let mut art = crate::ai::read_private(data, name, self.size).ok()?;
@@ -1327,16 +1327,19 @@ impl<'a> Reader<'a> {
             self.transparency = true;
         }
         // Text that a clip hides (or that's off the page).
-        if !gs.clips.iter().all(|c| c.contains(start)) {
-            return;
-        }
         let page = tm.then(&gs.ctm);
         let [a, b, c, d, _, _] = page.0;
+        let end = to_page(tm).apply(DVec2::ZERO);
+        let up = DVec2::new(c, d) * t.size * drift_draft::page::CAP_HEIGHT;
+        if !shows_text(&gs.clips, start, end, up) {
+            self.clipping.texts += 1;
+            return;
+        }
         let size = t.size * (c * c + d * d).sqrt();
         self.texts.push(PdfText {
             text,
             start,
-            end: to_page(tm).apply(DVec2::ZERO),
+            end,
             size: size.abs(),
             angle: b.atan2(a),
             color: gs.fill,
@@ -1663,7 +1666,8 @@ impl<'a> Reader<'a> {
                     }
                     if !paths.is_empty() && (strokes || fills) {
                         self.segments += paths.iter().map(|s| s.segs.len()).sum::<usize>();
-                        let (stroke_parts, fill_parts, clipped) = clip_paint(&paths, &gs.clips);
+                        let (stroke_parts, fill_parts, clipped) =
+                            clip_painted(&paths, &gs.clips, strokes, true);
                         self.clipping.add_painted(clipped, fills);
                         let scale = gs.scale();
                         let stroke = strokes.then(|| Stroke {
@@ -2309,6 +2313,23 @@ mod tests {
         // A 3.5 mm cap height.
         let cap = t.size * drift_draft::page::CAP_HEIGHT;
         assert!((cap - 3.5).abs() < 0.05, "{cap}");
+    }
+
+    #[test]
+    fn text_over_a_clips_edge_comes_in_and_what_is_left_out_is_counted() {
+        let content = b"100 100 300 100 re W n BT /F1 24 Tf 1 0 0 1 95 170 Tm (starts left of it) Tj \
+            1 0 0 1 150 140 Tm (inside) Tj 1 0 0 1 420 140 Tm (beside) Tj 1 0 0 1 10 140 Tm (off) Tj ET";
+        use lopdf::dictionary;
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        };
+        let resources = dictionary! { "Font" => dictionary! { "F1" => font } };
+        let art = read_artwork(&one_page(content, resources), 1, "plan").unwrap();
+        let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["starts left of it", "inside"]);
+        assert_eq!(art.clipping.texts, 2);
+        assert!(art.notes.iter().any(|n| n.contains("2 texts left out")));
     }
 
     #[test]

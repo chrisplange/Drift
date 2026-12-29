@@ -104,6 +104,11 @@ pub const MIN_SEGMENTS: usize = 4;
 /// at a slight angle. They are made to, where that moves nothing farther than the tolerance.
 pub const SMOOTH_MOST: f64 = 0.2618;
 
+/// Ends that meet nothing are looked round farther for ([`Options::stretch`]) only where
+/// they are few: this many, or one to this many curves, at most.
+const STRETCH_FEW: usize = 8;
+const STRETCH_PART: usize = 100;
+
 /// The fewest segments taken for a smooth curve.
 pub const MIN_CURVE_SEGMENTS: usize = 4;
 
@@ -2607,6 +2612,9 @@ impl<'a> State<'a> {
             }
         }
         let mut stretched = 0;
+        // (As things are before any end is looked round farther for: gone back to, where
+        // that turns out to be for too many.)
+        let unstretched = more(stretch, 1.0).then(|| (shapes.clone(), moved_to.clone()));
         if more(stretch, 1.0) {
             let far = stretch * tol;
             // The ends that still meet nothing, by place: lone, to be moved, not moved yet.
@@ -2766,6 +2774,18 @@ impl<'a> State<'a> {
                 stretched += 1;
             }
         }
+        // Looking farther is for the few last gaps of an outline. Where many ends meet
+        // nothing, they are not gaps but what the drawing is made of (the strokes of a
+        // texture, a pattern of dashes), and bringing them together would make closed
+        // areas of it.
+        if stretched > STRETCH_FEW.max(alive.len() / STRETCH_PART)
+            && let Some((was_shapes, was_moved)) = unstretched
+        {
+            shapes = was_shapes;
+            moved_to = was_moved;
+            stretched = 0;
+        }
+        let _ = &shapes;
         let mut snaps = Vec::new();
         for (n, (at, onto, moved)) in moved_to {
             let mut points: Vec<EntityId> = at_node[n].iter().map(|e| e.0).collect();

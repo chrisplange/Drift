@@ -300,7 +300,7 @@ fn regenerate_one(doc: &mut Document, id: OffsetId, mut o: Offset, report: &mut 
                 let added = match kind {
                     EntityKind::Line { a, b } => doc.add_line(a, b),
                     EntityKind::Circle { center, radius } => doc.add_circle(center, radius),
-                    EntityKind::Arc { center, start, end } => doc.add_arc(center, start, end),
+                    EntityKind::Arc { center, start, end } => doc.add_arc_exact(center, start, end),
                     EntityKind::Bezier { a, c1, c2, b } => doc.add_bezier(a, c1, c2, b),
                     _ => continue,
                 };

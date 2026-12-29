@@ -5,7 +5,7 @@
 //! it.
 
 use drift_core::{DVec2, Rgb, Shape, TextAlign};
-use drift_io::vector::{Artwork, Painted, shapes_of};
+use drift_io::vector::{Artwork, Painted, Seg, shapes_of};
 use drift_io::{ai, pdf_import};
 
 const DRAWING: &[u8] = include_bytes!("fixtures/illustrator-8.ai");
@@ -21,6 +21,10 @@ const CS3_TEXT: &[u8] = include_bytes!("fixtures/illustrator-cs3-text.ai");
 /// Images, symbols, effects, gradients and two artboards; and hidden and locked things.
 const OBJECTS: &[u8] = include_bytes!("fixtures/illustrator-2026-objects.ai");
 const HIDDEN: &[u8] = include_bytes!("fixtures/illustrator-2026-hidden.ai");
+/// Clipping masks of every kind, as Illustrator 2026 (last in their groups) and as version 8
+/// (first).
+const MASKS: &[u8] = include_bytes!("fixtures/illustrator-2026-masks.ai");
+const MASKS_8: &[u8] = include_bytes!("fixtures/illustrator-8-masks.ai");
 
 fn on<'a>(art: &'a Artwork, layer: &str) -> Vec<&'a Painted> {
     art.paths.iter().filter(|p| p.layer == layer).collect()
@@ -29,6 +33,25 @@ fn on<'a>(art: &'a Artwork, layer: &str) -> Vec<&'a Painted> {
 /// Where a shape is, to the four places of a point Illustrator writes.
 fn near(a: DVec2, x: f64, y: f64) -> bool {
     a.distance(DVec2::new(x, y)) < 1e-3
+}
+
+/// The corners of the box a path is in.
+fn bounds(p: &Painted) -> [f64; 4] {
+    let points = || {
+        p.subpaths
+            .iter()
+            .flat_map(|s| std::iter::once(s.start).chain(s.segs.iter().map(Seg::end)))
+    };
+    let lo = points().reduce(DVec2::min).unwrap();
+    let hi = points().reduce(DVec2::max).unwrap();
+    [lo.x, lo.y, hi.x, hi.y]
+}
+
+fn is_box(p: &Painted, wanted: [f64; 4]) -> bool {
+    bounds(p)
+        .iter()
+        .zip(wanted)
+        .all(|(a, b)| (a - b).abs() < 1e-3)
 }
 
 #[test]
@@ -122,7 +145,14 @@ fn check(art: &Artwork) {
         "{fills:?}"
     );
     assert_eq!(fills.len(), 6);
-    assert_eq!(on(art, "Masked").len(), 2);
+    // A circle and a bar, cut to a square mask of 40 mm, as the PDF copy shows them.
+    let [circle, bar] = on(art, "Masked")[..] else {
+        panic!("{:?}", on(art, "Masked"));
+    };
+    assert!(is_box(circle, [20.0, 10.0, 60.0, 50.0]), "{circle:?}");
+    assert!(is_box(bar, [20.0, 27.0, 60.0, 35.0]), "{bar:?}");
+    assert_eq!((art.clipping.trimmed, art.clipping.whole), (2, 0));
+    assert!(art.skipped.is_empty(), "{:?}", art.skipped);
     assert_eq!(on(art, "Child").len(), 1);
 
     // Each line of text whole, though Illustrator wrote "café" and "Turned" in pieces.
@@ -290,6 +320,13 @@ fn what_a_newer_drawing_has_is_read_or_counted() {
     ] {
         assert_eq!(count(layer), paths, "{layer}");
     }
+    // Cut to a circle 16 mm across: the rectangle's outline is open now, and the bar's end
+    // round.
+    let [outline, bar] = on(&art, "Clip")[..] else {
+        panic!("{:?}", on(&art, "Clip"));
+    };
+    assert!(outline.subpaths.iter().all(|s| !s.closed), "{outline:?}");
+    assert!(bounds(bar)[2] - bounds(bar)[0] < 16.0, "{bar:?}");
     assert_eq!(art.skipped["images"], 3);
     assert_eq!(art.skipped["symbols"], 2);
     assert_eq!(art.skipped["hidden objects"], 1);
@@ -325,4 +362,109 @@ fn hidden_and_locked_go_by_what_things_are_in() {
         let flags = art.layer_flags[layer];
         assert_eq!((flags.visible, flags.locked), (visible, locked), "{layer}");
     }
+}
+
+/// Each layer is a line and a filled square (or two) across a mask of 20 mm: what shows is what
+/// Illustrator's own PDF copy of the drawing shows.
+#[test]
+fn clipping_masks_hide_what_illustrator_hides() {
+    let new = pdf_import::read_artwork(MASKS, 1, "loose").unwrap();
+    let old = ai::read(MASKS_8, "loose").unwrap();
+    for art in [&new, &old] {
+        let check = |layer: &str, boxes: &[[f64; 4]]| {
+            let paths = on(art, layer);
+            assert_eq!(paths.len(), boxes.len(), "{layer}: {paths:?}");
+            for (p, b) in paths.iter().zip(boxes) {
+                assert!(is_box(p, *b), "{layer}: {p:?} isn't {b:?}");
+            }
+        };
+        check(
+            "Plain",
+            &[[10.0, 20.0, 30.0, 20.0], [20.0, 20.0, 30.0, 30.0]],
+        );
+        // One mask in another: the inner group's line and square are cut to both.
+        check(
+            "Nested",
+            &[
+                [110.0, 25.0, 130.0, 25.0],
+                [120.0, 20.0, 130.0, 20.0],
+                [120.0, 20.0, 130.0, 25.0],
+                [110.0, 12.0, 130.0, 12.0],
+            ],
+        );
+        // A group in a clip group; the line after it isn't clipped.
+        check(
+            "GroupIn",
+            &[
+                [10.0, 120.0, 30.0, 120.0],
+                [20.0, 120.0, 30.0, 130.0],
+                [10.0, 115.0, 30.0, 115.0],
+                [5.0, 135.0, 40.0, 135.0],
+            ],
+        );
+        // A path left open is closed to mask with.
+        check(
+            "Open",
+            &[[130.0, 70.0, 150.0, 70.0], [140.0, 70.0, 150.0, 80.0]],
+        );
+        // A mask with a fill and a stroke: the fill under what it masks, the stroke over it.
+        let whole = [210.0, 10.0, 230.0, 30.0];
+        check(
+            "Painted",
+            &[
+                whole,
+                [210.0, 20.0, 230.0, 20.0],
+                [220.0, 20.0, 230.0, 30.0],
+                whole,
+            ],
+        );
+        let painted = on(art, "Painted");
+        assert_eq!(painted[0].fill, Some(Rgb([0, 0, 200])));
+        assert!(painted[0].stroke.is_none() && painted[3].fill.is_none());
+        assert_eq!(painted[3].stroke.as_ref().unwrap().color, Rgb([0, 200, 0]));
+        // A compound mask: nothing shows in its hole, and the square across it comes in whole.
+        let hole = on(art, "Hole");
+        let runs: Vec<_> = hole[0]
+            .subpaths
+            .iter()
+            .map(|s| (s.start.x.round(), s.segs[0].end().x.round()))
+            .collect();
+        assert_eq!(runs, [(160.0, 165.0), (175.0, 180.0)]);
+        assert!(is_box(hole[1], [176.0, 12.0, 196.0, 18.0]));
+        assert_eq!(art.clipping.whole, 1);
+        // Its inner path running the same way as the outer, it has no hole.
+        check(
+            "SameWay",
+            &[[250.0, 20.0, 270.0, 20.0], [266.0, 12.0, 270.0, 18.0]],
+        );
+        // Text shows if it starts inside.
+        let texts: Vec<_> = art
+            .texts
+            .iter()
+            .filter(|t| t.layer == "Text")
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(texts, ["Inside", "Over the edge", "Two"]);
+        assert!(
+            art.notes
+                .iter()
+                .any(|n| n.starts_with("Clipping is applied"))
+        );
+    }
+    // A hidden mask hides nothing, and what is hidden in a clip group is left out. (Version 8
+    // can't say what is hidden.)
+    assert!(is_box(on(&new, "HiddenMask")[0], [45.0, 70.0, 75.0, 70.0]));
+    assert_eq!(on(&new, "HiddenInside").len(), 2);
+    assert_eq!(new.skipped["hidden objects"], 1);
+    // A mask made of text isn't applied, and that is said. (Version 8 has it as outlines.)
+    assert!(is_box(on(&new, "TextMask")[0], [165.0, 72.0, 230.0, 72.0]));
+    let unapplied = |art: &Artwork| {
+        art.skipped
+            .iter()
+            .filter(|(what, _)| what.starts_with("clipping masks"))
+            .map(|(_, n)| n)
+            .sum::<usize>()
+    };
+    assert_eq!((unapplied(&new), unapplied(&old)), (1, 0));
+    assert_eq!(on(&old, "TextMask")[0].subpaths.len(), 8);
 }

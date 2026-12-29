@@ -291,8 +291,8 @@ impl PageDrawing {
 
     /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
     /// earlier), from Illustrator's own data, if that has them and shows all the page does.
-    /// What a clipping mask hides comes in whole that way, which is easier to put right than
-    /// a drawing with all its layers in one; an image left out isn't.
+    /// What a mask made of text hides comes in whole that way, which is easier to put right
+    /// than a drawing with all its layers in one; an image left out isn't.
     fn layered_artwork(&self, name: &str) -> Option<Artwork> {
         let data = self.own.as_ref()?.as_ref().ok()?;
         let mut art = crate::ai::read_private(data, name, self.size).ok()?;

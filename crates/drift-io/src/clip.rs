@@ -69,35 +69,46 @@ impl Clip {
         }
     }
 
-    /// The region inside subpaths (each as a closed ring). `None` if they enclose nothing.
+    /// The region inside subpaths (each as a closed ring), a ring in another being a hole.
+    /// `None` if they enclose nothing.
     pub fn from_subpaths(subpaths: &[Subpath]) -> Option<Clip> {
-        let rings: Vec<Vec<DVec2>> = subpaths
+        Clip::from_rings(rings(subpaths))
+    }
+
+    /// The same by the winding rule, under which a ring is a hole only if it runs the other way
+    /// round from what it is in. (Where rings cross, what they share still counts as outside.)
+    pub fn from_subpaths_winding(subpaths: &[Subpath]) -> Option<Clip> {
+        /// More rings than this and they are taken as holes in each other.
+        const MOST: usize = 1000;
+        let all = rings(subpaths);
+        if all.len() < 2 || all.len() > MOST {
+            return Clip::from_rings(all);
+        }
+        let turn = |ring: &[DVec2]| if area(ring) > 0.0 { 1 } else { -1 };
+        let bounds_it = |k: usize, ring: &[DVec2]| {
+            let around: i32 = all
+                .iter()
+                .enumerate()
+                .filter(|(j, other)| {
+                    *j != k
+                        && ring
+                            .first()
+                            .is_some_and(|p| drift_core::polygon::contains(other, *p))
+                })
+                .map(|(_, other)| turn(other))
+                .sum();
+            (around == 0) != (around + turn(ring) == 0)
+        };
+        let edges = all
             .iter()
-            .map(|s| {
-                let mut ring = vec![s.start];
-                let mut from = s.start;
-                for seg in &s.segs {
-                    match *seg {
-                        Seg::Line(p) => ring.push(p),
-                        Seg::Cubic(c1, c2, p) => ring.extend(
-                            drift_core::Shape::Bezier {
-                                p: [from, c1, c2, p],
-                            }
-                            .flatten(drift_core::tolerance::FLATTEN_MM)
-                            .into_iter()
-                            .skip(1),
-                        ),
-                    }
-                    from = seg.end();
-                }
-                if ring.len() > 1 && ring.first() == ring.last() {
-                    ring.pop();
-                }
-                ring.dedup_by(|a, b| a.distance(*b) < tolerance::SAME);
-                ring
-            })
-            .filter(|r| r.len() >= 3 && area(r).abs() > tolerance::NONE)
+            .enumerate()
+            .filter(|(k, ring)| bounds_it(*k, ring))
+            .map(|(_, ring)| ring.clone())
             .collect();
+        Clip::from_rings(edges)
+    }
+
+    fn from_rings(rings: Vec<Vec<DVec2>>) -> Option<Clip> {
         if rings.is_empty() {
             return None;
         }
@@ -233,6 +244,37 @@ impl Clip {
         ts.dedup_by(|a, b| (*a - *b).abs() < tolerance::SAME);
         ts
     }
+}
+
+/// Subpaths as closed rings of points, those that enclose nothing left out.
+fn rings(subpaths: &[Subpath]) -> Vec<Vec<DVec2>> {
+    subpaths
+        .iter()
+        .map(|s| {
+            let mut ring = vec![s.start];
+            let mut from = s.start;
+            for seg in &s.segs {
+                match *seg {
+                    Seg::Line(p) => ring.push(p),
+                    Seg::Cubic(c1, c2, p) => ring.extend(
+                        drift_core::Shape::Bezier {
+                            p: [from, c1, c2, p],
+                        }
+                        .flatten(drift_core::tolerance::FLATTEN_MM)
+                        .into_iter()
+                        .skip(1),
+                    ),
+                }
+                from = seg.end();
+            }
+            if ring.len() > 1 && ring.first() == ring.last() {
+                ring.pop();
+            }
+            ring.dedup_by(|a, b| a.distance(*b) < tolerance::SAME);
+            ring
+        })
+        .filter(|r| r.len() >= 3 && area(r).abs() > tolerance::NONE)
+        .collect()
 }
 
 fn point(from: DVec2, seg: &Seg, t: f64) -> DVec2 {
@@ -537,6 +579,34 @@ mod tests {
         assert!(
             matches!(stroke[0].segs[0], Seg::Cubic(_, _, end) if end.distance(v(10.0, 5.0)) < 1e-6)
         );
+    }
+
+    #[test]
+    fn by_winding_only_a_ring_run_the_other_way_is_a_hole() {
+        let turned = |s: &Subpath| Subpath {
+            start: v(s.start.y, s.start.x),
+            segs: s
+                .segs
+                .iter()
+                .map(|g| Seg::Line(v(g.end().y, g.end().x)))
+                .collect(),
+            closed: true,
+        };
+        let (outer, inner, core) = (square(0.0, 10.0), square(2.0, 8.0), square(4.0, 6.0));
+        let holds = |rings: &[Subpath], p: f64| {
+            Clip::from_subpaths_winding(rings)
+                .unwrap()
+                .contains(v(p, p + 0.1))
+        };
+        let same = [outer.clone(), inner.clone()];
+        assert!(holds(&same, 5.0) && !Clip::from_subpaths(&same).unwrap().contains(v(5.0, 5.1)));
+        // One ring is left, so it is a rectangle fills can be cut to.
+        assert!(Clip::from_subpaths_winding(&same).unwrap().convex);
+        let hole = [outer.clone(), turned(&inner)];
+        assert!(!holds(&hole, 5.0) && holds(&hole, 1.0));
+        // An island in the hole.
+        let island = [outer, turned(&inner), core];
+        assert!(holds(&island, 5.0) && !holds(&island, 3.0) && holds(&island, 1.0));
     }
 
     #[test]

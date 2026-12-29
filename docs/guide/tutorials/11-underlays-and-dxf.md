@@ -163,9 +163,9 @@ Drawings made in Illustrator (with or without CADTools), Inkscape, Affinity or F
 from any CAD program, come in the same way. Illustrator `.ai` files are read through the PDF
 copy of the artwork Illustrator saves in them. If **Create PDF Compatible File** was off when
 the file was saved, or it is from Illustrator 8 or earlier, Drift reads Illustrator's own form
-of the drawing instead: layers, sublayers, paths, fills and text come in, but clipping masks
-aren't applied (what they hide comes in whole), and images and symbols are left out. To have
-those too, save the file again in Illustrator with that option on.
+of the drawing instead: layers, sublayers, paths, fills and text come in, cut to their
+clipping masks, but images and symbols are left out, and what a mask made of text hides comes
+in whole. To have those right too, save the file again in Illustrator with that option on.
 
 1. Choose **File → Import…** and pick an SVG, PDF or `.ai` file. Or drop one on the window
    and choose **Import into this drawing…**.

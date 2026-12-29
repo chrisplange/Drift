@@ -13,7 +13,9 @@
 //!
 //! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
 //! format as other programs export it (Rhino, CorelDRAW, CAD and GIS tools). Illustrator 9 and
-//! later save a PDF with this inside it, which [`crate::pdf_import`] reads.
+//! later save a PDF with this inside it, packed or not: [`crate::pdf_import`] takes it out
+//! where the PDF has no drawing of its own, and it is read here all the same
+//! ([`read_private`]).
 // Reads files from anywhere: bad input is an error or is skipped, never a panic
 // (tests/import_robustness.rs). Tests may unwrap.
 #![cfg_attr(
@@ -21,12 +23,14 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+use std::borrow::Cow;
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::fmt::Write as _;
 
 use drift_core::{Bounds, DVec2, Rgb, TextAlign};
 use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern};
 
+use crate::ai_text::Stories;
 use crate::svg::{Piece, chains, dashed, pieces, stretches};
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
 
@@ -59,6 +63,10 @@ pub fn is_postscript(bytes: &[u8]) -> bool {
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
 fn num(v: f64) -> String {
@@ -822,29 +830,36 @@ pub fn write(d: &Drawing) -> Vec<u8> {
 const MAX_LAYERS: usize = 500;
 
 /// The most a packed file is unpacked to.
-const UNPACKED: usize = 512 << 20;
+pub(crate) const UNPACKED: usize = 512 << 20;
+
+/// What is left out of a file, as [`Artwork::skipped`] calls it.
+pub(crate) const MASKS: &str = "clipping masks (what they hide comes in whole)";
+pub(crate) const HIDDEN: &str = "hidden objects";
+pub(crate) const IMAGES: &str = "images";
+pub(crate) const UNREAD_TEXT: &str = "texts Drift can't read";
 
 /// What an operator is given.
 #[derive(Clone, Debug)]
 enum Val {
     Num(f64),
     Str(Vec<u8>),
-    Name,
+    /// A name, without its slash.
+    Name(String),
     Array(Vec<f64>),
 }
 
 /// A colour as the file gives it.
-fn gray(g: f64) -> Rgb {
+pub(crate) fn gray(g: f64) -> Rgb {
     let v = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgb([v, v, v])
 }
 
-fn rgb_of(c: &[f64]) -> Rgb {
+pub(crate) fn rgb_of(c: &[f64]) -> Rgb {
     let v = |k: usize| (c.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgb([v(0), v(1), v(2)])
 }
 
-fn cmyk(c: &[f64]) -> Rgb {
+pub(crate) fn cmyk(c: &[f64]) -> Rgb {
     let v = |k: usize| c.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
     let k = v(3);
     rgb_of(&[
@@ -906,6 +921,22 @@ struct Compound {
     subpaths: Vec<Subpath>,
     fill: bool,
     stroke: bool,
+    /// Its last path was filled, or stroked, with a gradient.
+    gradient: Gradient,
+}
+
+/// What a gradient paints: a path's fill, or (Illustrator CS6 on) its stroke.
+#[derive(Clone, Copy, Default)]
+struct Gradient {
+    fill: bool,
+    stroke: bool,
+}
+
+/// A frame of text the artwork refers to (`/AI11Text`): which text document, story and frame.
+#[derive(Clone, Copy, Default)]
+struct FrameRef {
+    document: usize,
+    frame: usize,
 }
 
 struct Reader {
@@ -921,7 +952,11 @@ struct Reader {
     path: Option<Subpath>,
     compound: Option<Compound>,
     clip_next: bool,
-    gradient: bool,
+    gradient: Gradient,
+    /// What is drawn now is hidden by itself, and so is one of the groups it is in: how it was
+    /// for each when it began.
+    hidden: bool,
+    hidden_in: Vec<bool>,
     fill: Rgb,
     stroke: Rgb,
     opacity: f64,
@@ -937,6 +972,11 @@ struct Reader {
     font_size: f64,
     leading: Option<f64>,
     align: TextAlign,
+    /// The file's text documents (Illustrator CS on), the frame of one being referred to, and
+    /// the corner of the canvas they are placed from.
+    stories: [Option<Stories>; 2],
+    frame: Option<FrameRef>,
+    corner: DVec2,
     done: bool,
 }
 
@@ -1015,24 +1055,42 @@ impl Reader {
         name
     }
 
+    /// Whether what is drawn now is hidden, though its layer isn't: it is left out, as it is
+    /// from a PDF.
+    fn left_hidden(&mut self) -> bool {
+        let hidden = self.hidden || self.hidden_in.contains(&true);
+        if hidden {
+            self.art.skip(HIDDEN);
+        }
+        hidden
+    }
+
     fn painted(&mut self, subpaths: Vec<Subpath>, fill: bool, stroke: bool) {
-        if subpaths.is_empty() || !(fill || stroke) {
+        if subpaths.is_empty() || !(fill || stroke) || self.left_hidden() {
             return;
         }
         let layer = self.layer();
-        let fill_color = if self.gradient {
+        const GREY: Rgb = Rgb([128, 128, 128]);
+        let fill_color = if self.gradient.fill && fill {
             self.art.note(
                 "Gradient fills come in as a flat grey: Drift's fills are one colour".to_owned(),
             );
-            Rgb([128, 128, 128])
+            GREY
         } else {
             self.fill
+        };
+        let stroke_color = if self.gradient.stroke && stroke {
+            self.art
+                .note("Gradient strokes come in as a flat grey: Drift's lines are one colour");
+            GREY
+        } else {
+            self.stroke
         };
         self.art.paths.push(Painted {
             layer,
             subpaths,
             stroke: stroke.then(|| Stroke {
-                color: self.stroke,
+                color: stroke_color,
                 width: self.width,
                 dashes: self.dashes.clone(),
             }),
@@ -1061,14 +1119,14 @@ impl Reader {
         }
         if self.clip_next {
             self.clip_next = false;
-            self.art
-                .skip("clipping masks (what they hide comes in whole)");
+            self.art.skip(MASKS);
             return;
         }
         match &mut self.compound {
             Some(c) => {
                 c.fill |= fill;
                 c.stroke |= stroke;
+                c.gradient = self.gradient;
                 c.subpaths.push(path);
             }
             None => self.painted(vec![path], fill, stroke),
@@ -1091,6 +1149,9 @@ impl Reader {
             return;
         };
         let tail = self.tail.take();
+        if self.left_hidden() {
+            return;
+        }
         let [a, b, c, d, tx, ty] = run.matrix;
         let scale = a.hypot(b);
         if run.size <= 0.0 || scale <= 0.0 {
@@ -1176,6 +1237,64 @@ impl Reader {
         }
     }
 
+    /// Part of a dictionary among the artwork: `value /Key ,`. The ones that say which text a
+    /// frame shows are followed.
+    fn entry(&mut self) {
+        let [.., Val::Num(value), Val::Name(key)] = &self.stack[..] else {
+            return;
+        };
+        let Some(frame) = &mut self.frame else {
+            return;
+        };
+        let value = if (0.0..1e9).contains(value) {
+            *value as usize
+        } else {
+            usize::MAX
+        };
+        match key.as_str() {
+            "FreeUndo" => frame.document = value,
+            "FrameIndex" => frame.frame = value,
+            // (The last of the three.)
+            "StoryIndex" => {
+                let frame = *frame;
+                self.frame = None;
+                self.show_frame(frame, value);
+            }
+            _ => {}
+        }
+    }
+
+    /// The text of a frame, line by line as Illustrator set it.
+    fn show_frame(&mut self, frame: FrameRef, story: usize) {
+        if self.left_hidden() {
+            return;
+        }
+        let lines = self
+            .stories
+            .get_mut(frame.document)
+            .and_then(Option::as_mut)
+            .and_then(|s| s.take(story, frame.frame));
+        let Some(lines) = lines else {
+            self.art.skip(UNREAD_TEXT);
+            return;
+        };
+        let layer = self.layer();
+        for line in lines {
+            if line.on_path {
+                self.art.note("Text along a path comes in straight");
+            }
+            self.art.texts.push(Text {
+                layer: layer.clone(),
+                text: line.text,
+                at: line.at + self.corner,
+                size: line.size,
+                angle: line.angle,
+                color: Some(line.color),
+                align: line.align,
+            });
+        }
+    }
+
     fn string(&mut self) -> Option<Vec<u8>> {
         let at = self.stack.iter().rposition(|v| matches!(v, Val::Str(_)))?;
         match self.stack.get(at) {
@@ -1243,26 +1362,40 @@ impl Reader {
             "B" => self.finish(false, true, true),
             "b" => self.finish(true, true, true),
             "*u" => {
+                self.hidden_in.push(self.hidden);
                 self.compound = Some(Compound {
                     subpaths: Vec::new(),
                     fill: false,
                     stroke: false,
+                    gradient: Gradient::default(),
                 })
             }
             "*U" => {
                 if let Some(c) = self.compound.take() {
+                    // (A gradient is over by the time its compound path is.)
+                    let after = std::mem::replace(&mut self.gradient, c.gradient);
                     self.painted(c.subpaths, c.fill, c.stroke);
+                    self.gradient = after;
                 }
+                self.hidden_in.pop();
             }
             "u" => {
+                self.hidden_in.push(self.hidden);
                 self.grouped += 1;
                 self.groups.push(self.grouped);
             }
             "U" => {
+                self.hidden_in.pop();
                 self.groups.pop();
                 self.clip_next = false;
             }
-            "Q" => self.clip_next = false,
+            "q" => self.hidden_in.push(self.hidden),
+            "Q" => {
+                self.hidden_in.pop();
+                self.clip_next = false;
+            }
+            // Whether the object that comes next (a group, too) is hidden.
+            "Xw" => self.hidden = self.one().is_some_and(|v| v != 0.0),
             "w" => {
                 if let Some(w) = self.one() {
                     self.width = w.max(0.0);
@@ -1328,16 +1461,32 @@ impl Reader {
                     self.opacity = o.clamp(0.0, 1.0);
                 }
             }
-            "Bb" => self.gradient = true,
+            "Bb" => match self.one() {
+                Some(1.0) => self.gradient.stroke = true,
+                _ => self.gradient.fill = true,
+            },
             "BB" => {
                 // What outlines a gradient: 1 strokes it, 2 closes and strokes it.
                 let how = self.one().unwrap_or(0.0);
                 if self.path.is_some() {
                     self.finish(how == 2.0, true, how >= 1.0);
                 }
-                self.gradient = false;
+                self.gradient = Gradient::default();
             }
-            "XI" => self.art.skip("images"),
+            // An image in the file, or (after its name) one it is linked to.
+            "XI" | "`" => self.image(),
+            ":" => {
+                let what = match self.stack.last() {
+                    Some(Val::Name(what)) => what.as_str(),
+                    _ => "",
+                };
+                if what == "AI11Text" {
+                    self.frame = Some(FrameRef::default());
+                } else if what == "SymbolInstance" && !self.left_hidden() {
+                    self.art.skip("symbols");
+                }
+            }
+            "," => self.entry(),
             "Lb" => {
                 let flags: Vec<f64> = self
                     .stack
@@ -1348,13 +1497,16 @@ impl Reader {
                     })
                     .collect();
                 let on = |k: usize| flags.get(k).is_none_or(|v| *v != 0.0);
+                // A sublayer is hidden, locked or not printed with the layer it is in, whatever
+                // it says itself.
+                let of = self.layers.last().map(|(_, f)| *f).unwrap_or_default();
                 // (Its name comes next.)
                 self.layers.push((
                     None,
                     LayerFlags {
-                        visible: on(0),
-                        locked: !on(2),
-                        printable: on(3),
+                        visible: on(0) && of.visible,
+                        locked: !on(2) || of.locked,
+                        printable: on(3) && of.printable,
                     },
                 ));
             }
@@ -1398,7 +1550,7 @@ impl Reader {
                 let named = self
                     .stack
                     .iter()
-                    .position(|v| matches!(v, Val::Name))
+                    .position(|v| matches!(v, Val::Name(_)))
                     .map_or(0, |k| k + 1);
                 if let Some(Val::Num(size)) = self.stack.get(named) {
                     self.font_size = *size;
@@ -1433,6 +1585,12 @@ impl Reader {
         self.stack.clear();
     }
 
+    fn image(&mut self) {
+        if !self.left_hidden() {
+            self.art.skip(IMAGES);
+        }
+    }
+
     fn paint(&mut self, fill: bool, color: Rgb) {
         if fill {
             self.fill = color;
@@ -1445,8 +1603,8 @@ impl Reader {
 /// What a comment line asks for next.
 enum Skip {
     No,
-    /// Leave out everything up to a line starting with this.
-    Until(&'static str),
+    /// Leave out everything up to a line starting with one of these.
+    Until(&'static [&'static str]),
     Bytes(usize),
 }
 
@@ -1459,6 +1617,25 @@ fn four(line: &str) -> Option<[f64; 4]> {
         .filter_map(|s| s.parse().ok())
         .collect();
     <[f64; 4]>::try_from(v.get(..4)?).ok()
+}
+
+/// The number after a comment's colon.
+fn one(line: &str) -> Option<f64> {
+    let v = line.split_once(':')?.1.split_whitespace().next()?;
+    v.parse().ok().filter(|n: &f64| n.is_finite())
+}
+
+/// A comment that says how many bytes of data come after it. (Among what is itself in
+/// comments, as an image's mask is, the data still isn't.)
+fn data_line(line: &str) -> Option<&str> {
+    let line = line.trim_start_matches("%_");
+    (line.starts_with("%%BeginData:") || line.starts_with("%%BeginBinary:")).then_some(line)
+}
+
+/// From the corner of a canvas that text is placed on to where the artwork has its zero: the
+/// template's middle is in the middle of the canvas.
+fn corner(canvas: f64, middle: Option<DVec2>) -> DVec2 {
+    middle.unwrap_or_default() + DVec2::new(-canvas, canvas) / 2.0
 }
 
 /// The two numbers after a comment's colon.
@@ -1480,20 +1657,53 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
     if !is_postscript(bytes) {
         return Err("it isn't an Illustrator file Drift can read".into());
     }
-    // Illustrator CS packs all after its header.
-    const PACKED: &[u8] = b"%AI12_CompressedData";
-    let unpacked;
-    let bytes = match find(bytes, PACKED) {
-        Some(at) => {
-            let (head, tail) = bytes.split_at(at);
-            let data = tail.get(PACKED.len()..).unwrap_or_default();
-            let body = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, UNPACKED)
-                .map_err(|_| "its packed artwork can't be unpacked".to_owned())?;
-            unpacked = [head, &body].concat();
-            &unpacked[..]
-        }
-        None => bytes,
+    read_plain(&unpacked(bytes, UNPACKED)?, name, None)
+}
+
+/// Read what Illustrator keeps for itself in the PDF kind of file: the same form, usually
+/// packed. `page` is the PDF page's size, in points.
+pub(crate) fn read_private(bytes: &[u8], name: &str, page: DVec2) -> Result<Artwork, String> {
+    read_plain(&unpacked(bytes, UNPACKED)?, name, Some(page))
+}
+
+/// The file with what is packed in it unpacked, to `limit` bytes at most: from Illustrator CS
+/// all after the header can be, and from Illustrator 2020 all of it is, in Zstandard.
+fn unpacked(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
+    const ZLIB: &[u8] = b"%AI12_CompressedData";
+    const ZSTANDARD: &[u8] = b"%AI24_ZStandard_Data";
+    let split = |mark: &[u8]| {
+        let at = find(bytes, mark)?;
+        Some((bytes.get(..at)?, bytes.get(at + mark.len()..)?))
     };
+    let (head, body) = if let Some((head, data)) = split(ZSTANDARD) {
+        (head, unzstd(data, limit))
+    } else if let Some((head, data)) = split(ZLIB) {
+        let body = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, limit).ok();
+        (head, body)
+    } else {
+        return Ok(Cow::Borrowed(bytes));
+    };
+    let body = body.ok_or("its packed artwork can't be unpacked")?;
+    Ok(Cow::Owned([head, &body].concat()))
+}
+
+/// Zstandard data unpacked, if it is whole and comes to `limit` bytes at most.
+fn unzstd(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    ruzstd::decoding::StreamingDecoder::new(data)
+        .ok()?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut out)
+        .ok()?;
+    (out.len() <= limit).then_some(out)
+}
+
+/// Read a file with nothing in it packed. `page` is its page's size, where something else
+/// than the file itself says it.
+fn read_plain(bytes: &[u8], name: &str, page: Option<DVec2>) -> Result<Artwork, String> {
+    let stories = ["/AI11TextDocument", "/AI11UndoFreeTextDocument"]
+        .map(|key| Stories::read(&crate::ai_text::document(bytes, key)?));
     let mut r = Reader {
         art: Artwork::default(),
         stack: Vec::new(),
@@ -1504,7 +1714,9 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         path: None,
         compound: None,
         clip_next: false,
-        gradient: false,
+        gradient: Gradient::default(),
+        hidden: false,
+        hidden_in: Vec::new(),
         fill: Rgb([0, 0, 0]),
         stroke: Rgb([0, 0, 0]),
         opacity: 1.0,
@@ -1518,14 +1730,24 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         font_size: 12.0,
         leading: None,
         align: TextAlign::Left,
+        stories,
+        frame: None,
+        corner: DVec2::ZERO,
         done: false,
     };
+    // The canvas the text is placed on, and how many of its points one in the file is: ten, on
+    // the large canvas Illustrator 2020 brought.
+    let mut canvas = 16383.0;
+    let mut large = 1.0;
+    let mut cropmarks: Option<[f64; 4]> = None;
     let mut art_size: Option<DVec2> = None;
     let mut middle: Option<DVec2> = None;
     let mut bbox: Option<[f64; 4]> = None;
     let mut hires: Option<[f64; 4]> = None;
     let mut i = 0;
-    let mut skip_until: Option<&'static str> = None;
+    let mut skip_until: Option<&'static [&'static str]> = None;
+    // Data is marked where it ends, so far as is known.
+    let mut data_ends = true;
     let at = |k: usize| bytes.get(k).copied();
     while let Some(b) = at(i) {
         if r.done {
@@ -1537,15 +1759,16 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
                 .get(i..)
                 .and_then(|rest| rest.iter().position(|c| *c == b'\n' || *c == b'\r'))
                 .map_or(bytes.len(), |n| i + n);
-            let line = String::from_utf8_lossy(bytes.get(i..end).unwrap_or_default()).into_owned();
+            let line = bytes.get(i..end).unwrap_or_default();
             i = end;
             if let Some(until) = skip_until {
-                if line.starts_with(until) {
+                if until.iter().any(|end| line.starts_with(end.as_bytes())) {
                     skip_until = None;
                 }
                 i += 1;
                 continue;
             }
+            let line = String::from_utf8_lossy(line).into_owned();
             let skip = if line.starts_with("%%HiResBoundingBox:") {
                 hires = four(&line).or(hires);
                 Skip::No
@@ -1557,16 +1780,32 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
                 Skip::No
             } else if line.starts_with("%AI3_TemplateBox:") {
                 middle = two(&line).or(middle);
+                r.corner = corner(canvas, middle);
+                Skip::No
+            } else if line.starts_with("%AI3_Cropmarks:") {
+                cropmarks = four(&line).or(cropmarks);
+                Skip::No
+            } else if line.starts_with("%%Canvassize:") {
+                canvas = one(&line).unwrap_or(canvas);
+                r.corner = corner(canvas, middle);
+                Skip::No
+            } else if line.starts_with("%AI24_LargeCanvasScale:") {
+                large = one(&line).filter(|s| *s > 0.0).unwrap_or(large);
                 Skip::No
             } else if line.starts_with("%%BeginProlog") {
-                Skip::Until("%%EndProlog")
+                Skip::Until(&["%%EndProlog"])
             } else if line.starts_with("%%BeginSetup") {
-                Skip::Until("%%EndSetup")
+                // (All that is wanted of it is the text, read already.)
+                Skip::Until(&["%%EndSetup"])
             } else if line.starts_with("%AI5_Begin_NonPrinting") {
-                Skip::Until("%AI5_End_NonPrinting")
+                Skip::Until(&["%AI5_End_NonPrinting"])
             } else if line.starts_with("%AI5_BeginPalette") {
-                Skip::Until("%AI5_EndPalette")
-            } else if line.starts_with("%%BeginData:") || line.starts_with("%%BeginBinary:") {
+                Skip::Until(&["%AI5_EndPalette"])
+            } else if line.starts_with("%AI17_Begin_Content_if_version_gt:") {
+                // What only a newer Illustrator reads (a linked image's preview among it, which
+                // is bytes of any kind), and then what stands in for it.
+                Skip::Until(&["%AI17_Alternate_Content", "%AI17_End_Versioned_Content"])
+            } else if let Some(line) = data_line(&line) {
                 // Only a count of bytes is skipped by number: lines of hex are comments.
                 let mut words = line.split_whitespace().skip(1);
                 let count = words.next().and_then(|n| n.parse::<usize>().ok());
@@ -1588,7 +1827,24 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
                     if at(i) == Some(b'\r') && at(i + 1) == Some(b'\n') {
                         i += 1;
                     }
-                    i = i.saturating_add(1).saturating_add(n).min(bytes.len());
+                    let data = i.saturating_add(1);
+                    // An image: its operator is counted with its bytes. (Not a mask's, which is
+                    // in a comment.)
+                    if !line.starts_with("%_")
+                        && bytes.get(data..).is_some_and(|d| d.starts_with(b"XI"))
+                    {
+                        r.image();
+                    }
+                    i = data.saturating_add(n).min(bytes.len());
+                    // To where it says it ends: an image with transparency has more than is
+                    // counted. (The count can be a byte or two over, for its line ending.)
+                    if data_ends {
+                        let from = i.saturating_sub(4).max(data);
+                        match bytes.get(from..).and_then(|rest| find(rest, b"%%EndData")) {
+                            Some(more) => i = from + more,
+                            None => data_ends = false,
+                        }
+                    }
                 }
             }
             continue;
@@ -1684,8 +1940,8 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
                     i += 1;
                 }
                 let word = String::from_utf8_lossy(bytes.get(start..i).unwrap_or_default());
-                if word.starts_with('/') {
-                    r.stack.push(Val::Name);
+                if let Some(name) = word.strip_prefix('/') {
+                    r.stack.push(Val::Name(name.to_owned()));
                 } else if let Some(n) = word.parse::<f64>().ok().filter(|n| n.is_finite()) {
                     r.stack.push(Val::Num(n));
                 } else {
@@ -1720,20 +1976,30 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
         .zip(middle)
         .filter(|(size, mid)| (*size / 2.0 - *mid).abs().max_element() < 1.5)
         .map(|(size, _)| [0.0, 0.0, size.x, size.y]);
+    // From Illustrator CS4 on that size is the canvas's, and the artboard is given by itself.
+    // Between the two, the PDF page says how big it is.
+    let page = page
+        .zip(middle)
+        .filter(|(size, mid)| (*size / 2.0 - *mid).abs().max_element() < 1.5)
+        .map(|(size, _)| [0.0, 0.0, size.x, size.y]);
     let [x0, y0, x1, y1] = artboard
         .filter(sized)
+        .or(cropmarks.filter(sized))
+        .or(page.filter(sized))
         .or(hires.filter(sized))
         .or(bbox.filter(sized))
         .or_else(drawn)
         .unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let origin = DVec2::new(x0, y0);
-    let mm = |p: DVec2| (p - origin) / PT;
-    art.size = DVec2::new(x1 - x0, y1 - y0) / PT;
+    // (Illustrator's large canvas is drawn at a tenth.)
+    let unit = PT / large;
+    let mm = |p: DVec2| (p - origin) / unit;
+    art.size = DVec2::new(x1 - x0, y1 - y0) / unit;
     for path in &mut art.paths {
         if let Some(s) = &mut path.stroke {
-            s.width /= PT;
+            s.width /= unit;
             for d in &mut s.dashes {
-                *d /= PT;
+                *d /= unit;
             }
         }
         for sub in &mut path.subpaths {
@@ -1749,10 +2015,21 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
     for t in &mut art.texts {
         t.text.truncate(t.text.trim_end().len());
         t.at = mm(t.at);
-        t.size /= PT;
+        t.size /= unit;
     }
     if art.paths.is_empty() && art.texts.is_empty() {
         return Err("it has no artwork Drift can read".into());
+    }
+    // Each artboard is in the file's settings by its first corner.
+    let boards = match cropmarks {
+        Some(_) => count(bytes, b" (PositionPoint1)"),
+        None => 0,
+    };
+    if boards > 1 {
+        art.note(format!(
+            "The file has {boards} artboards: what is on them all comes in, placed by the one \
+             it was saved from"
+        ));
     }
     let hidden = art.layer_flags.values().filter(|f| !f.visible).count();
     if hidden > 0 {
@@ -2158,6 +2435,50 @@ LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trai
             read(&packed, "loose").unwrap(),
             read(ILLUSTRATOR_8.as_bytes(), "loose").unwrap()
         );
+    }
+
+    #[test]
+    fn what_is_packed_is_unpacked_so_far_and_no_further() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let plain = vec![7u8; 300_000];
+        for (mark, packed) in [
+            (
+                "%AI12_CompressedData",
+                miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6),
+            ),
+            (
+                "%AI24_ZStandard_Data",
+                compress_to_vec(&plain[..], CompressionLevel::Fastest),
+            ),
+        ] {
+            let mut file = format!("%!PS\n{mark}").into_bytes();
+            file.extend(&packed);
+            assert!(file.len() < 5000, "{mark}");
+            let whole = unpacked(&file, plain.len()).unwrap();
+            assert_eq!(whole.len(), 5 + plain.len(), "{mark}");
+            // One byte too many, and it is refused rather than cut.
+            assert!(unpacked(&file, plain.len() - 1).is_err(), "{mark}");
+            file.truncate(file.len() - packed.len() / 2);
+            assert!(unpacked(&file, plain.len()).is_err(), "{mark}");
+        }
+    }
+
+    #[test]
+    fn a_large_canvas_is_ten_times_what_it_says() {
+        let file = |scale: &str| {
+            format!(
+                "%!PS-Adobe-3.0 \n%AI5_FileFormat 14.0\n%AI3_Cropmarks: 0 0 720 720\n{scale}\
+                 %%EndComments\n[3 1]0 d 2 w 72 72 m 144 72 L S\n"
+            )
+        };
+        let small = read(file("").as_bytes(), "x").unwrap();
+        let large = read(file("%AI24_LargeCanvasScale: 10\n").as_bytes(), "x").unwrap();
+        assert!((large.size - small.size * 10.0).length() < 1e-9);
+        let (a, b) = (&small.paths[0], &large.paths[0]);
+        assert!((b.subpaths[0].start - a.subpaths[0].start * 10.0).length() < 1e-9);
+        let (a, b) = (a.stroke.as_ref().unwrap(), b.stroke.as_ref().unwrap());
+        assert!((b.width - a.width * 10.0).abs() < 1e-9);
+        assert!((b.dashes[0] - a.dashes[0] * 10.0).abs() < 1e-9);
     }
 
     #[test]

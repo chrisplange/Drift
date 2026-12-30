@@ -433,6 +433,8 @@ pub fn copy_into(
                         if let Some(link) = &mut block.link {
                             link.relative.clear();
                         }
+                        // (Its category is the other drawing's of that name.)
+                        dst.bring_category(src, &mut block);
                         dst.add_block(block)
                     });
                     blocks.insert(i.block, to);
@@ -1063,6 +1065,54 @@ mod tests {
         assert_eq!(to.doc.constraint_count(), 5);
         // In place: the same coordinates as the original.
         assert_eq!(to.bounds().min, v(0.0, 0.0));
+    }
+
+    /// A copy pasted into another drawing is of that drawing's category of the same name
+    /// (#1020): added there if it has none, and as it is there if it has one. A block the
+    /// drawing already has under that name stays what it is there.
+    #[test]
+    fn a_pasted_copy_is_of_the_category_of_the_same_name() {
+        use drift_core::{Category, Height};
+        let bed = crate::library::all().iter().find(|e| e.family == "Bed");
+        let bed = bed.expect("a bed");
+        let mut from = Editor::default();
+        let block = from.place_library(bed, v(0.0, 0.0), 0.0, false);
+        let name = from.doc.block(block).unwrap().name.clone();
+        from.selected_instances = from.doc.instances().map(|(id, _)| id).collect();
+        let text = from.copy_selection().unwrap();
+        let of = |ed: &Editor| {
+            let block = ed.doc.block_named(&name).and_then(|id| ed.doc.block(id));
+            let block = block.expect("the bed's block");
+            let category = block.category.and_then(|c| ed.doc.category(c));
+            (
+                category.map(|c| c.name.clone()),
+                category.and_then(|c| c.height),
+            )
+        };
+
+        // Into a drawing without it: the category comes along, with its height.
+        let mut to = Editor::default();
+        to.paste(&text, None).unwrap();
+        assert_eq!(of(&to), (Some("Furniture".into()), Some(Height::to(750.0))));
+        assert_eq!(to.doc.categories().count(), 1);
+        to.undo();
+        assert_eq!(to.doc.categories().count(), 0, "one undo step");
+
+        // Into one that has a category of that name: its own, as it is there.
+        let mut to = Editor::default();
+        let low = Some(Height::to(500.0));
+        to.doc.add_category(Category::new("furniture", low));
+        to.paste(&text, None).unwrap();
+        assert_eq!(of(&to), (Some("furniture".into()), low));
+        assert_eq!(to.doc.categories().count(), 1);
+
+        // Into one that has the block, as something else: it stays that.
+        let mut to = Editor::default();
+        let rugs = to.doc.add_category(Category::new("Rugs", None));
+        let had = to.library_block(bed);
+        to.doc.set_block_category(had, Some(rugs));
+        to.paste(&text, None).unwrap();
+        assert_eq!(of(&to), (Some("Rugs".into()), None));
     }
 
     #[test]

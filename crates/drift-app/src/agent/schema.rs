@@ -808,6 +808,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "sheet": { "type": "integer" },
                     "sheets": { "type": "boolean", "description": "dwg and dxf only: also write the sheets with In exports on, each as a layout whose views are viewports onto the model (default false)" },
                     "placement": { "type": "string", "enum": ["fit", "true-scale"], "description": "PDF only (refused for other formats), and only used when the drawing has no sheets: fit (default) puts the drawing on one A3 sheet at the scale that fits; true-scale prints it at 1:1 on a page sized to it plus a 5 mm margin, with dimensions and notes at paper size" },
+                    "hatches": { "type": "string", "enum": ["patterns", "lines"], "description": "ai only (refused for other formats): patterns (default) makes each hatch one path filled with a pattern swatch named after its pattern, which comes back into Drift as that hatch; lines draws them as loose lines" },
                     "region": region, "width": { "type": "integer" },
                     "overwrite": { "type": "boolean", "description": "Replace an existing file this server didn't export without keeping its last version as <name>.bak (by default it is kept)" }
                 }),

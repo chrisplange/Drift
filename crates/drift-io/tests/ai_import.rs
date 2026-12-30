@@ -249,6 +249,7 @@ fn boxes_on_a_grid_fill_what_the_winding_rule_says() {
                         .collect(),
                     stroke: None,
                     fill: Some(Rgb([0, 0, 0])),
+                    swatch: None,
                     fill_rule: rule,
                     fill_opacity: 1.0,
                 }],

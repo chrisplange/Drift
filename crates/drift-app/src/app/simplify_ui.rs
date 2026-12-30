@@ -83,6 +83,12 @@ pub(crate) struct Review {
     scope: Option<drift_core::GroupId>,
 }
 
+/// What the AI Assist button says of itself.
+const ASSIST_HINT: &str = "Not what you wanted? Ask an AI assistant connected to Drift to look \
+                           at this result and improve it. Drift keeps what was tried for it \
+                           and puts words to start it with on the clipboard: paste them into \
+                           the assistant's chat";
+
 /// The Reduce to outline panel's state.
 pub(crate) struct OutlineReview {
     /// The curves it is of (none: the whole drawing), as they were before it.
@@ -94,6 +100,8 @@ pub(crate) struct OutlineReview {
     sliding: f64,
     /// What the Reduce to outline now in the drawing did.
     pub(crate) done: Option<drift_edit::outline::Outlined>,
+    /// The curves of [`only`](Self::only) as it left them. None with `only` none.
+    result: Option<BTreeSet<EntityId>>,
     /// Whether that made an undo step.
     applied: bool,
     /// The history as it left it (see [`Mark`]).
@@ -250,6 +258,7 @@ impl DriftApp {
             detail: drift_edit::outline::DETAIL,
             sliding: drift_edit::outline::DETAIL,
             done: None,
+            result: None,
             applied: false,
             mark: self.history_mark(),
             scope: self.drawing.editor.edit_group(),
@@ -290,7 +299,17 @@ impl DriftApp {
         review.detail = detail;
         review.sliding = detail;
         let ed = &mut self.drawing.editor;
+        let curves_of = |ed: &Editor| -> BTreeSet<EntityId> {
+            let all = ed.doc.iter().filter(|(_, e)| !e.kind.is_point());
+            all.map(|(id, _)| id).collect()
+        };
+        let were = review.only.as_ref().map(|_| curves_of(ed));
         let done = ed.reduce_to_outline(review.only.as_ref(), detail);
+        review.result = review.only.as_ref().zip(were).map(|(only, were)| {
+            let now = curves_of(ed);
+            let made = now.difference(&were);
+            only.intersection(&now).chain(made).copied().collect()
+        });
         let plural = |n: usize, one: &str, many: &str| match n {
             1 => format!("1 {one}"),
             n => format!("{n} {many}"),
@@ -351,6 +370,7 @@ impl DriftApp {
         let (detail, done, applied) = (review.detail, review.done, review.applied);
         let mut sliding = review.sliding;
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        let mut assist = false;
         egui::Area::new(egui::Id::new("outline_review"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -431,6 +451,10 @@ impl DriftApp {
                                 theme::hint(ui, "Nothing to reduce with this much detail kept.");
                             }
                         }
+                        assist = ui
+                            .add(egui::Button::new("AI Assist").small())
+                            .on_hover_text(ASSIST_HINT)
+                            .clicked();
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui
@@ -447,6 +471,22 @@ impl DriftApp {
                 self.take_back_simplify();
             }
             self.set_status("As drawn: nothing reduced".into(), false, now);
+            return;
+        }
+        if assist {
+            let Some(review) = self.drawing.outline_review.as_ref() else {
+                return;
+            };
+            let tried = serde_json::json!({ "detail": review.detail });
+            let did = match review.done.filter(|_| review.applied) {
+                Some(d) => format!(
+                    "{} curves removed, {} cut back, {} gaps closed; {} closed areas made {}",
+                    d.removed, d.cut, d.closed, d.areas, d.kept_areas
+                ),
+                None => "nothing".to_owned(),
+            };
+            let curves = review.result.clone();
+            self.ai_assist(ctx, "Reduce to outline", tried, &did, curves.as_ref(), now);
             return;
         }
         if keep {
@@ -780,7 +820,7 @@ impl DriftApp {
         let original = self.simplified_from().map(|s| !s.hidden);
         let mut show_original = original.unwrap_or(false);
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
-        let mut outline = false;
+        let (mut outline, mut assist) = (false, false);
         egui::Area::new(egui::Id::new("simplify_review"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -922,14 +962,20 @@ impl DriftApp {
                                  view is close enough to hold a few thousand of its curves.",
                             );
                         }
-                        outline = ui
-                            .add(egui::Button::new("Reduce to outline").small())
-                            .on_hover_text(
-                                "Keep this, then leave only the silhouette and the lines \
-                                 between the large parts: for a thing drawn in more detail \
-                                 than a block wants. Its own undo step",
-                            )
-                            .clicked();
+                        ui.horizontal(|ui| {
+                            outline = ui
+                                .add(egui::Button::new("Reduce to outline").small())
+                                .on_hover_text(
+                                    "Keep this, then leave only the silhouette and the lines \
+                                     between the large parts: for a thing drawn in more \
+                                     detail than a block wants. Its own undo step",
+                                )
+                                .clicked();
+                            assist = ui
+                                .add(egui::Button::new("AI Assist").small())
+                                .on_hover_text(ASSIST_HINT)
+                                .clicked();
+                        });
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui
@@ -941,6 +987,28 @@ impl DriftApp {
             });
         if as_drawn {
             self.simplify_use_as_drawn(now);
+            return;
+        }
+        if assist {
+            let Some(review) = self.drawing.simplify_review.as_ref() else {
+                return;
+            };
+            let on: Vec<&str> = Pass::ALL
+                .into_iter()
+                .filter(|p| *pass_on(&mut review.options.clone(), *p))
+                .map(pass_label)
+                .collect();
+            let tried = serde_json::json!({
+                "tolerance_mm": review.options.tolerance,
+                "passes": on,
+                "points_on_their_own_removed": review.options.strays,
+            });
+            let did = match review.plan.is_empty() {
+                true => "nothing".to_owned(),
+                false => drift_edit::simplify::summary(&review.plan, |mm| self.small_length(mm)),
+            };
+            let curves = review.result.clone();
+            self.ai_assist(ctx, "Simplify", tried, &did, curves.as_ref(), now);
             return;
         }
         if outline {

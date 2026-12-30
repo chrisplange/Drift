@@ -113,6 +113,10 @@ whether it connected.
 
 What happens then:
 
+- **AI Assist** in the Simplify and Reduce to outline panels hands a clean-up you aren't happy
+  with to the assistant. Drift keeps what was tried and gives it to the assistant with its next
+  call; you paste the few words Drift copies into the assistant's chat and say what you want
+  different. Nothing reaches the assistant until you do.
 - Each change appears in the window as it is made. What the assistant just drew is
   selected, so you can see it.
 - Every change is one undo step, listed as "Assistant: add dimensions" and so on, mixed in

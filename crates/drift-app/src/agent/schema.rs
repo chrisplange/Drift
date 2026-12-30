@@ -18,6 +18,8 @@ pub const INSTRUCTIONS: &str = "\
 Drift is a tool for precision drawing in any discipline. It incorporates geometric relations and \
 driving dimensions. These tools create and edit one Drift drawing at a time.
 
+Working live in Drift, an answer may carry `ai_assist`: the user pressed AI Assist there after a clean-up (Simplify, Reduce to outline) whose result they don't want. It says what was run, with what settings, what it did, and which curves it was of (`ids`, or their number and `bounds`). Act on it before anything else: `render` that area, tell the user what you see, and improve it with these tools (`simplify` with other settings, or editing curves directly), asking what they want different if they haven't said.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.

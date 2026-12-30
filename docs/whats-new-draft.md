@@ -266,6 +266,9 @@ update together. Keep a copy of anything you may need in an older version.
   and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
   a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
   repair tolerance now follows the size of what is drawn, not only the size of the sheet.
+- **AI Assist.** When Simplify or Reduce to outline doesn't give what you wanted, the
+  **AI Assist** button in their panels hands the job to an assistant connected over the AI
+  link, with what was tried: paste the words it copies into the assistant's chat.
 - **Reduce to outline closes gaps.** An outline drawn in pieces that stop short of each
   other is joined up, so that what is left can be filled.
 - **Reduce to outline in the app.** The same as a command (**Reduce to outline**, OUTLINE)

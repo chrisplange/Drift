@@ -29,7 +29,8 @@ scales and mirrors it by its id, with or without geometry.
 Sheets (the pages that print): views makes a named view of a region of the model at a scale and \
 says what it shows; sheets places views on a sheet, moves them and lines them up; \
 sheet_dimensions adds and moves a sheet's own dimensions; notes adds notes with leaders, in the \
-model or on a sheet; render with `sheet` returns a picture of the sheet as it prints.
+model or on a sheet; annotations adds centre marks, callouts, ordinates, section and elevation \
+marks, grid lines and level, coordinate and slope markers; render with `sheet` returns a picture of the sheet as it prints.
 
 Work the way Drift is meant to be used, not by computing exact coordinates:
 1. To build or change geometry, write a Drift script and call run_script: rooms, walls, openings, \
@@ -834,6 +835,43 @@ The look, for add and update: `frame` (none, box, rounded, circle, hexagon, slot
                     "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
                     "underline": { "type": "boolean" }, "mask": { "type": "boolean" },
                     "angle": { "type": "number" }
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "annotations",
+            description: "Drafting annotations other than notes (the notes tool) and dimensions (add_dimensions): each is what Drift's own tool for it makes, sized on paper, and follows the geometry it is on. ops: \
+list: each with its id (n..), type and what it is on. \
+add {items}: one undo step; each item has a `type`: \
+centre_mark {curve}: on a circle or arc. \
+centreline {a, b}: midway between two lines, or through the centres of two circles, arcs or points. \
+hole_callout {curve, suffix?, label_at?}: `4× Ø6 THRU`, counting the holes of that size; `suffix` defaults to THRU (\"\" for none). \
+chamfer_callout {line, label_at?}: `2 × 45°` on a chamfer's line. \
+ordinate {origin, point, axis: x|y, label_at?}: the X or Y distance of a point from an origin point; those from one origin line up. \
+section {from, to, via?, label?, sheet?, flip?, view?}: a section mark, its cutting line from `from` to `to` (jogged through `via`), looking to the left of that way, or the right with `flip`; `label` defaults to the next letter. Linked to a `view`, its flags read that view's number and sheet. \
+elevation {at, angle, label?, sheet?, view?}: an elevation mark looking along `angle` (degrees counter-clockwise from +x); `label` defaults to the next number. \
+grid {line, name?, bubbles?}: make a line a grid line, named after the last one that runs its way (A, B, ... across 1, 2, ...); `bubbles`: both, start, end or none. \
+level {at, datum?}: the height of a point above the datum point (default the origin). coordinates {at, base?}: a point's X and Y from the base point. slope {line, near?, show?}: how steep a line is, as ratio, percent or degrees. For these three `at` is [x, y], a point id, or a curve id (the spot nearest `near`); `label_offset` is where the text stands from there in paper mm, and `prefix`, `suffix` and `text` (in place of the value) go round it. \
+`label_at` is where a callout's or an ordinate's text goes, in the model. \
+update {id, ...}: only what is given, of what that kind has. delete {ids}.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "add", "update", "delete"] },
+                    "items": { "type": "array", "items": { "type": "object", "additionalProperties": true, "properties": {
+                        "type": { "type": "string", "enum": ["centre_mark", "centreline", "hole_callout", "chamfer_callout", "ordinate", "section", "elevation", "grid", "level", "coordinates", "slope"] }
+                    }, "required": ["type"] } },
+                    "id": id("update: annotation id (\"n12\")"),
+                    "ids": ids("delete: annotation ids"),
+                    "label_at": coord(), "label_offset": coord(),
+                    "suffix": { "type": "string" }, "prefix": { "type": "string" }, "text": { "type": "string" },
+                    "label": { "type": "string" }, "sheet": { "type": "string" }, "flip": { "type": "boolean" },
+                    "view": { "type": ["string", "null"], "description": "update, a section or elevation mark: the view it reads (null: none)" },
+                    "from": coord(), "to": coord(), "at": coord(), "angle": { "type": "number" },
+                    "name": { "type": "string" },
+                    "bubbles": { "type": "string", "enum": ["both", "start", "end", "none"] },
+                    "show": { "type": "string", "enum": ["ratio", "percent", "degrees"] }
                 }),
                 &["op"],
             ),

@@ -11,6 +11,7 @@
 //! relation that conflicts, say), the drawing is left as it was.
 
 mod analyze;
+mod annotations;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use drift_edit::prefs::saved_new_rules;
@@ -364,6 +365,9 @@ impl Session {
                 let label = blocks::label(a);
                 self.step(&step(label), |s| blocks::blocks(s, a, image))
             }
+            "annotations" => self.step(&step(annotations::label(a)), |s| {
+                annotations::annotations(s, a)
+            }),
             "notes" => self.step(&step(notes::label(a)), |s| notes::notes(s, a)),
             "views" => self.step(&step(sheets::views_label(a)), |s| sheets::views(s, a)),
             "sheets" => self.step(&step(sheets::sheets_label(a)), |s| sheets::sheets(s, a)),
@@ -674,3 +678,6 @@ mod sheets_tests;
 
 #[cfg(test)]
 mod notes_tests;
+
+#[cfg(test)]
+mod annotations_tests;

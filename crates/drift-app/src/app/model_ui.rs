@@ -606,11 +606,11 @@ fn mark_views(set: &ViewSet, section: Side) -> Vec<&model::Placed> {
 /// style writes beside the flag.
 fn flag_reach(style: &drift_core::DraftStyle, level: bool, sheet: usize) -> [f64; 3] {
     use crate::annotations::{PT_PER_MM, paper_font};
-    use crate::flags::{TIP, flag_radius, line_gap};
+    use crate::flags::{TIP, flag_radius};
     // (In the points it is laid out in.)
     let font = paper_font(style.text_height);
     let r = flag_radius(font);
-    let mut reach = [2.0 * r + line_gap(r), TIP * r, r];
+    let mut reach = [2.0 * r, TIP * r, r];
     if style.mark == drift_core::MarkStyle::Caption {
         // Its sheet is written beside the ring, level with it: out past the end of a level
         // line, or to one side of an upright one. As wide as a long sheet number.

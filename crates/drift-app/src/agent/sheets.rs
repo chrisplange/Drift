@@ -495,6 +495,14 @@ fn port_of(
     }
 }
 
+/// Refused when viewport `index` is locked on its sheet: it stays where it is, and on it.
+fn unlocked(sh: &Sheet, index: usize) -> Result<(), String> {
+    if sh.view_item(index).is_some_and(|item| sh.is_locked(item)) {
+        return Err("that view is locked on its sheet: unlock it in Drift first".into());
+    }
+    Ok(())
+}
+
 /// Move viewport `index` by `by` on the paper, with the notes and scale bars that are its
 /// own (as dragging it does: a dimension through it follows the model, so it follows too).
 fn shift_port(sh: &mut Sheet, index: usize, by: DVec2) {
@@ -681,6 +689,7 @@ pub(super) fn sheets(s: &mut Session, a: &Value) -> Res {
         }
         "move" => {
             let index = port_of(&ed.doc, &sh, a, "view", "index")?;
+            unlocked(&sh, index)?;
             let was = sh.viewports[index].at;
             let by = match (args::opt_vec2(a, "at")?, args::opt_vec2(a, "by")?) {
                 (Some(at), None) => at - was,
@@ -704,6 +713,7 @@ pub(super) fn sheets(s: &mut Session, a: &Value) -> Res {
         }
         "align" => {
             let index = port_of(&ed.doc, &sh, a, "view", "index")?;
+            unlocked(&sh, index)?;
             let other = port_of(&ed.doc, &sh, a, "to_view", "to_index")?;
             if index == other {
                 return Err("a view isn't aligned with itself".into());
@@ -719,6 +729,7 @@ pub(super) fn sheets(s: &mut Session, a: &Value) -> Res {
         }
         "remove" => {
             let index = port_of(&ed.doc, &sh, a, "view", "index")?;
+            unlocked(&sh, index)?;
             let gone = sh.viewports.remove(index);
             extra["removed"] = json!(view_name(gone.view));
         }

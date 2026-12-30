@@ -466,3 +466,34 @@ fn a_dimensions_label_is_listed_and_put_back_on_its_line() {
     assert!(v["dimension"]["label_spot"].is_null(), "{v}");
     assert_eq!(v["dimension"]["label_offset"], json!([0.0, -150.0]));
 }
+
+/// A view locked on its sheet isn't moved or taken off by the tools.
+#[test]
+fn a_locked_view_stays_where_it_is() {
+    let mut s = Session::new();
+    cabinet(&mut s);
+    ok(
+        &mut s,
+        "views",
+        json!({ "op": "create", "name": "Front", "region": [-100, -100, 1000, 2100] }),
+    );
+    ok(
+        &mut s,
+        "sheets",
+        json!({ "op": "place", "sheet": "Sheet 1", "view": "Front", "at": [150, 250] }),
+    );
+    let (id, mut sheet) = (s.editor.doc.sheets().next())
+        .map(|(id, sh)| (id, sh.clone()))
+        .expect("a sheet");
+    let item = sheet.view_item(0).expect("its view");
+    sheet.locked.insert(item);
+    s.editor.doc.set_sheet(id, sheet);
+    for op in ["move", "remove"] {
+        let e = err(
+            &mut s,
+            "sheets",
+            json!({ "op": op, "sheet": "Sheet 1", "view": "Front", "by": [5, 5] }),
+        );
+        assert!(e.contains("locked"), "{op}: {e}");
+    }
+}

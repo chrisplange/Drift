@@ -498,6 +498,31 @@ impl Document {
         }
     }
 
+    /// Whether the open transaction moved or resized geometry and did nothing else to it: nothing
+    /// was added, deleted, reshaped or put on another layer, and no relation, dimension or
+    /// variable changed. What walls, offsets and arrays make doesn't count.
+    pub fn only_moved_in_transaction(&self) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        let generated = self.generated_entities();
+        let same = |a: EntityKind, b: EntityKind| match (a, b) {
+            (EntityKind::Point(_), EntityKind::Point(_)) => true,
+            (EntityKind::Circle { center: a, .. }, EntityKind::Circle { center: b, .. }) => a == b,
+            (a, b) => a == b,
+        };
+        !self.restored
+            && journal.iter().all(|(key, before)| match key {
+                Key::Entity(id) if !generated.contains(id) => {
+                    let now = self.entities.get(id);
+                    matches!((before, now), (Some(Record::Entity(was)), Some(now))
+                        if same(was.kind, now.kind) && was.layer == now.layer)
+                }
+                Key::Constraint(_) | Key::Driven(_) | Key::Variable(_) | Key::Layer(_) => false,
+                _ => true,
+            })
+    }
+
     /// True if the open transaction touched entity `id` (moved, reshaped, restyled, added or
     /// deleted it).
     pub fn touched_in_transaction(&self, id: EntityId) -> bool {

@@ -954,7 +954,7 @@ impl Editor {
             self.params_of(carried)
         };
         let held = self.held_shapes(&HashSet::new());
-        let report = drift_solver::solve(
+        let mut report = drift_solver::solve(
             &mut self.doc,
             &SolveOptions {
                 analyze: keep.is_none(),
@@ -972,7 +972,7 @@ impl Editor {
                 ..Default::default()
             },
         );
-        self.keep_held_shapes(&held);
+        self.keep_held_shapes(&held, &mut report);
         report
     }
 
@@ -2697,7 +2697,8 @@ impl Editor {
             .all(|c| self.doc.add_constraint(*c).is_ok());
         let bad = !added || {
             let lowering = self.lowering();
-            let report = drift_solver::solve(
+            let held = self.held_shapes(&HashSet::new());
+            let mut report = drift_solver::solve(
                 &mut self.doc,
                 &SolveOptions {
                     analyze: true,
@@ -2705,6 +2706,7 @@ impl Editor {
                     ..Default::default()
                 },
             );
+            self.keep_held_shapes(&held, &mut report);
             self.new_conflicts(&report)
         };
         self.doc.rollback();

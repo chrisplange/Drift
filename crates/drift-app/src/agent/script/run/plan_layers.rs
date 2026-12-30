@@ -1,7 +1,7 @@
 //! `layers plan`: the layers of a floor plan, and which of them each thing goes on.
 
 use drift_core::{LayerId, WallId};
-use drift_edit::library::{Category, Entry};
+use drift_edit::library::Entry;
 
 use super::super::parse::{OpeningKind, What};
 use super::*;
@@ -44,15 +44,16 @@ const GRID: (Kind, &str, &str, f64) = (Kind::Grid, "Grid", "S-GRID", 0.18);
 
 /// What a piece of the library is in a plan.
 fn kind_of(e: &Entry) -> Kind {
-    match (e.category, e.family) {
-        (Category::Furniture, _) => Kind::Furniture,
-        (Category::Lighting, _) => Kind::Lighting,
-        (Category::Doors, _) => Kind::Door,
-        (Category::Windows, _) => Kind::Window,
-        (Category::Bath, _) | (_, "Utility Sink") => Kind::Plumbing,
-        (Category::Kitchen, "Dishwasher" | "Range" | "Refrigerator") => Kind::Appliance,
-        (Category::Kitchen, _) => Kind::Casework,
-        (Category::Utility, _) => Kind::Appliance,
+    use drift_edit::library::kinds::Kind as Is;
+    // (One table for a plan's layers and the drawing's categories.)
+    match Is::of(e) {
+        Is::Furniture | Is::FloorFinish => Kind::Furniture,
+        Is::Lighting => Kind::Lighting,
+        Is::Door => Kind::Door,
+        Is::Window => Kind::Window,
+        Is::Plumbing => Kind::Plumbing,
+        Is::Appliance => Kind::Appliance,
+        Is::Casework => Kind::Casework,
     }
 }
 

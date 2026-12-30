@@ -16,6 +16,7 @@ pub mod affine;
 pub mod arrays;
 pub mod blocks;
 pub mod bounds;
+pub mod categories;
 pub mod constraint;
 pub mod demo;
 pub mod document;
@@ -65,6 +66,7 @@ pub use blocks::{
     ShownWhen, ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
+pub use categories::{Category, CategoryId, Height};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{
     BlockRef, BlockSpot, Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId,

@@ -154,7 +154,7 @@ fn line_gap(ed: &Editor, l1: EntityId, l2: EntityId) -> Result<Constraint, Strin
 }
 
 /// A dimension from its JSON description, with a placeholder value.
-fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
+pub(super) fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
     let doc = &ed.doc;
     let t = args::str_(d, "type")?;
     let e = |k: &str| args::entity_at(doc, d, k);
@@ -400,7 +400,10 @@ fn draw_as(s: &mut Session, id: ConstraintId, a: &Value) -> Result<(), String> {
         _ => return Err("`extension_starts` is two distances in mm, or null for either".into()),
     };
     let spot = args::opt_vec2(a, "label_spot")?;
-    if arrows.is_none() && text_at.is_none() && starts.is_none() && spot.is_none() {
+    // (null puts the number back on its line.)
+    let unspot =
+        a.get("label_spot").is_some_and(Value::is_null) && s.editor.doc.label_spot(id).is_some();
+    if arrows.is_none() && text_at.is_none() && starts.is_none() && spot.is_none() && !unspot {
         return Ok(());
     }
     let doc = &mut s.editor.doc;
@@ -418,6 +421,9 @@ fn draw_as(s: &mut Session, id: ConstraintId, a: &Value) -> Result<(), String> {
         let spot = drift_core::LabelSpot { at, leader: false };
         doc.set_label_spot(id, Some(spot))
             .map_err(|e| e.to_string())?;
+    }
+    if unspot {
+        doc.set_label_spot(id, None).map_err(|e| e.to_string())?;
     }
     s.editor.commit("Dimension style");
     Ok(())

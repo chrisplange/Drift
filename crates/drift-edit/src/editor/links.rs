@@ -13,7 +13,7 @@
 
 use drift_core::{LinkId, LinkSource, LinkedViewId};
 use drift_geom::links::{
-    Broken, Names, in_place, is_blocked, regenerate_with, source_roots, wanted,
+    Broken, Makers, Names, in_place, is_blocked, regenerate_with, source_starts, wanted,
 };
 
 use super::*;
@@ -21,6 +21,10 @@ use super::*;
 /// What a relation, dimension or join is refused with when it would make a view follow what is
 /// drawn on its own guides.
 pub(crate) const TIES_PLAN: &str = "This would tie the plan to guides that come from it";
+
+/// Why what was dragged is back where it was.
+const STAYS: &str = "What is drawn on a linked view's guides stays where it was: its own sizes and \
+                     relations don't fit its guides";
 
 type Scope = std::rc::Rc<HashSet<EntityId>>;
 
@@ -46,6 +50,8 @@ pub(crate) struct LinkOrder {
     moves: HashSet<EntityId>,
     targets: Vec<Target>,
     target_of: HashMap<EntityId, usize>,
+    /// What each link's source gets its place from.
+    roots: BTreeMap<LinkId, BTreeSet<EntityId>>,
     /// The links that follow together, level by level: those of a level follow the plan, or
     /// targets of the levels before it.
     levels: Vec<BTreeSet<LinkId>>,
@@ -82,6 +88,17 @@ enum Unmet {
     Refused,
     /// They could be, but for sizes the target had before.
     ForOthers,
+}
+
+/// A target that couldn't follow before an edit.
+pub(super) struct Held {
+    scope: Scope,
+    own: HashSet<EntityId>,
+    /// Where it is, and what of it was nothing there already.
+    shape: Geometry,
+    collapsed: HashSet<EntityId>,
+    /// The edit adds or changes a relation on it.
+    related: bool,
 }
 
 /// What solving some targets came to.
@@ -155,20 +172,15 @@ impl Editor {
                 on
             })
             .collect();
-        // The parts the offsets each part is joined to are made from.
+        // The parts that what is generated beside each part is made from.
+        let makers = Makers::of(doc);
         let made_from: Vec<BTreeSet<usize>> = parts
             .iter()
-            .map(|p| {
-                let joined: HashSet<&EntityId> = p.beside.iter().collect();
-                doc.offsets()
-                    .filter(|(_, o)| o.made.entities().any(|m| joined.contains(&m)))
-                    .flat_map(|(_, o)| parts_of(&mut o.source.iter().copied()))
-                    .collect()
-            })
+            .map(|p| parts_of(&mut makers.roots(doc, p.beside.iter().copied()).into_iter()))
             .collect();
-        // The views a part waits for: those whose guides it is on, or what an offset it is
-        // joined to is made from is on. (A part joined to its own offset waits for nothing more
-        // by that.)
+        // The views a part waits for: those whose guides it is on, or that what an offset or an
+        // array's copy it is joined to is made from is on. (A part joined to its own offset waits
+        // for nothing more by that.)
         let waits_for = |part: usize| -> BTreeSet<LinkedViewId> {
             let mut seen = BTreeSet::new();
             let mut ask = vec![part];
@@ -183,9 +195,12 @@ impl Editor {
         };
         // What each view follows, in views.
         let mut follows: BTreeMap<LinkedViewId, BTreeSet<LinkedViewId>> = BTreeMap::new();
-        for (_, l) in doc.links() {
-            let roots = parts_of(&mut source_roots(doc, &l.source).into_iter());
-            let from = roots.into_iter().flat_map(waits_for);
+        let mut roots: BTreeMap<LinkId, BTreeSet<EntityId>> = BTreeMap::new();
+        for (id, l) in doc.links() {
+            let own = makers.roots(doc, source_starts(doc, &l.source));
+            let from = parts_of(&mut own.iter().copied());
+            let from = from.into_iter().flat_map(waits_for);
+            roots.insert(id, own);
             follows.entry(l.view).or_default().extend(from);
         }
         // Levels, from the views that follow the plan on; what is left waits for itself, or for
@@ -257,6 +272,7 @@ impl Editor {
             plan: std::rc::Rc::new(plan),
             targets,
             target_of,
+            roots,
             levels,
             tied,
             circular,
@@ -348,6 +364,9 @@ impl Editor {
                     .into(),
             );
         }
+        if std::mem::take(&mut self.links_stayed) {
+            said.push(STAYS.into());
+        }
         if said.is_empty() {
             return;
         }
@@ -404,9 +423,7 @@ impl Editor {
                         walls_change
                             || !self.doc.offsets_touched_in_transaction().is_empty()
                             || reach.as_ref().is_none_or(|reach| {
-                                source_roots(&self.doc, &l.source)
-                                    .iter()
-                                    .any(|r| reach.contains(r))
+                                order.roots[id].iter().any(|r| reach.contains(r))
                             })
                     }
                 };
@@ -416,7 +433,7 @@ impl Editor {
                 };
                 // (So may what is drawn in a view and hasn't been solved yet.)
                 let from_target = || {
-                    source_roots(&self.doc, &l.source).iter().any(|r| {
+                    order.roots[id].iter().any(|r| {
                         let target = order.target_of.get(r);
                         target.is_some_and(|t| waits.contains(t) || touched.contains(t))
                     })
@@ -444,6 +461,9 @@ impl Editor {
             }
         } else {
             for (k, r) in solved.failed {
+                if self.put_back_held(&order, k) {
+                    continue;
+                }
                 report.converged = false;
                 // (Refused, it is as if nothing was written: the target is as it was.)
                 match self.left_unmet(&order, k) {
@@ -608,6 +628,29 @@ impl Editor {
         }
     }
 
+    /// Where the edit only moves things, and target `k`, which it moved, couldn't follow before
+    /// it and still can't: put it back where it was before the edit (it isn't left off its
+    /// guides at a size it never had). True if it was, to be [said](Self::tell_links).
+    fn put_back_held(&mut self, order: &LinkOrder, k: usize) -> bool {
+        let own = &order.targets[k].own;
+        let known = &self.analysis().conflicts;
+        let of_it = |c: &Constraint| c.entities().any(|e| own.contains(&e));
+        let held = (known.iter()).any(|id| self.doc.constraint(*id).is_some_and(of_it));
+        if !held || !self.doc.only_moved_in_transaction() {
+            return false;
+        }
+        for id in own {
+            // (Neither fails: both were in the drawing.)
+            let _ = match self.doc.entity_before_transaction(*id).map(|e| e.kind) {
+                Some(EntityKind::Point(at)) => self.doc.set_point(*id, at),
+                Some(EntityKind::Circle { radius, .. }) => self.doc.set_radius(*id, radius),
+                _ => Ok(()),
+            };
+        }
+        self.links_stayed = true;
+        true
+    }
+
     /// Whether what a solve wrote in `scope` meets its `relations`, and collapsed nothing that
     /// wasn't (`collapsed`). (A solve can land on a radius of nothing, which isn't written.)
     fn stands(
@@ -643,7 +686,7 @@ impl Editor {
 
     /// The targets that couldn't follow before this edit, and where they are, but for those
     /// `working` is on: for [`keep_held_shapes`](Self::keep_held_shapes).
-    pub(super) fn held_shapes(&self, working: &HashSet<EntityId>) -> Vec<(Scope, Geometry)> {
+    pub(super) fn held_shapes(&self, working: &HashSet<EntityId>) -> Vec<Held> {
         let known = &self.analysis().conflicts;
         if known.is_empty() || !self.doc.has_links() {
             return Vec::new();
@@ -656,27 +699,64 @@ impl Editor {
             .filter_map(|id| order.target_of.get(&id).copied())
             .filter(|k| order.targets[*k].own.is_disjoint(working))
             .collect();
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let related: HashSet<EntityId> = (self.doc.constraints_touched_in_transaction())
+            .into_iter()
+            .filter_map(|id| self.doc.constraint(id))
+            .flat_map(|c| c.entities())
+            .collect();
+        let collapsed: HashSet<EntityId> = drift_solver::degenerate_entities(&self.doc)
+            .into_iter()
+            .collect();
         held.into_iter()
             .map(|k| {
-                let scope = order.targets[k].scope.clone();
-                let shape = self.geometry_of(&order.targets[k].own);
-                (scope, shape)
+                let target = &order.targets[k];
+                Held {
+                    scope: target.scope.clone(),
+                    own: target.own.clone(),
+                    shape: self.geometry_of(&target.own),
+                    collapsed: target.own.intersection(&collapsed).copied().collect(),
+                    related: !target.own.is_disjoint(&related),
+                }
             })
             .collect()
     }
 
-    /// After a solve of more than the plan: the [held shapes](Self::held_shapes) that still
-    /// can't be met are put back (a solve that fails leaves a compromise).
-    pub(super) fn keep_held_shapes(&mut self, held: &[(Scope, Geometry)]) {
-        for (scope, shape) in held {
-            let order = self.link_order();
-            let target = scope.iter().find_map(|id| order.target_of.get(id));
-            let relations = self.relations_of(|id| {
-                let k = order.target_of.get(id);
-                k.is_some() && k == target
-            });
-            if !self.meets(scope, &relations) {
-                self.restore_geometry(shape);
+    /// After a solve of more than the plan, which came to `report`: the
+    /// [held shapes](Self::held_shapes) are put back. A solve leaves a compromise of one that
+    /// can't be met, and nothing of one whose guides came to one place.
+    ///
+    /// One the edit relates nothing to is none of the edit's: what it doesn't meet goes from the
+    /// report, or each solve's own compromise would read as a conflict the edit made. One that it
+    /// does relate something to stays as solved where that stands.
+    pub(super) fn keep_held_shapes(&mut self, held: &[Held], report: &mut SolveReport) {
+        for h in held {
+            if h.related {
+                let relations = self.relations_of(|id| h.own.contains(id));
+                if !self.stands(&h.scope, &relations, &h.collapsed) {
+                    self.restore_geometry(&h.shape);
+                }
+                continue;
+            }
+            self.restore_geometry(&h.shape);
+            if report.converged {
+                continue;
+            }
+            let doc = &self.doc;
+            let its = |id: &ConstraintId| {
+                let c = doc.constraint(*id);
+                c.is_some_and(|c| c.entities().any(|e| h.own.contains(&e)))
+            };
+            report.conflicts.retain(|id| !its(id));
+            report.exposed.retain(|id| !h.own.contains(id));
+            report.broken.retain(|id| !h.own.contains(id));
+            // (A part that fails names a conflict or broken geometry: with none left, what
+            // failed was held.)
+            if report.conflicts.is_empty() && report.exposed.is_empty() && !report.unwritten {
+                report.converged = true;
+                report.unsourced_failure = false;
             }
         }
     }
@@ -748,7 +828,7 @@ impl Editor {
                 for (k, report) in self.solve_targets(&order, &which, &shifts).failed {
                     if moved(&order.targets[k]) || self.doc.restored_in_transaction() {
                         out.held += 1;
-                    } else {
+                    } else if !self.put_back_held(&order, k) {
                         match self.left_unmet(&order, k) {
                             Unmet::ForOthers => out.held += 1,
                             Unmet::No if !self.new_conflicts(&report) => {}
@@ -778,6 +858,7 @@ pub fn broken_why(why: Broken) -> &'static str {
         Broken::OffCurve => "its arc no longer reaches that edge",
         Broken::NoPlace => "it would be too far out to draw",
         Broken::Locked => "it is joined to geometry on a locked layer",
+        Broken::Copied => "it follows a copy an array makes, which a view can't",
         Broken::Tied => "its view follows what is drawn on its own guides, or one that does",
     }
 }

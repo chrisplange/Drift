@@ -300,6 +300,8 @@ pub struct Editor {
     /// What the edit in hand changed that is drawn on guides about to move: not solved yet
     /// (see [`follow_links`](Self::follow_links)).
     links_waiting: std::collections::HashSet<EntityId>,
+    /// The edit in hand put something held off its guides back where it was.
+    links_stayed: bool,
 
     /// Entities to emphasise because a related constraint is hovered or selected.
     pub highlight: BTreeSet<EntityId>,

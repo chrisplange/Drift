@@ -158,7 +158,8 @@ anything on a locked or hidden layer is left as it is. The status bar says what 
 how far anything moved. A coarse polygon (fewer than 16 sides to a turn) stays a polygon, and
 a spline or ellipse drawn in segments stays segments.
 
-Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate** menus, with its key,
+Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate** menus (on the
+canvas it works on, the model or a sheet), with its key,
 and in the command palette (Ctrl+K). With the **Select** tool and nothing in progress, Enter
 or Space repeats the last one.
 

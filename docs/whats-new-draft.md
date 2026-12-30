@@ -1269,6 +1269,8 @@ back.
 ## Menus, keys and commands
 
 - **Draw, Modify and Annotate menus** list every tool and command, with their keys.
+- **Menus follow the canvas**: the model's no longer list a sheet's symbols, tables and tags,
+  nor a sheet's the model's tools.
 - **Repeat the last command** with Enter or Space while Select is idle.
 - The command palette, menus, right-click menus and the shortcuts list now all come from one
   list, so they always agree.

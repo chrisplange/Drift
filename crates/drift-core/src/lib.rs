@@ -23,6 +23,7 @@ pub mod drafting;
 pub mod expr;
 pub mod fonts;
 pub mod groups;
+pub mod id_map;
 pub mod keynotes;
 pub mod layers;
 pub mod legends;
@@ -80,6 +81,7 @@ pub use drafting::{
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
+pub use id_map::{IdBuild, IdHasher, IdMap, IdSet};
 pub use keynotes::{Keynote, KeynoteError, KeynoteId};
 pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
 pub use legends::{LegendInk, LegendKey, LegendRow, LegendSet, Printed, Swatch};

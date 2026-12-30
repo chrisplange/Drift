@@ -255,6 +255,9 @@ other convex clips. A fill crossing a clip of another shape comes in whole, and 
 says so; one wholly outside it is left out. In a PDF or Illustrator file, a piece of text comes
 in whole if any of it shows, and the dialog counts the ones left out.
 
+Which outlines in a fill or a clipping path are holes goes by the rule the file gives (non-zero
+winding or even-odd).
+
 What doesn't come across: an SVG's images, gradients (they come in as their first colour, so
 presentation artwork will look different), transparency, blend modes and soft masks. Illustrator's brushes, width
 profiles and effects come in as the filled shapes they draw, and text converted to outlines

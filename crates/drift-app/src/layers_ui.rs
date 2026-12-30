@@ -186,8 +186,9 @@ impl Touched {
 /// changes (an imported DWG can have a hundred thousand entities).
 #[derive(Default)]
 pub(crate) struct LayerCounts {
-    /// The document revision, entity count and layer count these were taken at.
-    key: Option<(u64, usize, usize)>,
+    /// The document's structure these were taken at: a curve comes, goes or changes layer,
+    /// and a layer changes, only with it. (Geometry moving, a drag's every frame, leaves it.)
+    key: Option<u64>,
     /// The layers, bottom up.
     pub layers: Vec<(LayerId, Layer)>,
     /// Curves on each layer.
@@ -202,7 +203,7 @@ const DOCUMENT_COLOURS: usize = 16;
 impl LayerCounts {
     /// Bring the counts up to date with `doc`.
     pub fn update(&mut self, doc: &drift_core::Document) {
-        let key = (doc.revision(), doc.len(), doc.layers().count());
+        let key = doc.structure();
         if self.key == Some(key) {
             return;
         }
@@ -744,11 +745,8 @@ impl DriftApp {
         // The layers the selection is on (its curves and points, block copies, texts and
         // fills).
         let ed = &self.drawing.editor;
-        let mut picked: std::collections::BTreeSet<LayerId> = ed
-            .selection
-            .iter()
-            .filter_map(|id| ed.doc.get(*id).map(|e| e.layer))
-            .collect();
+        let mut picked: std::collections::BTreeSet<LayerId> =
+            (*self.drawing.pick_memo.layers(ed)).clone();
         picked.extend(
             ed.selected_instances
                 .iter()

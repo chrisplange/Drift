@@ -7,6 +7,7 @@
 //! too (Alt) gives each driving length inside the picked geometry what the stretch makes
 //! of it: stretched sideways, a width grows and a height doesn't.
 
+use crate::picks_at::PicksAt;
 use std::collections::BTreeSet;
 
 use drift_core::tolerance;
@@ -47,6 +48,20 @@ pub struct TransformBox {
     pub lone: bool,
     /// Scales keep the shape (one circle: a stretch would leave it as it was).
     pub uniform: bool,
+}
+
+/// The transform box found for many picks, and where they were.
+pub(crate) struct ManyBox {
+    at: PicksAt,
+    found: Option<TransformBox>,
+}
+
+#[cfg(test)]
+impl ManyBox {
+    /// Whether it still holds for `ed`'s picks.
+    pub(crate) fn follows(&self, ed: &Editor) -> bool {
+        self.at.moved(ed).is_some()
+    }
 }
 
 impl TransformBox {
@@ -212,6 +227,33 @@ impl Editor {
     /// picked curves. None for a lone open curve (a line or an arc has handles of its own)
     /// and while copies of blocks or text are picked with them (they don't scale).
     pub fn transform_box(&mut self) -> Option<TransformBox> {
+        // (Of many picks it is kept while they stay where they are, and goes with them when
+        // they move as one: found again, it goes through them all four times, #253.)
+        if let Some(kept) = &self.many_box
+            && !self.picks_annotations()
+            && let Some(by) = kept.at.moved(self)
+        {
+            let mut found = kept.found.clone();
+            if let Some(b) = &mut found {
+                b.bounds.min += by;
+                b.bounds.max += by;
+            }
+            return found;
+        }
+        self.many_box = None;
+        let found = self.find_transform_box();
+        if !self.picks_annotations()
+            && let Some(at) = PicksAt::of(self)
+        {
+            self.many_box = Some(ManyBox {
+                at,
+                found: found.clone(),
+            });
+        }
+        found
+    }
+
+    fn find_transform_box(&mut self) -> Option<TransformBox> {
         if !self.selected_instances.is_empty() || self.picks_annotations() {
             return None;
         }

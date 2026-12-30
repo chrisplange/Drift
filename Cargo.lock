@@ -3996,6 +3996,7 @@ dependencies = [
  "glam",
  "log",
  "lyon_tessellation",
+ "pollster 1.0.1",
  "rooms-catalog",
  "rooms-draw",
  "rooms-model",

@@ -226,7 +226,17 @@ impl DriftApp {
                     trace.shapes.len()
                 ),
             };
-            theme::hint(ui, &said);
+            // (Room for two lines whatever it says, so that the buttons under it don't move
+            // as a trace arrives: a click on Keep or Cancel just then would miss.)
+            let room = 2.0 * ui.text_style_height(&egui::TextStyle::Small) + 4.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), room),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_height(room);
+                    theme::hint(ui, &said);
+                },
+            );
             theme::row(ui, "Hide picture", |ui| {
                 theme::checkbox(ui, &mut trace.hide, "").on_hover_text(
                     "Hide the picture once the trace is kept (it stays in the Layers panel)",

@@ -769,8 +769,24 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
             h.run();
         }
         assert!(h.state().trace.is_some(), "Trace… started a trace");
+        // The buttons stay where they are as the trace arrives: a click aimed at one just
+        // then still lands on it.
+        h.run();
+        let before = h.get_by_label("Cancel").rect();
         h.state_mut().wait_for_trace();
         h.run();
+        h.run();
+        // (Up or down not at all; sideways by no more than the few points Keep and Make
+        // block differ by, greyed and not.)
+        let after = h.get_by_label("Cancel").rect();
+        assert_eq!(
+            (after.top(), after.bottom()),
+            (before.top(), before.bottom())
+        );
+        assert!(
+            (after.left() - before.left()).abs() < 8.0,
+            "{before:?} {after:?}"
+        );
     };
     h.get_by_label("Trace…").click();
     h.run();

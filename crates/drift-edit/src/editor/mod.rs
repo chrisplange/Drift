@@ -300,6 +300,8 @@ pub struct Editor {
     /// What the edit in hand changed that is drawn on guides about to move: not solved yet
     /// (see [`follow_links`](Self::follow_links)).
     links_waiting: std::collections::HashSet<EntityId>,
+    /// The edit in hand put something held off its guides back where it was.
+    links_stayed: bool,
 
     /// Entities to emphasise because a related constraint is hovered or selected.
     pub highlight: BTreeSet<EntityId>,
@@ -586,6 +588,8 @@ impl Editor {
         // check the walls: a file stores what they made, so nothing should change unless an
         // older build edited it.
         editor.doc.begin();
+        // A drawing from before categories (#1020): its library blocks are given theirs.
+        crate::library::kinds::classify_all(&mut editor.doc);
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();

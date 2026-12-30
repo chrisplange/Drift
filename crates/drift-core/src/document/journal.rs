@@ -37,6 +37,7 @@ pub(super) enum Key {
     Issues,
     NamedStyles,
     ViewTemplates,
+    Categories,
     SheetMasters,
     Room(crate::RoomId),
     Keynote(crate::KeynoteId),
@@ -92,6 +93,7 @@ pub(super) enum Record {
     Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
+    Categories(Shared<BTreeMap<crate::CategoryId, crate::Category>>),
     SheetMasters(Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>),
     Room(Box<crate::Room>),
     Keynote(Box<crate::Keynote>),
@@ -197,6 +199,10 @@ impl Record {
                         + 8 * (m.guides.x.len() + m.guides.y.len())
                         + items * size_of::<crate::title_template::TemplateItem>()
                 })
+                .sum(),
+            Record::Categories(all) => all
+                .values()
+                .map(|c| size_of::<(crate::CategoryId, crate::Category)>() + c.name.len())
                 .sum(),
             Record::ViewTemplates(all) => all
                 .values()
@@ -481,6 +487,31 @@ impl Document {
                 .is_none_or(|now| now.kind != before.kind),
             _ => false,
         }
+    }
+
+    /// Whether the open transaction moved or resized geometry and did nothing else to it: nothing
+    /// was added, deleted, reshaped or put on another layer, and no relation, dimension or
+    /// variable changed. What walls, offsets and arrays make doesn't count.
+    pub fn only_moved_in_transaction(&self) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        let generated = self.generated_entities();
+        let same = |a: EntityKind, b: EntityKind| match (a, b) {
+            (EntityKind::Point(_), EntityKind::Point(_)) => true,
+            (EntityKind::Circle { center: a, .. }, EntityKind::Circle { center: b, .. }) => a == b,
+            (a, b) => a == b,
+        };
+        !self.restored
+            && journal.iter().all(|(key, before)| match key {
+                Key::Entity(id) if !generated.contains(id) => {
+                    let now = self.entities.get(id);
+                    matches!((before, now), (Some(Record::Entity(was)), Some(now))
+                        if same(was.kind, now.kind) && was.layer == now.layer)
+                }
+                Key::Constraint(_) | Key::Driven(_) | Key::Variable(_) | Key::Layer(_) => false,
+                _ => true,
+            })
     }
 
     /// True if the open transaction touched entity `id` (moved, reshaped, restyled, added or
@@ -1092,6 +1123,7 @@ impl Document {
             Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
+            Key::Categories => Some(Record::Categories(self.categories.clone())),
             Key::SheetMasters => Some(Record::SheetMasters(self.sheet_masters.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
             Key::Model(id) => self.models.get(&id).cloned().map(Record::Model),
@@ -1361,6 +1393,8 @@ impl Document {
             (Key::NamedStyles, _) => {}
             (Key::ViewTemplates, Some(Record::ViewTemplates(t))) => self.view_templates = t,
             (Key::ViewTemplates, _) => {}
+            (Key::Categories, Some(Record::Categories(c))) => self.categories = c,
+            (Key::Categories, _) => {}
             (Key::SheetMasters, Some(Record::SheetMasters(m))) => self.sheet_masters = m,
             (Key::SheetMasters, _) => {}
             (Key::Room(id), Some(Record::Room(r))) => {
@@ -1539,6 +1573,7 @@ impl Document {
         keys.push(Key::LegendWords);
         keys.push(Key::NamedStyles);
         keys.push(Key::ViewTemplates);
+        keys.push(Key::Categories);
         keys.push(Key::SheetMasters);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
         keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));

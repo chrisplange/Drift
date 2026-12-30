@@ -460,6 +460,20 @@ fn square_from(corner: DVec2, p: DVec2) -> DVec2 {
     corner + DVec2::new(sign(d.x), sign(d.y)) * side
 }
 
+/// Whether the tool `kind` does anything with a sheet shown: it draws on the paper, or
+/// works on a sheet as it is.
+pub(crate) fn works_on_sheet(kind: ToolKind) -> bool {
+    PaperTool::of(kind).is_some()
+        || matches!(
+            kind,
+            ToolKind::Select
+                | ToolKind::Note
+                | ToolKind::Dimension
+                | ToolKind::Measure
+                | ToolKind::View
+        )
+}
+
 impl DriftApp {
     /// The tool `kind`, picked while a sheet is shown (by its key, the rail, a menu or the
     /// palette): the sheet stays. Line, Rectangle, Circle and Arc draw on the paper; View is
@@ -490,17 +504,7 @@ impl DriftApp {
     /// Whether `kind`, picked now, would not be taken: a sheet is shown and the tool has
     /// nothing to do on its paper.
     pub(crate) fn tool_refused_on_sheet(&self, kind: ToolKind) -> bool {
-        self.drawing.view.sheet_preview
-            && self.current_sheet().is_some()
-            && PaperTool::of(kind).is_none()
-            && !matches!(
-                kind,
-                ToolKind::Select
-                    | ToolKind::Note
-                    | ToolKind::Dimension
-                    | ToolKind::Measure
-                    | ToolKind::View
-            )
+        self.drawing.view.sheet_preview && self.current_sheet().is_some() && !works_on_sheet(kind)
     }
 
     /// Say that `kind` works in the model: it is not taken on a sheet.

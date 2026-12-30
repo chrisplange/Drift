@@ -34,6 +34,7 @@ use crate::{Constraint, ConstraintId, LineKind, Shape};
 mod arrays;
 mod block_refs;
 mod blocks;
+mod categories;
 mod constraints;
 mod drafting;
 mod entity;
@@ -126,6 +127,8 @@ pub struct Document {
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
+    /// The drawing's categories (see [`crate::categories`]).
+    categories: Shared<BTreeMap<crate::CategoryId, crate::Category>>,
     /// Title block masters, by id.
     sheet_masters: Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
@@ -392,6 +395,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
+            && self.categories == other.categories
             && self.sheet_masters == other.sheet_masters
             && self.rooms == other.rooms
             && self.keynotes == other.keynotes
@@ -447,6 +451,7 @@ impl Default for Document {
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
             view_templates: Shared::default(),
+            categories: Shared::default(),
             sheet_masters: Shared::default(),
             rooms: Shared::default(),
             keynotes: Shared::default(),

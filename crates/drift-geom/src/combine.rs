@@ -95,7 +95,7 @@ pub struct Combined {
 }
 
 impl Combined {
-    /// Whether every piece ends within `near` of where it says.
+    /// Whether every piece ends within `near` of where it says, and a closed one where it starts.
     fn meets(&self, near: f64) -> bool {
         self.areas
             .iter()
@@ -104,7 +104,9 @@ impl Combined {
             .all(|p| {
                 let [from, to] = [p.from, p.to].map(|v| self.points[v]);
                 if p.shape.is_closed() {
-                    return distance(&p.shape, from) <= near;
+                    // (Between two points hardly over the snap apart, across the curve and not
+                    // along it, all but nothing of it is missing: they are one, told wider.)
+                    return p.from == p.to && distance(&p.shape, from) <= near;
                 }
                 let [a, b] = [0.0, end_of(&p.shape)].map(|t| p.shape.point_at(t));
                 let (a, b) = if p.reversed { (b, a) } else { (a, b) };

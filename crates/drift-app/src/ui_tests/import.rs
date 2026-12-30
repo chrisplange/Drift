@@ -759,12 +759,22 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     h.run();
     let lines = |h: &Harness<'_, DriftApp>| count(h, |k| matches!(k, EntityKind::Line { .. }));
     // Trace… in its Inspector: four curves over it, nothing in the drawing yet.
+    // (It is traced on a thread of its own, and Keep waits for it: the test waits too,
+    // once the click has started it, however many frames that takes.)
+    let traced = |h: &mut Harness<'_, DriftApp>| {
+        for _ in 0..10 {
+            if h.state().trace.is_some() {
+                break;
+            }
+            h.run();
+        }
+        assert!(h.state().trace.is_some(), "Trace… started a trace");
+        h.state_mut().wait_for_trace();
+        h.run();
+    };
     h.get_by_label("Trace…").click();
     h.run();
-    // (It is traced on a thread of its own: Keep waits for it.)
-    assert!(h.state().trace.is_some());
-    h.state_mut().wait_for_trace();
-    h.run();
+    traced(&mut h);
     let trace = h.state().trace.as_ref().expect("a trace to look at");
     assert_eq!((trace.id, trace.shapes.len()), (id, 4));
     assert_eq!(lines(&h), 0);
@@ -777,8 +787,7 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     // Keep: the box's four lines, picked, the picture hidden; one undo step.
     h.get_by_label("Trace…").click();
     h.run();
-    h.state_mut().wait_for_trace();
-    h.run();
+    traced(&mut h);
     h.get_by_label("Keep").click();
     h.run();
     assert!(h.state().trace.is_none());

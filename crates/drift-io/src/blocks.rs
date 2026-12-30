@@ -109,6 +109,25 @@ pub(crate) struct BlockRecord {
     /// The file the block follows (an addition at 54: fixture v54.19).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<LinkRecord>,
+    /// What the block is: one of the drawing's `categories` (an addition at 54: fixture
+    /// v54.29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    /// How high it is (an addition at 54: fixture v54.29): where its bottom is above the
+    /// floor and how far up it goes from there, in mm. Both, or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bottom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
+}
+
+/// A height as it was written: none unless both parts are there and can be one.
+pub(crate) fn height_read(bottom: Option<f64>, height: Option<f64>) -> Option<drift_core::Height> {
+    let h = drift_core::Height {
+        bottom: bottom?,
+        height: height?,
+    };
+    h.is_valid().then_some(h)
 }
 
 /// A layer of the drawing a block was made of.
@@ -296,6 +315,12 @@ pub(crate) struct SetRecord {
     /// Why the sketch couldn't take the values when it or they last changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    /// A type's: how high the block is with these values (an addition at 54: fixture v54.29): where its bottom is above the
+    /// floor and how far up it goes from there, in mm. Both, or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bottom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -404,6 +429,8 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 base: set.base,
                 order: set.order,
                 failed: set.failed.clone(),
+                bottom: set.height.map(|h| h.bottom),
+                height: set.height.map(|h| h.height),
             })
             .collect(),
         curve_ids: b.curve_ids.clone(),
@@ -443,6 +470,9 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
         fill_layers: b.fill_layers.clone(),
         text_layers: b.text_layers.clone(),
         link: None,
+        category: b.category.map(|c| c.to_string()),
+        bottom: b.height.map(|h| h.bottom),
+        height: b.height.map(|h| h.height),
     };
     if let Some(link) = &b.link {
         record.link = Some(link_record(link, drawn_sum(&record)));
@@ -584,6 +614,7 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
                 values.insert(var, e);
             }
         }
+        let named = !set.name.is_empty();
         sets.insert(
             set.id,
             ValueSet {
@@ -595,6 +626,8 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
                 items: parse_items(&set.items, &r.id)?,
                 fills: parse_fills(set.fills)?,
                 failed: set.failed,
+                // (Only a type has a height: a copy's own values are of its type's.)
+                height: height_read(set.bottom, set.height).filter(|_| named),
             },
         );
     }
@@ -650,6 +683,12 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
         fill_layers: std::mem::take(&mut r.fill_layers),
         text_layers: std::mem::take(&mut r.text_layers),
         link,
+        // (One the drawing doesn't have is dropped as the block goes in.)
+        category: match &r.category {
+            Some(c) => Some(drift_core::CategoryId(parse_prefixed(c, 'k')?)),
+            None => None,
+        },
+        height: height_read(r.bottom, r.height),
     };
     // (Layers that don't say where each thing is are none: rule 3.)
     if block.has_layers() {
@@ -686,4 +725,48 @@ pub(crate) fn parse_instance(r: InstanceRecord) -> Result<(InstanceId, Instance)
     }
     i.set = r.set.unwrap_or(drift_core::blocks::AS_DRAWN);
     Ok((InstanceId(parse_prefixed(&r.id, 'i')?), i))
+}
+
+/// A category of the drawing. Its place in the list is its place in the file.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct CategoryRecord {
+    id: String,
+    name: String,
+    /// How high its things are, as a block's is written. Both, or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bottom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
+}
+
+pub(crate) fn category_record(
+    (id, c): (drift_core::CategoryId, &drift_core::Category),
+) -> CategoryRecord {
+    CategoryRecord {
+        id: id.to_string(),
+        name: c.name.clone(),
+        bottom: c.height.map(|h| h.bottom),
+        height: c.height.map(|h| h.height),
+    }
+}
+
+/// Put a file's categories in the drawing, in their order. (Its blocks come after: one of a
+/// category that isn't on the list is then of none.)
+pub(crate) fn insert_categories(
+    doc: &mut drift_core::Document,
+    records: Vec<CategoryRecord>,
+) -> Result<(), LoadError> {
+    for (order, r) in records.into_iter().enumerate() {
+        let id = drift_core::CategoryId(parse_prefixed(&r.id, 'k')?);
+        if doc.category(id).is_some() {
+            return Err(LoadError::DuplicateId(r.id));
+        }
+        let category = drift_core::Category {
+            name: r.name,
+            height: height_read(r.bottom, r.height),
+            order: i32::try_from(order).unwrap_or(i32::MAX),
+        };
+        doc.insert_category(id, category);
+    }
+    Ok(())
 }

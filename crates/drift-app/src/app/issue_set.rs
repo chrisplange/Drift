@@ -162,9 +162,14 @@ impl DriftApp {
     }
 
     /// `sheets` as pages, each with its place in the whole set.
-    fn pages_of(&mut self, painter: &egui::Painter, sheets: &[SheetId]) -> Vec<Drawing> {
+    fn pages_of(
+        &mut self,
+        painter: &egui::Painter,
+        sheets: &[SheetId],
+        kind: Output,
+    ) -> Vec<Drawing> {
         let all: Vec<SheetId> = self.drawing.editor.doc.sheets().map(|(id, _)| id).collect();
-        let pages = self.pages(painter);
+        let pages = self.pages_for(painter, kind == Output::Ai);
         let pages = all.into_iter().zip(pages);
         let chosen = pages.filter(|(id, _)| sheets.contains(id));
         chosen.map(|(_, page)| page).collect()
@@ -179,7 +184,7 @@ impl DriftApp {
     ) -> Vec<(String, Vec<u8>)> {
         let doc = &self.drawing.editor.doc;
         let names = file_names(doc, &doc.project().file_names, sheets);
-        let pages = self.pages_of(painter, sheets);
+        let pages = self.pages_of(painter, sheets, kind);
         let several = pages.len() > 1;
         let mut said = Vec::new();
         let mut files = Vec::new();

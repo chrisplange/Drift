@@ -25,6 +25,7 @@ use drift_core::{
 };
 use drift_draft::{PatLine, Pattern};
 
+use crate::ai_swatches::Swatch;
 use crate::dxf::{aci_rgb, bulge_arc, parse_line_type, unit_scale};
 
 /// How deep blocks may nest.
@@ -82,6 +83,9 @@ pub struct DxfHatch {
     pub layer: String,
     pub loops: Vec<Vec<Shape>>,
     pub solid: bool,
+    /// The pattern swatch it is filled with in an Illustrator file: a hatch where that is a
+    /// pattern the drawing has, else the solid the rest says.
+    pub swatch: Option<Box<Swatch>>,
     pub pattern: String,
     pub scale: f64,
     /// Degrees.
@@ -1559,6 +1563,7 @@ impl<'a> Reader<'a> {
                         layer,
                         loops: vec![edges],
                         solid: true,
+                        swatch: None,
                         pattern: "SOLID".into(),
                         scale: 1.0,
                         angle: 0.0,
@@ -1815,6 +1820,7 @@ impl<'a> Reader<'a> {
                     layer,
                     loops,
                     solid,
+                    swatch: None,
                     pattern,
                     scale,
                     angle: tidy_degrees(along.y.atan2(along.x).to_degrees()),
@@ -2200,6 +2206,11 @@ impl DxfHatch {
             *seed *= k;
         }
         self.origin *= k;
+        if let Some(swatch) = &mut self.swatch {
+            let width = swatch.width;
+            swatch.scale_by(k);
+            swatch.width = width;
+        }
         for l in &mut self.definition {
             l.origin *= k;
             l.delta *= k;
@@ -3719,6 +3730,8 @@ struct Patterns {
     changed: bool,
     /// Patterns the file names but doesn't define, which Drift doesn't have either.
     unknown: BTreeSet<String>,
+    /// Swatches that are none of the drawing's patterns.
+    swatches: BTreeSet<String>,
 }
 
 impl Patterns {
@@ -3727,7 +3740,51 @@ impl Patterns {
             custom: drift_draft::parse_pat(doc.custom_patterns()).unwrap_or_default(),
             changed: false,
             unknown: BTreeSet::new(),
+            swatches: BTreeSet::new(),
         }
+    }
+
+    /// The fill of what `h` bounds.
+    fn fill(&mut self, h: &DxfHatch, boundary: Vec<EntityId>, seed: DVec2) -> Fill {
+        let of_swatch = h.swatch.as_deref().and_then(|s| {
+            let hatch = self.of_swatch(s, seed);
+            if hatch.is_none() {
+                self.swatches.insert(s.name.clone());
+            }
+            Some((s, hatch?))
+        });
+        if let Some((swatch, hatch)) = of_swatch {
+            let mut fill = Fill::new(boundary, seed, FillKind::Hatch(hatch));
+            fill.color = swatch.ink;
+            fill.weight = swatch.line_width().map(crate::vector::weight_of);
+            return fill;
+        }
+        let mut fill = Fill::new(boundary, seed, self.kind(h));
+        fill.color = h.color;
+        if let Some(opacity) = h.opacity {
+            fill.opacity = opacity.clamp(0.0, 1.0);
+        }
+        fill
+    }
+
+    /// The hatch a swatch is, if its pattern is one of the drawing's or Drift's.
+    fn of_swatch(&self, swatch: &Swatch, near: DVec2) -> Option<Hatch> {
+        let find = |name: &str| {
+            let own = |p: &&Pattern| p.name.eq_ignore_ascii_case(name);
+            self.custom
+                .iter()
+                .find(own)
+                .or_else(|| drift_draft::find(name))
+        };
+        let (pattern, placement) = swatch.hatch(near, find)?;
+        Some(Hatch {
+            scale: placement.scale,
+            angle: placement.angle,
+            origin: placement.origin,
+            // The file's sizes are real sizes.
+            model: true,
+            ..Hatch::new(pattern.name.clone())
+        })
     }
 
     /// What fills `h`.
@@ -3809,6 +3866,12 @@ impl Patterns {
     fn finish(self, doc: &mut Document, report: &mut ImportReport) {
         if self.changed {
             doc.set_custom_patterns(drift_draft::to_pat(&self.custom));
+        }
+        if !self.swatches.is_empty() {
+            let names: Vec<&str> = self.swatches.iter().map(String::as_str).take(6).collect();
+            report
+                .notes
+                .push(format!("{} ({})", crate::ai::PATTERNS, names.join(", ")));
         }
         if !self.unknown.is_empty() {
             let names: Vec<&str> = self.unknown.iter().map(String::as_str).take(6).collect();
@@ -4142,12 +4205,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
         if boundary.is_empty() {
             continue;
         }
-        let kind = patterns.kind(h);
-        let mut fill = Fill::new(boundary, seed, kind);
-        fill.color = h.color;
-        if let Some(opacity) = h.opacity {
-            fill.opacity = opacity.clamp(0.0, 1.0);
-        }
+        let fill = patterns.fill(h, boundary, seed);
         let id = doc.add_fill(fill.clone());
         if let Some(mut placed) = doc.fill(id).cloned() {
             placed.layer = layer;
@@ -4287,12 +4345,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                             });
                         }
                     }
-                    let mut fill = Fill::new(Vec::new(), seed, patterns.kind(h));
-                    fill.color = h.color;
-                    if let Some(opacity) = h.opacity {
-                        fill.opacity = opacity.clamp(0.0, 1.0);
-                    }
-                    fills.push(fill);
+                    fills.push(patterns.fill(h, Vec::new(), seed));
                 }
                 let label = if def.label.is_empty() {
                     &def.name

@@ -1776,6 +1776,7 @@ impl DriftApp {
             }
         }
         self.paint_notes(&painter, &map, &notes, dark);
+        self.paint_mark_sights(&painter, &map, dark);
         self.paint_note_grips(&painter, &notes, dark);
         self.paint_groups(&painter, &map, dark);
         self.paint_free_directions(&painter, &map);

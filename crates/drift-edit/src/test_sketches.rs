@@ -166,6 +166,7 @@ pub fn big_drawing(cells: usize) -> drift_io::dxf::DxfImport {
                         .collect(),
                 ],
                 solid: true,
+                swatch: None,
                 pattern: "SOLID".into(),
                 scale: 1.0,
                 angle: 0.0,

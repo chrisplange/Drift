@@ -279,7 +279,7 @@ impl Editor {
 
     /// Say where views there were none of go: in a row to the right of all there is, on the level
     /// of those there are, so floors line up.
-    fn set_out(&self, source: &ModelSource, new: &mut [drift_io::model::ViewNow]) {
+    pub(crate) fn set_out(&self, source: &ModelSource, new: &mut [drift_io::model::ViewNow]) {
         let doc = &self.doc;
         let mut all = self.bounds();
         let plan = all;
@@ -349,6 +349,18 @@ fn crop(drawn: Bounds) -> Bounds {
         min: drawn.min - room,
         max: drawn.max + room,
     }
+}
+
+/// Make the view round what a camera of the file sees, just drawn for the first time, and call
+/// it as the camera is called.
+pub(crate) fn view_of_camera(doc: &mut Document, v: &mut ModelView, camera: &str) {
+    let own = crop(v.bounds);
+    let there = Bounds {
+        min: own.min + v.at,
+        max: own.max + v.at,
+    };
+    let view = View::new(camera, there, v.scale);
+    v.view = Some(doc.add_view(view.annotated_for(doc.draft_style().scale)));
 }
 
 /// Make the view round one just drawn at a mark, and point the mark at it.

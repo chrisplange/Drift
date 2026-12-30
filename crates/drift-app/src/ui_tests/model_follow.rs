@@ -505,3 +505,102 @@ fn the_add_ons_file_says_its_unit_and_way_up_to_an_import_too() {
     h.run_steps(8);
     assert!(h.query_by_label("Meters, as the file says").is_some());
 }
+
+/// The walls as the add-on now sends them, saying that they are the drawing's own, with a table
+/// built in Blender and a camera that looks at it all from the south.
+fn furnished(table_at: f64) -> String {
+    let v = drift_core::DVec3::new;
+    let wall = |x: f64| boxed(v(x, 0.0, 0.0), v(x + 0.25, 4.0, 2.5));
+    let table = boxed(v(table_at, 1.0, 0.0), v(table_at + 1.5, 1.8, 0.75));
+    let parts = [
+        ("Left", "Brick", wall(0.0)),
+        ("Right", "Brick", wall(5.0)),
+        ("Table", "Oak", table),
+    ];
+    let head = "# Drift model 1\n# source: House.drift\n# unit: m\n# up: Z\n";
+    let camera = r#"# camera: {"at": [2.5, -9, 1.2], "far": 100, "height": 6, "name": "South", "near": 0.1, "right": [1, 0, 0], "toward": [0, -1, 0], "up": [0, 0, 1], "width": 12}"#;
+    let own = r#"# own: ["Left", "Right"]"#;
+    format!("{head}{camera}\n{own}\n{}", obj_text(&parts))
+}
+
+/// What was built in Blender shows in the plan, and a camera sent from there is a view: with the
+/// views at the marks, in the one step, and with no mark at all.
+#[test]
+fn what_was_added_in_blender_and_what_its_cameras_see_are_drawn_with_the_rest() {
+    let Some((mut h, path, _)) = harness("follow-sights") else {
+        return;
+    };
+    let before = h.state().drawing.editor.doc.clone();
+    comes(&mut h, &path, &furnished(1.0), 1);
+    assert!(offered(&h));
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    assert!(!offered(&h));
+    let (text, error) = said(&h);
+    assert!(text.contains("2 views of cameras") && !error, "{text}");
+    let records = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let mut all: Vec<_> = doc
+            .models()
+            .map(|(_, m)| (m.at_marks(), m.camera.clone(), m.in_place))
+            .collect();
+        all.sort();
+        all
+    };
+    let all = [
+        (false, String::new(), true),
+        (false, "South".to_owned(), false),
+        (true, String::new(), false),
+    ];
+    assert_eq!(records(&h), all);
+    // The table is where the model has it, in the plan; the walls, which the plan has, aren't.
+    let over_plan = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let (_, m) = doc.models().find(|(_, m)| m.in_place).unwrap();
+        let v = &m.views[0];
+        let mut drawn = drift_core::Bounds::EMPTY;
+        for b in v.curves.iter().map(|c| c.shape.bounds()) {
+            drawn.include(b.min + v.at);
+            drawn.include(b.max + v.at);
+        }
+        (drawn.min, drawn.max)
+    };
+    let (lo, hi) = over_plan(&h);
+    assert!(lo.distance(DVec2::new(1000.0, 1000.0)) < 1.0, "{lo:?}");
+    assert!(hi.distance(DVec2::new(2500.0, 1800.0)) < 1.0, "{hi:?}");
+    // One step to take back, and to do again.
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(h.state().drawing.editor.doc, before);
+    assert!(h.state_mut().drawing.editor.redo());
+    assert_eq!(records(&h), all);
+    // Moved in Blender, it is offered, and moves here.
+    comes(&mut h, &path, &furnished(3.0), 2);
+    assert!(offered(&h));
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    assert_eq!(records(&h), all);
+    let (lo, _) = over_plan(&h);
+    assert!(lo.distance(DVec2::new(3000.0, 1000.0)) < 1.0, "{lo:?}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    // With no mark in the drawing there is still that to draw.
+    let Some((mut h, path, mark)) = harness("follow-sights-alone") else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    ed.commit("No mark");
+    comes(&mut h, &path, &furnished(1.0), 1);
+    assert!(offered(&h));
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    let (text, error) = said(&h);
+    assert!(
+        text.starts_with("Drew from House.drift-model.obj") && !error,
+        "{text}"
+    );
+    assert_eq!(records(&h), all[..2]);
+    assert!(!offered(&h));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

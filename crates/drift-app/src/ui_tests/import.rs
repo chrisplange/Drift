@@ -761,6 +761,9 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     // Trace… in its Inspector: four curves over it, nothing in the drawing yet.
     h.get_by_label("Trace…").click();
     h.run();
+    // (It is traced on a thread of its own: Keep waits for it.)
+    assert!(h.state().trace.is_some());
+    h.state_mut().wait_for_trace();
     h.run();
     let trace = h.state().trace.as_ref().expect("a trace to look at");
     assert_eq!((trace.id, trace.shapes.len()), (id, 4));
@@ -773,6 +776,8 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     assert_eq!(lines(&h), 0);
     // Keep: the box's four lines, picked, the picture hidden; one undo step.
     h.get_by_label("Trace…").click();
+    h.run();
+    h.state_mut().wait_for_trace();
     h.run();
     h.get_by_label("Keep").click();
     h.run();
@@ -796,7 +801,9 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     assert!(h.state().drawing.editor.doc.underlay(id).unwrap().visible);
     // Make block: one copy of a block, in one step too.
     h.state_mut().drawing.editor.selected_underlay = Some(id);
-    h.state_mut().start_trace(id);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_trace(&ctx, id);
+    h.state_mut().wait_for_trace();
     h.state_mut().keep_trace(true, 0.0);
     let ed = &h.state().drawing.editor;
     assert_eq!(

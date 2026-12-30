@@ -22,11 +22,14 @@ pub(crate) struct Tracing {
     hide: bool,
     /// Why it couldn't be traced, if it couldn't.
     refused: Option<String>,
+    /// A trace under way on a thread of its own, to be taken when it is done (a newer one
+    /// takes its place: what an older one finds is never looked at).
+    waiting: Option<std::sync::mpsc::Receiver<Vec<Shape>>>,
 }
 
 impl DriftApp {
     /// Start tracing picture `id`: trace it as it is usually done, and show that.
-    pub(crate) fn start_trace(&mut self, id: UnderlayId) {
+    pub(crate) fn start_trace(&mut self, ctx: &egui::Context, id: UnderlayId) {
         let name = (self.drawing.editor.doc.underlay(id)).map_or(String::new(), |u| u.name.clone());
         self.trace = Some(Tracing {
             of: self.drawing.id,
@@ -36,28 +39,78 @@ impl DriftApp {
             name,
             hide: true,
             refused: None,
+            waiting: None,
         });
-        self.retrace();
+        self.retrace(ctx);
     }
 
-    /// Trace again, after a setting changed.
-    fn retrace(&mut self) {
+    /// Trace again, after a setting changed: on a thread of its own, so the app isn't held
+    /// up (in the browser, which has none to give, here and now). The window is drawn again
+    /// when it is done.
+    fn retrace(&mut self, ctx: &egui::Context) {
         let Some(trace) = &mut self.trace else { return };
-        match self.drawing.editor.trace_picture(trace.id, &trace.options) {
-            Ok(shapes) => {
-                trace.shapes = shapes;
-                trace.refused = None;
-            }
+        trace.waiting = None;
+        let job = match self.drawing.editor.trace_job(trace.id, &trace.options) {
+            Ok(job) => job,
             Err(why) => {
                 trace.shapes.clear();
                 trace.refused = Some(why);
+                return;
             }
+        };
+        trace.refused = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            trace.shapes = job.run();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (done, waiting) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                // (Nobody waiting any more: a newer trace took its place.)
+                let _ = done.send(job.run());
+                ctx.request_repaint();
+            });
+            trace.waiting = Some(waiting);
+        }
+    }
+
+    /// Take a trace that has finished on its thread.
+    fn take_traced(&mut self) {
+        if let Some(trace) = &mut self.trace
+            && let Some(waiting) = &trace.waiting
+        {
+            match waiting.try_recv() {
+                Ok(shapes) => {
+                    trace.shapes = shapes;
+                    trace.waiting = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    trace.refused = Some("The picture couldn't be traced".into());
+                    trace.waiting = None;
+                }
+            }
+        }
+    }
+
+    /// Wait for the trace under way, if one is (tests: a frame doesn't).
+    #[cfg(test)]
+    pub(crate) fn wait_for_trace(&mut self) {
+        if let Some(trace) = &mut self.trace
+            && let Some(waiting) = trace.waiting.take()
+            && let Ok(shapes) = waiting.recv()
+        {
+            trace.shapes = shapes;
         }
     }
 
     /// The trace being looked at, if it is of the drawing in front and its picture is still
     /// the one picked (else it is let go).
     fn current_trace(&mut self) -> Option<&mut Tracing> {
+        self.take_traced();
         let here = self.trace.as_ref().is_some_and(|t| {
             t.of == self.drawing.id
                 && self.drawing.editor.selected_underlay == Some(t.id)
@@ -107,7 +160,7 @@ impl DriftApp {
                 )
                 .clicked()
             {
-                self.start_trace(id);
+                self.start_trace(ui.ctx(), id);
             }
             return;
         }
@@ -161,6 +214,7 @@ impl DriftApp {
             });
             let said = match &trace.refused {
                 Some(why) => why.clone(),
+                None if trace.waiting.is_some() => "Tracing…".to_owned(),
                 None if trace.shapes.is_empty() => "Nothing was found to trace.".to_owned(),
                 None => format!(
                     "{} curves. A starting point: check it, then clean it up once kept.",
@@ -176,7 +230,7 @@ impl DriftApp {
             theme::row(ui, "Block name", |ui| {
                 theme::row_field(ui, egui::TextEdit::singleline(&mut trace.name));
             });
-            let any = !trace.shapes.is_empty();
+            let any = !trace.shapes.is_empty() && trace.waiting.is_none();
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(any, |ui| {
@@ -204,7 +258,7 @@ impl DriftApp {
             });
         }
         if again {
-            self.retrace();
+            self.retrace(ui.ctx());
         }
         if let Some(block) = done {
             self.keep_trace(block, now);

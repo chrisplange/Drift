@@ -2,8 +2,9 @@
 //! sources found again through the edits that change what their walls are.
 
 use drift_core::{
-    Constraint, DVec2, Document, EntityId, EntityKind, LayerId, Link, LinkId, LinkSource,
-    LinkedView, Path, ViewPlace, ViewRange, Wall, WallId,
+    ArrayBase, ArrayId, ArrayLayout, ArrayTies, Constraint, DVec2, Document, EntityId, EntityKind,
+    LayerId, Link, LinkId, LinkSource, LinkedView, Path, PathSizing, Sizing, ViewPlace, ViewRange,
+    Wall, WallId,
 };
 use drift_geom::links::{Broken, Names, point_source, regenerate, source_place};
 
@@ -1479,6 +1480,331 @@ fn a_slider_stops_where_a_target_on_walls_does() {
     ed.end_scrub();
     let [a, b] = [brace[1], brace[2]].map(|p| ed.doc.point(p).unwrap());
     assert!(near(a.distance(b), 1100.0), "{a} {b}");
+}
+
+// ----- Held targets beside other edits ------------------------------------------------------------
+
+/// A target held because its guides came to one place, where a solve makes nothing of it, stands
+/// in the way of no other edit, and stays as it is.
+#[test]
+fn a_target_held_by_guides_in_one_place_stops_no_other_edit() {
+    let mut s = span();
+    let loose = line(&mut s.ed, v(3000.0, 300.0), v(3900.0, 500.0));
+    let other = line(&mut s.ed, v(3000.0, 1300.0), v(3700.0, 1900.0));
+    s.ed.doc.begin();
+    s.ed.doc.set_point(s.plan[2], v(1500.0, 800.0)).unwrap();
+    assert!(s.ed.commit("Slope"));
+    let upright = Constraint::Vertical { line: s.plan[0] };
+    s.ed.add_constraints("Upright", &[upright]).unwrap();
+    let said = s.ed.out.notice.take().unwrap_or_default();
+    assert!(said.contains("can't follow"), "{said}");
+    let shape = |ed: &Editor| [s.sill[1], s.sill[2]].map(|p| bits(ed)[&p]);
+    let was = shape(&s.ed);
+    assert!(near(x(&s.ed, s.sill[2]) - x(&s.ed, s.sill[1]), 1000.0));
+
+    let relations = [
+        Constraint::Horizontal { line: loose[0] },
+        Constraint::Parallel {
+            a: loose[0],
+            b: other[0],
+        },
+        Constraint::Equal {
+            a: s.plan[0],
+            b: loose[0],
+        },
+    ];
+    for c in relations {
+        step(&mut s.ed, |ed| {
+            ed.add_constraints("Relate", &[c])
+                .unwrap_or_else(|e| panic!("{c:?}: {e}"));
+        });
+        assert_eq!(shape(&s.ed), was, "{c:?}");
+    }
+    let [a, b] = [other[1], other[2]];
+    let long = s.ed.doc.point(a).unwrap();
+    let value = long.distance(s.ed.doc.point(b).unwrap());
+    let mut size = None;
+    step(&mut s.ed, |ed| {
+        let c = Constraint::Distance { a, b, value };
+        size = Some(ed.add_dimension(c, None).expect("a size"));
+    });
+    step(&mut s.ed, |ed| {
+        ed.set_dimension(size.unwrap(), 700.0).expect("another");
+    });
+    step(&mut s.ed, |ed| {
+        let at = ed.doc.point(loose[1]).unwrap();
+        let c = Constraint::Fix {
+            point: loose[1],
+            at,
+        };
+        ed.add_constraints("Fix", &[c]).expect("fixed");
+    });
+    assert_eq!(shape(&s.ed), was);
+    assert_eq!(s.ed.out.notice, None);
+    // One on the held line itself is judged by what it could be, not by its collapse.
+    let post = line(&mut s.ed, v(6000.0, -2500.0), v(6500.0, -2700.0));
+    let level = Constraint::HorizontalPoints {
+        a: s.sill[1],
+        b: post[1],
+    };
+    step(&mut s.ed, |ed| {
+        ed.add_constraints("Level", &[level])
+            .expect("level with it");
+    });
+    assert_eq!(shape(&s.ed), was);
+}
+
+/// A relation on a plan line, one of whose guides a held target is on, is the plan's own: the
+/// target's unmet relations aren't its conflict.
+#[test]
+fn a_relation_on_a_source_of_a_held_target_is_taken() {
+    let build = || {
+        let mut ed = Editor::default();
+        ed.prefs.auto_relations = false;
+        ed.doc.begin();
+        let [a, b] = [v(-389.0, 545.0), v(3672.0, 1686.0)].map(|p| ed.doc.add_point(p));
+        assert!(ed.commit("Points"));
+        let plan = line(&mut ed, v(2500.0, 204.5), v(2984.0, 1521.9));
+        let mut below = view();
+        below.to = ViewPlace::new(v(0.0, -6000.0), DVec2::X).unwrap();
+        let g = link(&mut ed, below, &[a, b, plan[1]].map(LinkSource::Point));
+        let s = line(&mut ed, v(3672.0, -3429.0), v(-389.0, -2529.0));
+        for c in [on(s[1], g[1]), on(s[2], g[0])] {
+            ed.add_constraints("On", &[c]).unwrap();
+        }
+        let [p, q] = [s[1], s[2]].map(|p| ed.doc.point(p).unwrap());
+        ed.doc.begin();
+        let long = Constraint::Distance {
+            a: s[1],
+            b: s[2],
+            value: p.distance(q),
+        };
+        ed.doc.add_constraint(long).unwrap();
+        assert!(ed.commit("Size"));
+        let t = line(&mut ed, v(2500.0, -4308.0), v(3600.0, -3500.0));
+        ed.add_constraints("On", &[on(t[1], g[2])]).unwrap();
+        ed.add_constraints("Join", &[Constraint::Coincident { a: t[2], b: s[1] }])
+            .unwrap();
+        assert!(ed.move_point_to(a, v(-1200.0, 545.0)));
+        let said = ed.out.notice.take().unwrap_or_default();
+        assert!(said.contains("can't follow"), "{said}");
+        (ed, plan, [s[1], s[2], t[1], t[2]])
+    };
+    for level in [true, false] {
+        let (mut ed, plan, held) = build();
+        let c = match level {
+            true => Constraint::Horizontal { line: plan[0] },
+            false => Constraint::Vertical { line: plan[0] },
+        };
+        let was = held.map(|p| bits(&ed)[&p]);
+        step(&mut ed, |ed| {
+            ed.add_constraints("Relate", &[c])
+                .unwrap_or_else(|e| panic!("{c:?}: {e}"));
+        });
+        assert_eq!(held.map(|p| bits(&ed)[&p]), was, "{c:?}");
+        assert!(drift_solver::measure(&ed.doc, &c).is_none_or(|d| near(d, 0.0)));
+        let [p, q] = [plan[1], plan[2]].map(|p| ed.doc.point(p).unwrap());
+        assert!(near(if level { p.y - q.y } else { p.x - q.x }, 0.0));
+    }
+}
+
+/// What can't follow its guides can't be dragged off them either: it goes back where it was, and
+/// it is said why. What is dragged with it goes, and it goes where it fits.
+#[test]
+fn a_held_target_dragged_stays_where_it_was() {
+    for wait in [false, true] {
+        let mut s = span();
+        hold_sill(&mut s);
+        let free = line(&mut s.ed, v(9000.0, 0.0), v(9100.0, 0.0));
+        s.ed.areas.defer = Some(wait);
+        set_point(&mut s.ed, s.plan[2], v(1900.0, 300.0));
+        s.ed.settle_areas();
+        let was = bits(&s.ed);
+        let depth = s.ed.history.undo_depth();
+        let drag = |ed: &mut Editor, ids: &[EntityId]| {
+            ed.out.notice = None;
+            ed.doc.begin();
+            ed.drag(ids, v(0.0, 77.0), &[]);
+            let done = ed.commit("Drag");
+            ed.settle_areas();
+            done
+        };
+        for ids in [vec![s.sill[0]], vec![s.sill[2]]] {
+            assert!(!drag(&mut s.ed, &ids), "nothing was done");
+            assert_eq!(bits(&s.ed), was);
+            assert_eq!(s.ed.history.undo_depth(), depth);
+            let said = s.ed.out.notice.take().unwrap_or_default();
+            assert!(said.contains("stays where it was"), "{said}");
+        }
+        assert!(drag(&mut s.ed, &[s.sill[0], free[0]]));
+        let now = bits(&s.ed);
+        for p in &s.sill[1..] {
+            assert_eq!(now[p], was[p]);
+        }
+        assert!(near(s.ed.doc.point(free[1]).unwrap().y, 77.0));
+        assert_eq!(s.ed.history.undo_depth(), depth + 1);
+        // Its guides back, it moves.
+        set_point(&mut s.ed, s.plan[2], v(1500.0, 300.0));
+        assert!(drag(&mut s.ed, &[s.sill[0]]));
+        assert!(near(s.ed.doc.point(s.sill[1]).unwrap().y, -1923.0));
+    }
+}
+
+// ----- Arrays ------------------------------------------------------------------------------------
+
+fn row(count: f64, spacing: f64, direction: f64) -> ArrayLayout {
+    ArrayLayout::Linear {
+        direction: direction.into(),
+        sizing: Sizing::Spacing {
+            count: count.into(),
+            spacing: spacing.into(),
+        },
+        clear: false,
+        across: None,
+    }
+}
+
+fn array(ed: &mut Editor, of: EntityId, layout: ArrayLayout, ties: ArrayTies) -> ArrayId {
+    let mut draft = ed.array_draft(&[of], &[], layout, ArrayBase::default());
+    draft.ties = ties;
+    ed.make_array(draft).expect("an array")
+}
+
+fn copy(ed: &Editor, id: ArrayId, place: u32, of: EntityId) -> EntityId {
+    ed.doc.array(id).unwrap().made.points[&(place, of)]
+}
+
+/// An array placed by what is drawn on a view's guides: about it, up to it, and along it. The
+/// copy of a loose post's end in its second place.
+fn placed_by_the_sill(s: &mut Span, how: usize) -> EntityId {
+    let post = line(&mut s.ed, v(1200.0, -2300.0), v(1250.0, -2300.0));
+    let end = s.sill[2];
+    let (layout, ties) = match how {
+        0 => (
+            ArrayLayout::Circular {
+                center: [1500.0.into(), (-2000.0).into()],
+                count: 4.0.into(),
+                angle: 360.0.into(),
+            },
+            ArrayTies {
+                center: Some(end),
+                ..Default::default()
+            },
+        ),
+        1 => (
+            ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: Sizing::Length {
+                    count: 3.0.into(),
+                    length: 100.0.into(),
+                },
+                clear: false,
+                across: None,
+            },
+            ArrayTies {
+                end: Some(end),
+                ..Default::default()
+            },
+        ),
+        _ => (
+            ArrayLayout::Path {
+                path: vec![s.sill[0]],
+                reverse: false,
+                sizing: PathSizing::Even { count: 3.0.into() },
+                align: false,
+            },
+            ArrayTies::default(),
+        ),
+    };
+    let id = array(&mut s.ed, post[0], layout, ties);
+    copy(&s.ed, id, 1, post[1])
+}
+
+/// What is joined to an array's copy waits for all that puts the copy where it is: joining the
+/// plan to a copy that what is drawn on its own guides moves is a tie, as it is for an offset.
+#[test]
+fn the_plan_joined_to_an_arrays_copy_is_a_tie() {
+    for how in 0..5 {
+        let mut s = span();
+        let corner = match how {
+            0..3 => placed_by_the_sill(&mut s, how),
+            // The sill itself copied, and its offset.
+            3 => {
+                let id = array(
+                    &mut s.ed,
+                    s.sill[0],
+                    row(3.0, 100.0, 90.0),
+                    Default::default(),
+                );
+                copy(&s.ed, id, 2, s.sill[2])
+            }
+            _ => {
+                s.ed.offset(s.sill[0], 200.0, v(1000.0, -1800.0)).unwrap();
+                let (_, o) = s.ed.doc.offsets().next().unwrap();
+                let (curve, points) = (
+                    *o.made.curves.values().next().unwrap(),
+                    o.made.points.values().copied().collect::<Vec<_>>(),
+                );
+                let id = array(&mut s.ed, curve, row(3.0, 100.0, 90.0), Default::default());
+                copy(&s.ed, id, 2, points[0])
+            }
+        };
+        s.ed.out.notice = None;
+        let was = bits(&s.ed);
+        s.ed.doc.begin();
+        s.ed.doc.add_line(corner, s.plan[2]).unwrap();
+        assert!(!s.ed.commit("Line"), "{how}");
+        let said = s.ed.out.notice.take().unwrap_or_default();
+        assert!(said.contains("tie the plan"), "{how}: {said}");
+        assert_eq!(bits(&s.ed), was, "{how}");
+        // To anything no view follows, it may be joined.
+        step(&mut s.ed, |ed| {
+            ed.doc.begin();
+            let far = ed.doc.add_point(v(4000.0, -500.0));
+            ed.doc.add_line(corner, far).unwrap();
+            assert!(ed.commit("Line"), "{how}: {:?}", ed.out.notice);
+        });
+        let end = s.plan[2];
+        step(&mut s.ed, |ed| set_point(ed, end, v(1800.0, 300.0)));
+        assert!(near(x(&s.ed, s.sill[2]), 1800.0));
+    }
+}
+
+/// An array's copy is no source: its count down and up again, it is another. Its original is.
+/// A link that comes to follow one all the same (a file's) is broken, and says so.
+#[test]
+fn a_view_follows_no_arrays_copy() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    let post = line(&mut ed, v(0.0, 0.0), v(0.0, 500.0));
+    let id = array(&mut ed, post[0], row(3.0, 1000.0, 0.0), Default::default());
+    let copied = copy(&ed, id, 2, post[1]);
+    let curve = ed.doc.array(id).unwrap().made.curves[&(2, post[0])];
+    assert_eq!(point_source(&ed.doc, &Names::of(&ed.doc), copied), None);
+    let own = link(&mut ed, view(), &[LinkSource::Point(post[1])]);
+    let (y, l) = ed.doc.links().map(|(y, l)| (y, *l)).next().unwrap();
+    for source in [
+        LinkSource::Point(copied),
+        LinkSource::Edge { curve, right: true },
+    ] {
+        ed.doc.begin();
+        assert!(ed.doc.add_link(Link::new(l.view, source)).is_err());
+        assert!(ed.doc.set_link(y, Link { source, ..l }).is_err());
+        ed.doc.rollback();
+    }
+    set_point(&mut ed, post[1], v(200.0, 0.0));
+    guides_follow(&ed);
+
+    let mut doc = ed.doc.clone();
+    let source = LinkSource::Point(copied);
+    doc.insert_link(y, Link { source, ..l }).unwrap();
+    let text = drift_io::save(&doc, &Default::default());
+    let mut ed = Editor::new(drift_io::load(&text).expect("opens").0);
+    let stays = ed.doc.shape(own[0]);
+    assert_eq!(ed.broken_links().get(&y), Some(&Broken::Copied));
+    set_point(&mut ed, post[1], v(300.0, 0.0));
+    assert_eq!(ed.doc.shape(own[0]), stays);
+    assert_eq!(ed.broken_links().get(&y), Some(&Broken::Copied));
 }
 
 // ----- Whatever is edited ------------------------------------------------------------------------

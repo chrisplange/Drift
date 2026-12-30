@@ -1,4 +1,4 @@
-//! Sweeps in `.drift` files: the `sweeps` table (an addition at format 54, fixture `v54.30`).
+//! Sweeps in `.drift` files: the `sweeps` table (an addition at format 54, fixture `v54.31`).
 //! Older 54 builds pass over it and keep it when they save; the curves a sweep made are
 //! ordinary entities, so a file opens without regenerating anything.
 //!

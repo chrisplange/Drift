@@ -772,16 +772,24 @@ fn draw(
             Some(c.pixmap)
         })
         .flatten();
-    // (From the first mask on, fills keep their place: one over a mask isn't hidden by it.)
-    let first_mask = d
+    // The fills at the bottom go under `between`. From the first mask on, fills keep their
+    // place (one over a mask isn't hidden by it), and so do those that come after a curve or
+    // a text: in a drawing whose fills cover what is beneath them, a fill on a higher layer
+    // is drawn over the lines and text of the layers under it, as the canvas draws it.
+    let in_place_from = d
         .items
         .iter()
-        .position(|it| matches!(it.prim, Prim::Fill { mask: true, .. }))
+        .position(|it| {
+            !matches!(
+                it.prim,
+                Prim::Fill { mask: false, .. } | Prim::Picture(_) | Prim::Insert { .. }
+            )
+        })
         .unwrap_or(d.items.len());
     let seen: Vec<bool> = (d.items.iter())
         .map(|it| !canvas.part || canvas.sees(it, sketch))
         .collect();
-    for (it, _) in (d.items[..first_mask].iter().zip(&seen)).filter(|(_, seen)| **seen) {
+    for (it, _) in (d.items[..in_place_from].iter().zip(&seen)).filter(|(_, seen)| **seen) {
         if let Prim::Fill { rings, .. } = &it.prim {
             match &mut hand {
                 Some(hand) => hand.fill(&mut canvas.pixmap, rings, it.pen.color),
@@ -793,7 +801,7 @@ fn draw(
     for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
             _ if !seen[k] => {}
-            Prim::Fill { mask: false, .. } if k < first_mask => {}
+            Prim::Fill { mask: false, .. } if k < in_place_from => {}
             Prim::Fill { mask: true, .. } if patches.iter().any(|p| p.index == k) => {
                 let texts = (patches.iter().filter(|p| p.index == k)).flat_map(|p| &p.texts);
                 for text in texts {

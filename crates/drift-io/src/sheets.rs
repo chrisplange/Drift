@@ -374,7 +374,7 @@ pub(crate) struct ViewRecord {
     hidden_things: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     thing_looks: Vec<ThingLookRecord>,
-    /// The sweeps among them (54.30), apart: a build that doesn't know a kind of thing lets go
+    /// The sweeps among them (54.31), apart: a build that doesn't know a kind of thing lets go
     /// of it when it writes those lists, and keeps a field it doesn't know.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_sweeps: Vec<String>,

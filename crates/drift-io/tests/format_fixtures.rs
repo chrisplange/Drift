@@ -186,8 +186,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             0
         };
-        // (From 54.30 the path of a sweep: a jamb and an arc, with their four points.)
-        let has_sweeps = (version, addition) >= (54, 30);
+        // (From 54.31 the path of a sweep: a jamb and an arc, with their four points.)
+        let has_sweeps = (version, addition) >= (54, 31);
         let swept = if has_sweeps { 6 } else { 0 };
         assert_eq!(
             plain,
@@ -409,6 +409,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             // (54.28) Where its file was.
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
+            }
+            // (54.30) The camera it is of.
+            if (version, addition) < (54, 30) {
+                (want.camera, want.in_place) = Default::default();
             }
             assert_eq!(models, [want], "{}", at("a model's views"));
         } else {
@@ -1341,7 +1345,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at(&format!("offsets regenerate: {report:?}"))
             );
         }
-        // Sweeps (54.30): a casing of two types round a jamb and an arched head, of the wide one;
+        // Sweeps (54.31): a casing of two types round a jamb and an arched head, of the wide one;
         // making it again changes nothing.
         assert_eq!(doc.sweeps().count(), usize::from(has_sweeps));
         if let Some((_, s)) = doc.sweeps().next() {
@@ -2730,7 +2734,7 @@ fn fixture_drawing() -> Document {
     doc.add_model(model).unwrap();
     // (54.29) What blocks are, and how high.
     fixture_categories(&mut doc);
-    // (54.30) A profile run along a path.
+    // (54.31) A profile run along a path.
     add_sweep(&mut doc);
     doc
 }
@@ -2831,6 +2835,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         file: "house.obj".into(),
         hash: 0x1f2e_3d4c_5b6a_7988,
         relative: "models/house.obj".into(),
+        camera: "South".into(),
+        in_place: true,
         unit_mm: 25.4,
         // (Y up, as OBJ files are.)
         turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],
@@ -4107,7 +4113,7 @@ fn fixture_categories(doc: &mut Document) {
     doc.set_block(bench, block);
 }
 
-/// A sweep (54.30): a casing of two types, the wide one of them round a jamb and the arch it
+/// A sweep (54.31): a casing of two types, the wide one of them round a jamb and the arch it
 /// runs into at an angle, clear of the rest, with its lines made. Its path was drawn for it.
 fn add_sweep(doc: &mut Document) {
     use drift_core::blocks::ValueSet;

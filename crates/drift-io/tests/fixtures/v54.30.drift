@@ -210,33 +210,8 @@
     {"type":"point","id":"e187","at":[9000.0,900.0]},
     {"type":"point","id":"e188","at":[8800.0,500.0]},
     {"type":"line","id":"e189","a":"e185","b":"e187"},
-    {"type":"point","id":"e190","at":[12000.0,0.0]},
-    {"type":"point","id":"e191","at":[12000.0,2000.0]},
-    {"type":"point","id":"e192","at":[12400.0,2200.0]},
-    {"type":"point","id":"e193","at":[12400.0,1700.0]},
-    {"type":"line","id":"e194","a":"e190","b":"e191","style":"construction"},
-    {"type":"arc","id":"e195","center":"e193","start":"e192","end":"e191","style":"construction"},
-    {"type":"point","id":"e196","at":[11905.0,0.0]},
-    {"type":"point","id":"e197","at":[11905.0,2030.1514803843836]},
-    {"type":"point","id":"e198","at":[12400.0,2295.0]},
-    {"type":"point","id":"e199","at":[11975.0,0.0]},
-    {"type":"point","id":"e200","at":[11975.0,2008.220700148449]},
-    {"type":"point","id":"e201","at":[12400.0,2225.0]},
-    {"type":"point","id":"e202","at":[11995.0,0.0]},
-    {"type":"point","id":"e203","at":[11995.0,2001.6620625799671]},
-    {"type":"point","id":"e204","at":[12400.0,2205.0]},
-    {"type":"point","id":"e205","at":[11966.352744878057,2011.1585351814394]},
-    {"type":"point","id":"e206","at":[11936.352744878057,2020.6550077829115]},
-    {"type":"line","id":"e207","a":"e196","b":"e197"},
-    {"type":"arc","id":"e208","center":"e193","start":"e198","end":"e197"},
-    {"type":"line","id":"e209","a":"e199","b":"e200"},
-    {"type":"arc","id":"e210","center":"e193","start":"e201","end":"e200"},
-    {"type":"line","id":"e211","a":"e202","b":"e203"},
-    {"type":"arc","id":"e212","center":"e193","start":"e204","end":"e203"},
-    {"type":"bezier","id":"e213","a":"e203","c1":"e205","c2":"e206","b":"e197"},
-    {"type":"line","id":"e214","a":"e202","b":"e196"},
-    {"type":"line","id":"e215","a":"e185","b":"e186","style":"construction","arm":true},
-    {"type":"line","id":"e216","a":"e185","b":"e188","style":"construction","arm":true}
+    {"type":"line","id":"e190","a":"e185","b":"e186","style":"construction","arm":true},
+    {"type":"line","id":"e191","a":"e185","b":"e188","style":"construction","arm":true}
   ],
   "constraints": [
     {"type":"fix","id":"c1","point":"e1","at":[0.0,0.0]},
@@ -259,12 +234,12 @@
     {"type":"distance","id":"c18","a":"e1","b":"e135","value":1732.4116139070413,"driven":true},
     {"type":"distance","id":"c19","a":"e1","b":"e136","value":1414.213562373095,"driven":true},
     {"type":"collinear","id":"c20","a":"e142","b":"e154"},
-    {"type":"angle","id":"c21","a":"e189","b":"e215","degrees":90.0,"by_points":true,"reads":270.0},
-    {"type":"angle","id":"c22","a":"e189","b":"e216","degrees":90.0,"by_points":true,"expr":"45 * 2"}
+    {"type":"angle","id":"c21","a":"e189","b":"e190","degrees":90.0,"by_points":true,"reads":270.0},
+    {"type":"angle","id":"c22","a":"e189","b":"e191","degrees":90.0,"by_points":true,"expr":"45 * 2"}
   ],
   "measurements": [
     {"type":"distance","id":"m5","a":"e1","b":"e3"},
-    {"type":"angle","id":"m8","a":"e215","b":"e216","by_points":true}
+    {"type":"angle","id":"m8","a":"e190","b":"e191","by_points":true}
   ],
   "options": [
     {"id":"k6","name":"Narrow","values":{"v3":"3600 mm"}},
@@ -350,8 +325,7 @@
     {"id":"b6","name":"Chair","items":[{"type":"line","a":[0.0,0.0],"b":[450.0,0.0]},{"type":"line","a":[450.0,0.0],"b":[450.0,450.0]},{"type":"line","a":[450.0,450.0],"b":[0.0,450.0]},{"type":"line","a":[0.0,450.0],"b":[0.0,0.0]}],"fills":[{"type":"solid","seed":[225.0,225.0],"path":"shape"}],"curve_ids":[0,1,2,4]},
     {"id":"b9","name":"Bench","items":[{"type":"line","a":[0.0,0.0],"b":[1200.0,0.0]}],"texts":[{"id":"t1","text":"Bench","at":[600.0,150.0],"height":80.0,"angle":90.0,"align":"center","color":"#c82828"}],"layers":[{"name":"Furniture"},{"name":"Labels","hidden":true}],"item_layers":[0],"text_layers":[1],"link":{"path":"C:\\Work\\House\\blocks\\bench.drift","relative":"blocks/bench.drift","block":"Bench","sum":"0123456789abcdef","drawn":"ba7aac4e799ea5dd"},"category":"k86","bottom":1400.0,"height":700.0},
     {"id":"b35","name":"Table","items":[{"type":"line","a":[0.0,0.0],"b":[600.0,0.0]},{"type":"line","a":[600.0,0.0],"b":[600.0,400.0]},{"type":"line","a":[600.0,400.0],"b":[0.0,400.0]},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]}],"fills":[{"type":"solid","seed":[200.0,200.0],"shown_when":{"variable":"v2","not":true},"hidden":true}],"sketch":{"constraints":[{"id":"c1","line":"e5","type":"horizontal"},{"id":"c2","line":"e6","type":"vertical"},{"id":"c3","line":"e7","type":"horizontal"},{"id":"c4","line":"e8","type":"vertical"},{"at":[0.0,0.0],"id":"c5","point":"e1","type":"fix"},{"a":"e1","b":"e2","expr":"Width","id":"c6","type":"distance","value":600.0},{"a":"e2","b":"e3","id":"c7","type":"distance","value":400.0}],"entities":[{"at":[0.0,0.0],"id":"e1","type":"point"},{"at":[600.0,0.0],"id":"e2","type":"point"},{"at":[600.0,400.0],"id":"e3","type":"point"},{"at":[0.0,400.0],"id":"e4","type":"point"},{"a":"e1","b":"e2","id":"e5","type":"line"},{"a":"e2","b":"e3","id":"e6","type":"line"},{"a":"e3","b":"e4","id":"e7","type":"line"},{"a":"e4","b":"e1","id":"e8","type":"line"}],"format":"drift","layers":[{"id":"l0","linetype":"continuous","name":"Layer 1","weight":0.25}],"meta":{"units":"mm"},"reader":54,"shown_when":[{"id":"e7","variable":"v2"}],"variables":[{"expr":"600 mm","id":"v1","kind":"length","name":"Width"},{"expr":"1","id":"v2","kind":"yes_no","name":"Edge"}],"version":54},"sets":[{"id":1,"name":"Wide","values":{"v1":"900 mm"},"items":[{"type":"line","a":[0.0,0.0],"b":[900.0,0.0]},{"type":"line","a":[900.0,0.0],"b":[900.0,400.0]},{"type":"line","a":[900.0,400.0],"b":[0.0,400.0]},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]}],"fills":[{"type":"solid","seed":[200.0,200.0],"shown_when":{"variable":"v2","not":true},"hidden":true}],"order":1,"bottom":0.0,"height":900.0},{"id":2,"name":"Narrow","values":{"v1":"480 mm","v2":"0"},"items":[{"type":"line","a":[0.0,0.0],"b":[480.0,0.0]},{"type":"line","a":[480.0,0.0],"b":[480.0,400.0]},{"type":"line","a":[480.0,400.0],"b":[0.0,400.0],"hidden":true},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]}],"fills":[{"type":"solid","seed":[200.0,200.0],"shown_when":{"variable":"v2","not":true}}]},{"id":3,"values":{"v1":"1 mm"},"items":[{"type":"line","a":[0.0,0.0],"b":[900.0,0.0]},{"type":"line","a":[900.0,0.0],"b":[900.0,400.0]},{"type":"line","a":[900.0,400.0],"b":[0.0,400.0]},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]}],"fills":[{"type":"solid","seed":[200.0,200.0],"shown_when":{"variable":"v2","not":true},"hidden":true}],"base":1,"failed":"the sketch can't take these values"}],"limits":[{"variable":"v1","min":300.0,"max":1800.0,"step":30.0}],"category":"k85"},
-    {"id":"b39","name":"Counter","items":[{"type":"line","a":[0.0,0.0],"b":[600.0,0.0]},{"type":"line","a":[600.0,0.0],"b":[600.0,400.0]},{"type":"line","a":[600.0,400.0],"b":[0.0,400.0]},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]},{"type":"circle","center":[300.0,0.0],"radius":150.0,"under":true}],"fills":[{"type":"solid","seed":[300.0,-100.0],"paper":true,"under":true},{"type":"solid","seed":[300.0,200.0],"paper":true,"path":"shape"}]},
-    {"id":"b87","name":"Casing","items":[{"type":"line","a":[0.0,0.0],"b":[60.0,0.0]},{"type":"line","a":[60.0,0.0],"b":[60.0,20.0]},{"type":"line","a":[60.0,20.0],"b":[45.0,20.0]},{"type":"line","a":[45.0,20.0],"b":[45.0,12.0]},{"type":"line","a":[45.0,12.0],"b":[0.0,12.0]},{"type":"line","a":[0.0,12.0],"b":[0.0,0.0]}],"profile":true,"sketch":{"constraints":[],"entities":[{"at":[0.0,0.0],"id":"e1","type":"point"},{"at":[60.0,0.0],"id":"e2","type":"point"},{"at":[60.0,20.0],"id":"e3","type":"point"},{"at":[45.0,20.0],"id":"e4","type":"point"},{"at":[45.0,12.0],"id":"e5","type":"point"},{"at":[0.0,12.0],"id":"e6","type":"point"},{"a":"e1","b":"e2","id":"e7","type":"line"},{"a":"e2","b":"e3","id":"e8","type":"line"},{"a":"e3","b":"e4","id":"e9","type":"line"},{"a":"e4","b":"e5","id":"e10","type":"line"},{"a":"e5","b":"e6","id":"e11","type":"line"},{"a":"e6","b":"e1","id":"e12","type":"line"}],"format":"drift","layers":[{"id":"l0","linetype":"continuous","name":"Layer 1","weight":0.25}],"meta":{"units":"mm"},"reader":54,"version":54},"sets":[{"id":1,"name":"Wide","items":[{"type":"line","a":[0.0,0.0],"b":[90.0,0.0]},{"type":"line","a":[90.0,0.0],"b":[90.0,20.0]},{"type":"line","a":[90.0,20.0],"b":[70.0,20.0]},{"type":"line","a":[70.0,20.0],"b":[70.0,12.0]},{"type":"line","a":[70.0,12.0],"b":[0.0,12.0]},{"type":"line","a":[0.0,12.0],"b":[0.0,0.0]}]}]}
+    {"id":"b39","name":"Counter","items":[{"type":"line","a":[0.0,0.0],"b":[600.0,0.0]},{"type":"line","a":[600.0,0.0],"b":[600.0,400.0]},{"type":"line","a":[600.0,400.0],"b":[0.0,400.0]},{"type":"line","a":[0.0,400.0],"b":[0.0,0.0]},{"type":"circle","center":[300.0,0.0],"radius":150.0,"under":true}],"fills":[{"type":"solid","seed":[300.0,-100.0],"paper":true,"under":true},{"type":"solid","seed":[300.0,200.0],"paper":true,"path":"shape"}]}
   ],
   "instances": [
     {"id":"i7","block":"b6","at":[1000.0,1000.0]},
@@ -399,9 +373,6 @@
     {"id":"A18","blocks":["i7"],"layout":"circular","count":{"value":4.0,"expr":"2 * 2"},"center":[20050.0,80.0],"angle":360.0,"base":[5.0,0.0],"ties":{"center":"e157"},"dims":[{"id":"q21","angle":true,"along":0.25,"out":900.0}],"copies":{"1.i7":"i65","2.i7":"i66","3.i7":"i67"}},
     {"id":"A22","blocks":["i7"],"layout":"path","count":3.0,"spacing":150.0,"path":["e189"],"reverse":true,"level":true,"copies":{"1.i7":"i82","2.i7":"i83"}}
   ],
-  "sweeps": [
-    {"id":"S23","source":["e194","e195"],"side":"left","profile":"b87","set":1,"set_name":"Wide","reveal":{"value":5.0,"expr":"10 / 2"},"flip":true,"caps":[true,false],"own_path":true,"lines":{"0":0.0,"1":70.0,"2":90.0},"curves":{"0:e194.0":"e207","0:e195.0":"e208","1:e194.0":"e209","1:e195.0":"e210","2:e194.0":"e211","2:e195.0":"e212","cap:start":"e214","mitre:e194.0":"e213"},"points":{"end:0:e194.0":"e197","end:0:e195.0":"e198","end:1:e194.0":"e200","end:1:e195.0":"e201","end:2:e194.0":"e203","end:2:e195.0":"e204","h0:mitre:e194.0":"e205","h1:mitre:e194.0":"e206","start:0:e194.0":"e196","start:1:e194.0":"e199","start:2:e194.0":"e202"}}
-  ],
   "linked_views": [
     {"id":"z11","from":{"at":[7000.0,-1000.0],"along":[1.0,0.0]},"to":{"at":[7000.0,-9000.0],"along":[1.0,0.0]},"reach":[-500.0,3000.0],"mark":"n61","near":0.0,"depth":5000.0,"crop":[-500.0,9000.0],"auto":true}
   ],
@@ -413,7 +384,7 @@
     {"id":"y16","view":"z11","source":"vertex:x8.e112>","guide":["e151","e149","e150"]}
   ],
   "models": [
-    {"id":"d84","file":"house.obj","hash":"1f2e3d4c5b6a7988","relative":"models/house.obj","unit":25.4,"turn":[[1.0,0.0,0.0],[0.0,0.0,-1.0],[0.0,1.0,0.0]],"middle":[1.0,2.0,3.0],"off":[0.0,0.25,0.0],"size":[100.0,60.0,20.0],"first_angle":true,"hidden":true,"parts":["Wall","Roof","Site"],"left_out":["Site"],"hatches":[{"material":"Brick","pattern":"ANSI32","scale":0.5}],"views":[{"side":"front","at":[0.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"view":"w13","curves":[["e5","v",[-50.0,-10.0,50.0,-10.0],1,[0,1]],["e6","h",[12.5,0.0,7.25],2,[1]],[null,"v",[-20.0,0.0,5.0,0.5,1.25],1,[]]]},{"side":"section_front","at":[140.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"cut":-2.5,"curves":[["e8","c",[1.0,2.0,8.0,0.0,3.0,0.0,2.0],0,[0]],["e10","c",[0.0,0.0,1.0,3.0,4.0,3.0,5.0,0.0],0,[0]]],"hatches":[["f2",[0,1]],[null,[0,1]]]},{"side":"mark","mark":{"id":"n58","arm":1,"line":[[-10.0,5.0],[40.0,5.0],[40.0,25.0],[90.0,25.0]],"look":[0.0,1.0]},"at":[300.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"curves":[["e14","v",[-50.0,-10.0,50.0,-10.0],2,[1]]]}],"undrawn":[{"id":"n58","line":[[-10.0,5.0]],"look":[-1.0,0.0]}]}
+    {"id":"d84","file":"house.obj","hash":"1f2e3d4c5b6a7988","relative":"models/house.obj","camera":"South","in_place":true,"unit":25.4,"turn":[[1.0,0.0,0.0],[0.0,0.0,-1.0],[0.0,1.0,0.0]],"middle":[1.0,2.0,3.0],"off":[0.0,0.25,0.0],"size":[100.0,60.0,20.0],"first_angle":true,"hidden":true,"parts":["Wall","Roof","Site"],"left_out":["Site"],"hatches":[{"material":"Brick","pattern":"ANSI32","scale":0.5}],"views":[{"side":"front","at":[0.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"view":"w13","curves":[["e5","v",[-50.0,-10.0,50.0,-10.0],1,[0,1]],["e6","h",[12.5,0.0,7.25],2,[1]],[null,"v",[-20.0,0.0,5.0,0.5,1.25],1,[]]]},{"side":"section_front","at":[140.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"cut":-2.5,"curves":[["e8","c",[1.0,2.0,8.0,0.0,3.0,0.0,2.0],0,[0]],["e10","c",[0.0,0.0,1.0,3.0,4.0,3.0,5.0,0.0],0,[0]]],"hatches":[["f2",[0,1]],[null,[0,1]]]},{"side":"mark","mark":{"id":"n58","arm":1,"line":[[-10.0,5.0],[40.0,5.0],[40.0,25.0],[90.0,25.0]],"look":[0.0,1.0]},"at":[300.0,0.0],"scale":2.0,"box":[-50.0,-10.0,50.0,10.0],"curves":[["e14","v",[-50.0,-10.0,50.0,-10.0],2,[1]]]}],"undrawn":[{"id":"n58","line":[[-10.0,5.0]],"look":[-1.0,0.0]}]}
   ],
   "figures": [
     {"id":"d1","curves":["e5","e6","e7","e8"]},

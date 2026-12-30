@@ -1,4 +1,4 @@
-//! Sweeps in a file (54.30, #1013): what is written, and what is read after an older build has
+//! Sweeps in a file (54.31, #1013): what is written, and what is read after an older build has
 //! edited the drawing round them, passing them over.
 
 use drift_core::blocks::{AS_DRAWN, ValueSet};

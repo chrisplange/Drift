@@ -314,3 +314,13 @@ fn a_line_too_short_to_be_one_goes() {
     assert!(!doc.contains(*gone.unwrap().1));
     again_changes_nothing(&mut doc);
 }
+
+#[test]
+fn a_guide_from_the_trim_goes_by_the_path() {
+    let (mut doc, id) = cased(&EDGES);
+    regenerate(&mut doc);
+    let s = doc.sweep(id).unwrap();
+    let point = *s.made.points.values().next().unwrap();
+    let roots = crate::links::source_roots(&doc, &drift_core::LinkSource::Point(point));
+    assert!(s.source.iter().all(|c| roots.contains(c)));
+}

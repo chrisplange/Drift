@@ -253,7 +253,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.28 where a 3D model's file was from the drawing (`relative` on a model);
 /// 54.29 the drawing's `categories`, a block's `category`, and how high a category, a block
 /// and a block's type are (`bottom` and `height`);
-/// 54.30 profiles run along paths (`sweeps`).
+/// 54.30 a view of a model as one of its file's cameras, or over the plan (`camera`, `in_place`);
+/// 54.31 profiles run along paths (`sweeps`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1303,7 +1304,7 @@ struct FileRecord {
     /// v54.5).
     #[serde(default)]
     arrays: Vec<arrays::ArrayRecord>,
-    /// Profiles run along paths and what they made (an addition at 54: fixture v54.30).
+    /// Profiles run along paths and what they made (an addition at 54: fixture v54.31).
     #[serde(default)]
     sweeps: Vec<sweeps::SweepRecord>,
     /// Drawings made against another part of the drawing, and what in them follows it (v54).
@@ -1782,7 +1783,7 @@ struct AsRead {
     keynotes: Option<Vec<keynotes::KeynoteRecord>>,
     /// What legends say, if any of it was dropped.
     legend_words: Option<Vec<legends::LegendWordsRecord>>,
-    /// The sweeps, if there are any: one put right or left out isn't to come back (54.30).
+    /// The sweeps, if there are any: one put right or left out isn't to come back (54.31).
     sweeps: Option<Vec<sweeps::SweepRecord>>,
 }
 

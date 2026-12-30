@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use drift_core::{
     Array, ArrayBase, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayMade, DVec2, Document,
-    EntityId, InstanceId, Kind, Sizing, Steps,
+    EntityId, InstanceId, Kind, Shape, Sizing, Steps, tolerance,
 };
 
 use crate::editor::{EditError, Editor};
@@ -500,7 +500,8 @@ impl Editor {
     }
 
     /// `all`, with the curves that took the place of those of `of` that the open transaction
-    /// cut or rounded (see [`adopt_pieces`](Self::adopt_pieces)).
+    /// cut or rounded (see [`adopt_pieces`](Self::adopt_pieces)). A piece of some other curve
+    /// isn't one, whatever points they share.
     fn taken_over(
         &self,
         of: &[EntityId],
@@ -514,6 +515,7 @@ impl Editor {
         let mut known: HashSet<EntityId> = HashSet::new();
         let mut lost: HashSet<EntityId> = HashSet::new();
         let mut centers: HashSet<EntityId> = HashSet::new();
+        let mut own: Vec<Shape> = Vec::new();
         for c in of.iter().filter(|c| touched.contains(c)) {
             let was = self.doc.entity_before_transaction(*c).map(|e| e.kind);
             let now = self.doc.get(*c).map(|e| e.kind);
@@ -525,6 +527,7 @@ impl Editor {
             lost.extend(ends.filter(|p| !kept.contains(p)));
             known.extend(kept);
             centers.extend(center(&was));
+            own.extend(self.doc.shape_before_transaction(*c));
         }
         if !(known.is_empty() && lost.is_empty() && centers.is_empty()) {
             let alive = source.iter().filter_map(|c| self.doc.get(*c));
@@ -538,6 +541,13 @@ impl Editor {
                 .filter(|c| !source.contains(c) && !self.is_made(*c))
                 .filter_map(|c| Some((c, self.doc.get(c)?.kind)))
                 .collect();
+            // The other curves the edit was on, as they were. (Not only those cut: dividing
+            // keeps a side two areas share for one of them, and makes it again for the other.)
+            let others: Vec<Shape> = (touched.iter())
+                .filter(|c| !source.contains(c))
+                .filter_map(|c| self.doc.shape_before_transaction(*c))
+                .filter(|s| !matches!(s, Shape::Point(_)))
+                .collect();
             while let Some(at) = fresh.iter().position(|(_, k)| {
                 let ends = k.ends();
                 center(k).is_some_and(|c| centers.contains(&c))
@@ -546,6 +556,9 @@ impl Editor {
                     })
             }) {
                 let (c, k) = fresh.swap_remove(at);
+                if (self.doc.shape(c)).is_some_and(|s| is_piece_of_others(&s, &own, &others)) {
+                    continue;
+                }
                 known.extend(k.ends().into_iter().flatten());
                 source.push(c);
             }
@@ -1619,6 +1632,24 @@ fn center(k: &drift_core::EntityKind) -> Option<EntityId> {
         | K::EllipseArc { center, .. } => Some(*center),
         _ => None,
     }
+}
+
+/// Whether `curve` is a piece of `others`, as they were before the edit: all of it runs along
+/// them, and none of it along `own`. (Two shapes' sides that ran on into one are partly on
+/// each: `own`'s. What is on neither is new: a rounded corner's arc, a chamfer's cut.)
+fn is_piece_of_others(curve: &Shape, own: &[Shape], others: &[Shape]) -> bool {
+    let b = curve.bounds();
+    let extent = b.min.abs().max(b.max.abs()).max_element();
+    let near = tolerance::NEAR * tolerance::scale(extent);
+    let parts: Vec<&Shape> = own.iter().chain(others).collect();
+    let stretches = crate::combine::stretches(curve, &parts, near);
+    !stretches.is_empty()
+        && stretches.iter().all(|[from, to]| {
+            // (Two places, not evenly spaced: one that only crosses it isn't at both.)
+            let at = [0.35, 0.6].map(|f| curve.point_at(from + (to - from) * f));
+            let along = |s: &Shape| (at.iter()).all(|p| drift_geom::distance(s, *p) <= near);
+            others.iter().any(along) && !own.iter().any(along)
+        })
 }
 
 /// Whether an array can be made as it is set.

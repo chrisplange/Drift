@@ -425,6 +425,8 @@ pub struct Editor {
     /// The picks [`sync`](Self::sync) last found can all stay picked, if they are many
     /// ([`MANY_PICKED`]), and the drawing (its lineage and make-up) it found that in.
     pub(crate) kept_picks: Option<((u64, u64), BTreeSet<EntityId>)>,
+    /// The transform box of many picks, as last found (see `Editor::transform_box`).
+    pub(crate) many_box: Option<crate::transform::ManyBox>,
     /// The sketch's solid curves, by [`Document::geometry`](drift_core::Document::geometry).
     pub(crate) solid_cache:
         std::cell::RefCell<Option<(u64, std::rc::Rc<crate::fills::SolidCurves>)>>,
@@ -436,7 +438,7 @@ pub struct Editor {
     /// across revisions: a block's curves rarely change).
     pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
-    pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
+    pub(crate) stack: Option<crate::stack::KeptStack>,
     /// The copies with curves under their block's fills (by document revision).
     pub(crate) tucked:
         std::cell::RefCell<Option<(u64, std::rc::Rc<BTreeSet<drift_core::InstanceId>>)>>,

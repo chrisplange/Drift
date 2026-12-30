@@ -449,7 +449,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             assert_eq!(wide, Some(high(900.0)), "{}", at("a type's height"));
         } else {
             assert_eq!(categories, [], "{}", at("no categories"));
-            assert_eq!(of("Table"), (None, None), "{}", at("table"));
+            let plain = |b: &drift_core::Block| {
+                b.category.is_none()
+                    && b.height.is_none()
+                    && b.sets.values().all(|s| s.height.is_none())
+            };
+            assert!(doc.blocks().all(|(_, b)| plain(b)), "{}", at("blocks"));
             assert_eq!(wide, None, "{}", at("no type's height"));
         }
         // (54.20) A block's text.

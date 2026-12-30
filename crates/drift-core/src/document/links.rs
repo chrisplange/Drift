@@ -200,6 +200,17 @@ impl Document {
         Ok(())
     }
 
+    /// Nor a copy an array makes, for a new link: one that goes with the array's count and comes
+    /// back is another. (A file, or a point merged into a copy, may have such a link all the
+    /// same: its guide is broken.)
+    fn check_new_link_source(&self, l: &Link) -> Result<(), DocumentError> {
+        let names = l.source.entities();
+        if (self.arrays()).any(|(_, a)| a.made.entities().any(|e| names.contains(&e))) {
+            return Err(DocumentError::Degenerate("link's source"));
+        }
+        self.check_link_source(l)
+    }
+
     /// Whether some link's source is named by `id`.
     pub(super) fn is_link_source(&self, id: EntityId) -> bool {
         self.links().any(|(_, l)| l.source.entities().contains(&id))
@@ -230,7 +241,7 @@ impl Document {
     /// here.
     pub fn add_link(&mut self, l: Link) -> Result<LinkId, DocumentError> {
         self.check_link(None, &l)?;
-        self.check_link_source(&l)?;
+        self.check_new_link_source(&l)?;
         let id = LinkId(self.next_wall());
         self.touch_key(Key::Link(id));
         self.links.put(id, Some(l));
@@ -254,7 +265,7 @@ impl Document {
         }
         self.check_link(Some(id), &l)?;
         if self.links.get(id).is_some_and(|was| was.source != l.source) {
-            self.check_link_source(&l)?;
+            self.check_new_link_source(&l)?;
         }
         self.touch_key(Key::Link(id));
         self.links.put(id, Some(l));

@@ -11502,3 +11502,35 @@ fn a_quarter_turn_that_bends_leaves_the_variable() {
         assert!(ed.set_variable(w, "7 mm").is_ok(), "{between}");
     }
 }
+
+/// Shift-clicking texts one after another picks them all: on empty canvas, and where each
+/// stands on a filled shape (lettering on a sign).
+#[test]
+fn shift_clicking_texts_adds_each_to_the_pick() {
+    for filled in [false, true] {
+        let mut ed = Editor::default();
+        let mut texts = Vec::new();
+        for k in 0..4 {
+            let x = f64::from(k) * 300.0;
+            if filled {
+                let mut rect = RectangleTool::default();
+                click(&mut ed, &mut rect, v(x, 0.0));
+                click(&mut ed, &mut rect, v(x + 250.0, 60.0));
+                ed.add_fill_at(v(x + 125.0, 5.0)).expect("a fill");
+            }
+            let mut t = drift_core::SketchText::new("MADE WITH LOVE", v(x + 125.0, 20.0), 20.0);
+            t.align = drift_core::TextAlign::Center;
+            texts.push(ed.add_text(t));
+        }
+        ed.selected_texts.clear();
+        ed.selection.clear();
+        let mut tool = SelectTool::default();
+        click(&mut ed, &mut tool, v(125.0, 30.0));
+        assert_eq!(ed.selected_texts.len(), 1, "filled: {filled}");
+        for k in 1..4 {
+            shift_click(&mut ed, &mut tool, v(f64::from(k) * 300.0 + 125.0, 30.0));
+        }
+        let picked: Vec<_> = ed.selected_texts.iter().copied().collect();
+        assert_eq!(picked, texts, "filled: {filled}");
+    }
+}

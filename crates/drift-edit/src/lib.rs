@@ -88,6 +88,7 @@ pub mod objects;
 pub mod offsets;
 #[cfg(test)]
 mod offsets_tests;
+pub mod on_fill;
 pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]

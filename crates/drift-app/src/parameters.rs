@@ -66,6 +66,15 @@ fn shown_expression(kind: Kind, expr: &str) -> String {
     }
 }
 
+/// How wide the Parameters panel's name column is, in a panel `room` wide whose longest
+/// name is `widest` wide as text: what the name takes with its field's margins, no less than
+/// short names had (three tenths of the panel, 64 to 110), no more than six tenths of it.
+fn name_column(room: f32, widest: f32) -> f32 {
+    let least = (room * 0.3).clamp(64.0, 110.0);
+    let most = (room * 0.6).max(least);
+    (widest + 12.0).clamp(least, most).floor()
+}
+
 impl DriftApp {
     pub(crate) fn parameters_panel(&mut self, ui: &mut egui::Ui, now: f64) {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -217,7 +226,22 @@ impl DriftApp {
         let mut remove = None;
         // One grid for the rows and for the new variable under them: the name, "=", and the
         // value taking what is left.
-        let name_width = (ui.available_width() * 0.3).clamp(64.0, 110.0).floor();
+        // The name column is as wide as the longest name (ShelfOpening1 and ShelfOpening2
+        // must read apart), up to six tenths of the panel: a longer one scrolls in its field
+        // and is said whole when pointed at.
+        let room = ui.available_width();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let widest = (vars.iter())
+            .map(|(_, v)| {
+                let text = ui.painter().layout_no_wrap(
+                    v.name.clone(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                );
+                text.size().x
+            })
+            .fold(0.0, f32::max);
+        let name_width = name_column(room, widest);
         for (id, var) in &vars {
             let value = self
                 .drawing
@@ -237,7 +261,11 @@ impl DriftApp {
                     ui,
                     egui::TextEdit::singleline(name).desired_width(name_width),
                 )
-                .on_hover_text(format!("A {}", var.kind.label().to_lowercase()));
+                .on_hover_text(format!(
+                    "{}: a {}",
+                    var.name,
+                    var.kind.label().to_lowercase()
+                ));
                 if r.lost_focus() {
                     let text = std::mem::take(name);
                     self.drawing.params.name_text.remove(id);
@@ -781,6 +809,16 @@ pub(crate) fn paint_shape(painter: &egui::Painter, map: &ScreenMap, shape: &Shap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name column fits the longest name, so names that differ at their end read
+    /// apart; short names keep the width they had, and no name takes the whole panel.
+    #[test]
+    fn the_name_column_fits_the_longest_name() {
+        assert_eq!(name_column(300.0, 20.0), 90.0, "short names: as before");
+        assert_eq!(name_column(300.0, 130.0), 142.0, "ShelfOpening1 whole");
+        assert_eq!(name_column(300.0, 400.0), 180.0, "six tenths at most");
+        assert_eq!(name_column(150.0, 400.0), 90.0);
+    }
 
     #[test]
     fn slider_ranges_bracket_the_value() {

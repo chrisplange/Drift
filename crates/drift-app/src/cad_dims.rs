@@ -158,14 +158,14 @@ fn finish(
         .unwrap_or_default();
     // (Limits are drawn without it: they aren't the value.)
     let exact = exact || matches!(note.tolerance, Tolerance::Limits { .. });
-    let linked = !layout.driven && id.is_some_and(|id| doc.expression(id).is_some());
     Some(Dimension {
         items,
         what,
         text: world(layout.text_pos),
         place,
         note,
-        lead: if linked { "Σ" } else { "" },
+        // (The Σ of one linked to a formula is the canvas's mark: a CAD file has none.)
+        lead: "",
         sign: if exact { "" } else { "~" },
         driven: layout.driven,
         named: id.and_then(|id| named(doc, AnnotationRef::Dimension(id))),

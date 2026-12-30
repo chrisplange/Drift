@@ -494,6 +494,8 @@ pub struct Editor {
     pub selected_texts: BTreeSet<drift_core::TextId>,
     pub hovered_text: Option<drift_core::TextId>,
     pub(crate) text_cache: std::cell::RefCell<crate::texts::TextCache>,
+    /// What lies on a fill the theme's line colour doesn't show against, as last found.
+    pub(crate) on_fill: std::cell::RefCell<Option<crate::on_fill::OnFillCache>>,
     /// The drawing's font as loaded, by its family and file.
     #[allow(clippy::type_complexity)]
     pub(crate) font_cache: std::cell::RefCell<

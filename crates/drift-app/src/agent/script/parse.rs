@@ -310,6 +310,9 @@ pub(super) enum Stmt {
         height: Option<Expr>,
         align: Option<String>,
         angle: Option<Expr>,
+        font: Option<String>,
+        bold: bool,
+        italic: bool,
     },
     Hatch {
         of: Path,
@@ -455,6 +458,9 @@ const KEYWORDS: &[&str] = &[
     "locked",
     "cols",
     "rows",
+    "font",
+    "bold",
+    "italic",
 ];
 
 /// Units Drift's expressions take after a number.
@@ -1635,6 +1641,7 @@ fn statement(line: &Line) -> R<Statement> {
             p.expect("at", "`at` and where it goes")?;
             let at = p.pos()?;
             let (mut height, mut align, mut angle) = (None, None, None);
+            let (mut font, mut bold, mut italic) = (None, false, false);
             while p.k < p.toks.len() {
                 if p.eat("height") {
                     height = Some(p.expr("a height")?);
@@ -1643,8 +1650,17 @@ fn statement(line: &Line) -> R<Statement> {
                     align = Some(a);
                 } else if p.eat("angle") {
                     angle = Some(p.expr("an angle")?);
+                } else if p.eat("font") {
+                    font = Some(p.name_or_text("a font, like sans or \"Gotham\"")?);
+                } else if p.eat("bold") {
+                    bold = true;
+                } else if p.eat("italic") {
+                    italic = true;
                 } else {
-                    p.done("text takes: height 250, align left|centre|right, angle 90")?;
+                    p.done(
+                        "text takes: height 250, align left|centre|right, angle 90, \
+                         font \"Gotham\", bold, italic",
+                    )?;
                 }
             }
             Stmt::Text {
@@ -1653,6 +1669,9 @@ fn statement(line: &Line) -> R<Statement> {
                 height,
                 align,
                 angle,
+                font,
+                bold,
+                italic,
             }
         }
         "hatch" => {

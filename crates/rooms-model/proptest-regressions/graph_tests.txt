@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3bde6065c7b5e0c2b49bd08c5260fdf94addcddfc1937c3c2498baf13eca2e5b # shrinks to rooms = [(0, 0, 2, 2)], ops = [Walls([(7, 5), (7, 4), (8, 4), (0, 5)], false)]
+cc 6c54441e196a4e03ee30363f5f5b150689f92ff7738523fb834bfc4aed042b81 # shrinks to rooms = [(3, 4, 2, 3), (1, 1, 2, 5), (6, 5, 4, 3)], ops = [Rect(7, 5, 4, 2), Rect(4, 2, 4, 4), Walls([(5, 2), (0, 10)], false), Delete(4267779462993387), Move(11069054281762536225, -39.71887709834044), Door(17912477948449368589, 0.0, 34.797771962711984)]

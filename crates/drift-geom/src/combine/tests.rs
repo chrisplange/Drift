@@ -1221,6 +1221,36 @@ fn adds_up(a: &[Shape], b: &[Shape], points: &[DVec2]) {
     }
 }
 
+/// A circle touched in one place by two others, at points a hair over the snap apart across it
+/// and at one place along it: it came whole, as one side of an outline of nine, between two
+/// points. (From `three_at_once_as_in_turn`, on CI.)
+#[test]
+fn a_circle_touched_at_two_points_in_one_place() {
+    let (x, y) = (-9.675353795049955e-12, -4.999999999997472);
+    let (r, t) = (4.999999999990325, 5.000000000002528);
+    let a = polygon(&[v(x, y), v(r, y), v(r, t), v(x, t)]);
+    let b = polygon(&[
+        v(20.0000000280494, 1.0641018195215167e-8),
+        v(10.000000028049397, 10.000000010641019),
+        v(2.8049398064291855e-8, 1.0641018195215167e-8),
+        v(10.000000028049397, -9.999999989358981),
+    ]);
+    let shapes = [a, b, circle(-15.0, 0.0, 15.0)];
+    let disc = PI * 225.0;
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-5;
+    // The rectangle and the square on its corner share a triangle of 25.
+    let add = done(&shapes, Op::Add);
+    assert_eq!(add.areas.len(), 2, "the disc only touches the rest");
+    assert_eq!(kinds(&add), [7, 0, 1, 0, 0]);
+    assert!(near(total(&Ok(add)), 50.0 + 200.0 - 25.0 + disc));
+    let parts = done(&shapes, Op::Divide);
+    assert_eq!(kinds(&parts)[1..], [0, 1, 0, 0]);
+    assert!(near(total(&Ok(parts)), 50.0 + 200.0 - 25.0 + disc));
+    let cut = done(&shapes, Op::Subtract);
+    assert!(near(total(&Ok(cut)), 25.0));
+    assert_eq!(combine(&shapes, Op::Intersect), Err(Refusal::Empty));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 

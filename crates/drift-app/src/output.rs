@@ -1278,13 +1278,36 @@ fn paint_area_items(
                 angle: h.angle,
                 origin: h.origin,
             };
+            let width = style.weight.map_or(HAIRLINE, |w| w.mm().max(HAIRLINE));
+            let pen = Pen::new(width).with_color(color);
+            if patterns.keeps_whole() && drift_draft::swatch::tile_size(pattern).is_some() {
+                // The area and the pattern as they lie on the page.
+                let onto = drift_core::Instance {
+                    angle: s.turn.degrees(),
+                    scale: s.k,
+                    ..drift_core::Instance::new(Default::default(), s.at(DVec2::ZERO))
+                };
+                let placement = Placement {
+                    scale: placement.scale * s.k,
+                    angle: placement.angle + s.turn.degrees(),
+                    origin: s.at(placement.origin),
+                };
+                let hatch = HatchPrim {
+                    region: region.placed(&onto),
+                    pattern: Some((pattern.clone(), placement)),
+                    opacity: 1.0,
+                    paper: false,
+                    whole: true,
+                };
+                d.items
+                    .push(item(layer, pen, Prim::Hatch(Box::new(hatch)), s.clip));
+                return;
+            }
             let hatching = drift_draft::hatch(region, pattern, &placement, window, HATCH_LIMIT);
             if hatching.truncated {
                 solid(on_paper(color, LIGHT_FILL), d);
                 return;
             }
-            let width = style.weight.map_or(HAIRLINE, |w| w.mm().max(HAIRLINE));
-            let pen = Pen::new(width).with_color(color);
             for [a, b] in hatching.segments {
                 d.items
                     .push(item(layer, pen, Prim::Line(s.at(a), s.at(b)), s.clip));
@@ -1332,6 +1355,7 @@ fn cad_fill(
             pattern,
             opacity,
             paper: matches!(fill.kind, FillKind::Paper),
+            whole: false,
         }));
         d.items.push(item(layer, pen, prim, s.clip));
     };

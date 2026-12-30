@@ -83,6 +83,7 @@ fn every_menu_item_comes_from_the_registry() {
         "Edit dimensions",
         "Appearance",
         "Dimensions and notes",
+        "Hatches as Illustrator patterns",
         "System",
         "Midnight",
         "Obsidian",

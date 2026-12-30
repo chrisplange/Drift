@@ -336,6 +336,11 @@ impl Frame {
         }
     }
 
+    /// Make room for these fills' triangles (as many as they have before any is cut).
+    pub fn reserve_fills<'a>(&mut self, meshes: impl Iterator<Item = &'a FillMesh>) {
+        self.fills.reserve(meshes.map(|m| m.indices.len()).sum());
+    }
+
     /// Add filled areas (drawn under the curves, in the order given). World coordinates are
     /// made camera-relative in `f64` like everything else, and each triangle is clipped to the
     /// canvas there: one far off screen (or out at 1e150) would otherwise reach the GPU with

@@ -368,6 +368,8 @@ struct Drawing {
     simplified_from: Option<SimplifiedFrom>,
     /// The Simplify review panel, while it is open (see `app::simplify_ui`).
     simplify_review: Option<app::simplify_ui::Review>,
+    /// The Reduce to outline panel, while it is open (see `app::simplify_ui`).
+    outline_review: Option<app::simplify_ui::OutlineReview>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.
@@ -1034,6 +1036,8 @@ pub struct DriftApp {
     refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
+    /// Hatches go into Illustrator files as pattern swatches, not as lines.
+    ai_swatches: bool,
     /// The Export PNG dialog, while open.
     png_dialog: Option<app::png_preview::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
@@ -1146,6 +1150,8 @@ pub struct DriftApp {
     block_format: app::block_files_ui::BlockFormat,
     /// A file whose block to place is being chosen.
     insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// A picture's trace being looked at (Trace… on a picked picture).
+    trace: Option<app::trace_ui::Tracing>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
     /// Where the file about to be imported is, when it is known: the import takes it.
@@ -1364,6 +1370,7 @@ impl DriftApp {
             status_error_next: None,
             refused: None,
             model_annotations: true,
+            ai_swatches: true,
             png_dialog: None,
             png_mode: Default::default(),
             png_ppi: 300.0,
@@ -1418,6 +1425,7 @@ impl DriftApp {
             save_block: None,
             block_format: Default::default(),
             insert_block: None,
+            trace: None,
             replace_block: None,
             import_path: None,
             show_linked_files: false,
@@ -1861,6 +1869,19 @@ impl eframe::App for DriftApp {
         }
         // The drawing's colours, offered first in every colour picker drawn this frame.
         self.publish_document_colours(&ctx);
+        // (The pointer moving, or a wheel, picks nothing in the panels.)
+        let quiet = ctx.input(|i| {
+            i.events.iter().all(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerGone
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        self.drawing.pick_memo.panels_begin(quiet);
 
         let style = ui.style().clone();
         let frame = |x: i8, y: i8| {
@@ -1937,6 +1958,7 @@ impl eframe::App for DriftApp {
                 }
             }
             self.drawing.editor.on_sheet = None;
+            self.drawing.pick_memo.panels_done();
             if on_sheet {
                 self.sheet_canvas(ui);
             } else if self.in_view() {

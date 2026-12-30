@@ -43,6 +43,7 @@ fn big_hatch(sides: usize) -> Drawing {
             )),
             opacity: 1.0,
             paper: false,
+            whole: false,
         })),
     );
     d

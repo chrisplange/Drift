@@ -108,6 +108,8 @@ struct PageDrawing {
     cut_short: bool,
     /// An Illustrator file saved without its PDF copy has only a page saying so.
     stands_in: bool,
+    /// Areas are filled with patterns (gradients, or tiles), which aren't read.
+    patterns: bool,
     /// What Illustrator keeps in the file for itself, where the page isn't all there is to
     /// read: it is a stand-in, or has no layers.
     own: Option<Result<Vec<u8>, String>>,
@@ -291,7 +293,8 @@ impl PageDrawing {
     }
 
     /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
-    /// earlier), from Illustrator's own data, if that has them and shows all the page does.
+    /// earlier), or has a pattern's tiles where Drift has a hatch, from Illustrator's own data,
+    /// if that has them and shows all the page does.
     /// What a mask made of text hides comes in whole that way, which is easier to put right
     /// than a drawing with all its layers in one; an image left out isn't.
     fn layered_artwork(&self, name: &str) -> Option<Artwork> {
@@ -301,10 +304,21 @@ impl PageDrawing {
             .skipped
             .keys()
             .all(|what| what == crate::ai::MASKS || what == crate::ai::HIDDEN);
-        if art.layers.len() < 2 || !whole {
+        let hatched = || {
+            let mut swatches = art.paths.iter().filter_map(|p| p.swatch.as_ref());
+            swatches.any(|s| s.hatch(DVec2::ZERO, drift_draft::find).is_some())
+        };
+        let why = if !whole {
             return None;
-        }
-        art.note("Its layers are from Illustrator's own data: the file's PDF copy has none");
+        } else if self.layer_order.is_empty() && art.layers.len() >= 2 {
+            "Its layers are from Illustrator's own data: the file's PDF copy has none"
+        } else if self.patterns && hatched() {
+            "It is read from Illustrator's own data, which has its hatches: the file's PDF copy \
+             has tiles in their place"
+        } else {
+            return None;
+        };
+        art.note(why);
         Some(art)
     }
 }
@@ -475,6 +489,7 @@ pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, St
                 dashes: s.dashes.iter().map(|d| d * mm).collect(),
             }),
             fill: path.fill.map(|(color, _)| color),
+            swatch: None,
             fill_rule: path.fill.map_or_else(FillRule::default, |(_, rule)| rule),
             fill_opacity: path.fill_opacity,
         });
@@ -630,6 +645,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         soft_masks: false,
         cut_short: false,
         stands_in: false,
+        patterns: false,
     };
     let content = doc.get_page_content(page_id);
     let (resources, inherited_ids) = doc
@@ -680,10 +696,11 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         soft_masks: reader.soft_masks,
         cut_short: reader.cut_short,
         stands_in: reader.stands_in,
+        patterns: reader.patterns,
         own: None,
     };
     page.stands_in |= page.texts.iter().any(|t| says_no_content(&t.text));
-    if page.stands_in || (page.layer_order.is_empty() && count == 1) {
+    if page.stands_in || ((page.layer_order.is_empty() || page.patterns) && count == 1) {
         page.own = illustrator_data(&doc, page_id);
     }
     Ok(page)
@@ -936,6 +953,8 @@ struct Reader<'a> {
     cut_short: bool,
     /// It says the file has no PDF copy of its drawing.
     stands_in: bool,
+    /// Areas are filled with patterns (gradients, or tiles), which aren't read.
+    patterns: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -1450,7 +1469,7 @@ impl<'a> Reader<'a> {
         let mut subpaths: Vec<Subpath> = Vec::new();
         let mut current: Option<Subpath> = None;
         let mut at = DVec2::ZERO;
-        let mut clip_next = false;
+        let mut clip_next = None;
         // The text matrix and the start of its line.
         let mut tm = Matrix::IDENTITY;
         let mut tlm = Matrix::IDENTITY;
@@ -1516,6 +1535,7 @@ impl<'a> Reader<'a> {
                         gs.stroke_space = space;
                         gs.stroke = initial.unwrap_or(gs.stroke);
                     } else {
+                        self.patterns |= matches!(space, Space::Pattern);
                         gs.fill_space = space;
                         gs.fill = initial.unwrap_or(gs.fill);
                     }
@@ -1643,7 +1663,8 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "W" | "W*" => clip_next = true,
+                "W" => clip_next = Some(FillRule::Winding),
+                "W*" => clip_next = Some(FillRule::EvenOdd),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
                     let operator = op.operator.as_str();
                     if let Some(mut s) = current.take() {
@@ -1657,7 +1678,7 @@ impl<'a> Reader<'a> {
                     let paths = std::mem::take(&mut subpaths);
                     // A path ending in W clips what is painted after it (it is painted
                     // through the clips before it first, if at all).
-                    let clips_after = std::mem::take(&mut clip_next);
+                    let clips_after = clip_next.take();
                     // (What is painted wholly see-through isn't painted at all.)
                     let strokes = matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*")
                         && gs.stroke_alpha > 0.0;
@@ -1726,7 +1747,9 @@ impl<'a> Reader<'a> {
                             }
                         }
                     }
-                    if clips_after && let Some(clip) = Clip::from_subpaths(&paths) {
+                    if let Some(rule) = clips_after
+                        && let Some(clip) = Clip::by_rule(&paths, rule)
+                    {
                         gs.clips.push(Rc::new(clip));
                     }
                 }
@@ -2388,6 +2411,52 @@ mod tests {
         assert!((ends[1].1.x - 612.0).abs() < 1e-6, "{:?}", ends[1]);
         assert_eq!(art.clipping.trimmed, 2);
         assert_eq!(art.clipping.hidden, 1);
+    }
+
+    #[test]
+    fn which_rings_of_a_clip_are_holes_goes_by_its_rule() {
+        let outer = "10 10 m 90 10 l 90 90 l 10 90 l h ";
+        let same = "40 40 m 60 40 l 60 60 l 40 60 l h ";
+        let against = "40 40 m 40 60 l 60 60 l 60 40 l h ";
+        // A star drawn in one go, whose middle it goes round twice.
+        let star = "50 90 m 74 18 l 12 62 l 88 62 l 26 18 l h ";
+        let mm = drift_core::underlays::MM_PER_POINT;
+        let near = |x: f64| (x / mm * 1e6).round() / 1e6;
+        for (what, clip, wanted) in [
+            ("W", format!("{outer}{same}W"), vec![(10.0, 90.0)]),
+            (
+                "W*",
+                format!("{outer}{same}W*"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, against",
+                format!("{outer}{against}W"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, crossing",
+                "10 40 50 20 re 40 45 50 20 re W".to_owned(),
+                vec![(10.0, 90.0)],
+            ),
+        ] {
+            let content = format!("{clip} n 0 50 m 100 50 l S");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let shown: Vec<(f64, f64)> = (art.paths.iter().flat_map(|p| &p.subpaths))
+                .map(|s| (near(s.start.x), near(s.segs.last().unwrap().end().x)))
+                .collect();
+            assert_eq!(shown, wanted, "{what}");
+        }
+        for (rule, pieces) in [("W", 1), ("W*", 2)] {
+            let content = format!("{star}{rule} n 0 50 m 100 50 l S 0 0 100 100 re f");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let lines = art.paths.iter().filter(|p| p.stroke.is_some());
+            assert_eq!(lines.flat_map(|p| &p.subpaths).count(), pieces, "{rule}");
+            // It isn't convex, though it turns one way all round: the fill isn't cut to it.
+            assert_eq!(art.clipping.whole, 1, "{rule}");
+        }
     }
 
     #[test]

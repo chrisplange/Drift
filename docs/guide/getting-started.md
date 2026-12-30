@@ -122,7 +122,9 @@ with rounded corners, a slot, a bore and four bolt holes, fully dimensioned.
 The window has six parts:
 
 1. **The menu bar.** **File**, **Edit** and **View**, then **Draw**, **Build**, **Modify**
-   and **Annotate** with every tool and command and its key, and **Help**.
+   and **Annotate** with the tools and commands and their keys, and **Help**. The menus
+   have what works on what you are looking at: a sheet's symbols, tables and tags are there
+   on a sheet, and the model's tools on the model (a name with nothing for a sheet is greyed).
 2. **The tool palette** (left). **Select** at the top, then **Draw**, **Build**, **Modify**
    and **Annotate**, in the menus' order. Each shows its shortcut letter (in a narrow window,
    just its icon, two to a row). Hover over a tool for a description. A small triangle at an
@@ -212,7 +214,7 @@ through the list and Esc closes it. Commands you've used recently come first. Au
 command names and aliases work too (MOVE, RO, TR, OFFSET…); what can't run yet, such as
 **Rotate** with nothing picked, is dimmed and says why.
 
-Every command is also in the menus: **Draw**, **Build**, **Modify** and **Annotate** have the tools,
+Every command is also in the menus of the canvas it works on: **Draw**, **Build**, **Modify** and **Annotate** have the tools,
 **Move**, **Rotate**, **Scale** and the arrays, each with its key.
 
 ![The Draw menu: every drawing tool, with its key](images/menu-draw.png)

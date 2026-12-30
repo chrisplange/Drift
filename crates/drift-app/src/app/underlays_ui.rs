@@ -13,14 +13,56 @@ fn is_pdf(source: &str) -> bool {
 /// What takes the place of a CAD drawing's underlay, and of a page's.
 pub(crate) const CAD_FILE: FileType = FileType {
     name: "DWG or DXF drawing",
-    extensions: &["dwg", "dxf"],
+    extensions: &crate::app::import_ui::CAD,
 };
 pub(crate) const PAGE_FILE: FileType = FileType {
     name: "PDF, SVG or Illustrator drawing",
-    extensions: &["pdf", "svg", "ai"],
+    extensions: &crate::app::import_ui::PAGES,
 };
 
+/// What Insert picture… takes.
+pub(crate) const PICTURE_FILE: FileType = FileType {
+    name: "PNG or JPEG picture",
+    extensions: &["png", "jpg", "jpeg"],
+};
+
+/// Whether an underlay is a picture alone (placed with Insert picture…, or an import's
+/// pictures): it has a width to set, and nothing to calibrate against but itself.
+fn is_picture(u: &drift_core::Underlay) -> bool {
+    !u.images.is_empty() && u.prims.is_empty() && u.glyphs.is_empty()
+}
+
 impl DriftApp {
+    /// Insert picture…: choose a PNG or JPEG file to place.
+    pub(crate) fn pick_picture(&mut self) {
+        if self.model_tool_refused_on_sheet(ToolKind::PlacePicture) {
+            return;
+        }
+        self.pick_file(crate::app::document::Picking::Picture);
+    }
+
+    /// A picture file was chosen or dropped: read it and take the tool that places it.
+    pub(crate) fn begin_picture(&mut self, name: &str, contents: &[u8]) -> Result<String, String> {
+        let picture = drift_io::picture::read_picture(contents)?;
+        if self.model_tool_refused_on_sheet(ToolKind::PlacePicture) {
+            return Err("pictures are placed in the model: leave the sheet first".into());
+        }
+        let (w, h) = picture.upright_pixels();
+        let size = picture.true_width().map(|mm| {
+            let units = self.drawing.editor.doc.units();
+            format!(
+                ", {} wide as the file says (Enter after the first click)",
+                units.format_readout(mm)
+            )
+        });
+        self.set_tool(ToolKind::PlacePicture);
+        self.tool = Box::new(drift_edit::tools::PictureTool::new(name, picture));
+        Ok(format!(
+            "{name} ({w} × {h} pixels{}): click where a corner of it goes",
+            size.unwrap_or_default()
+        ))
+    }
+
     /// Replace file…: pick a newer version of the file underlay `id` is from.
     pub(crate) fn pick_underlay_file(&mut self, id: UnderlayId, cad: bool) {
         let of = self.drawing.id;
@@ -77,7 +119,7 @@ impl DriftApp {
                     msg.push_str(&format!("; skipped {}", report.skipped));
                 }
                 self.set_status(msg, false, now);
-                self.show_panel(crate::dock::Panel::Layers);
+                self.open_panel(crate::dock::Panel::Layers);
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
             Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),
@@ -200,6 +242,32 @@ impl DriftApp {
         }
     }
 
+    /// A picture picked on the canvas, in the Inspector: its placement, look and actions, as
+    /// its row in the Layers panel has them.
+    pub(crate) fn picture_inspector(&mut self, ui: &mut egui::Ui, id: UnderlayId) {
+        let Some(u) = self.drawing.editor.doc.underlay(id).cloned() else {
+            return;
+        };
+        let mut edited = u.clone();
+        // Pinned or not, first: it is what decides whether the rest can change.
+        theme::row(ui, "Pinned", |ui| {
+            theme::checkbox(ui, &mut edited.locked, "").on_hover_text(
+                "Pinned, a picture stays where it is: a click still picks it, but it can't be \
+                 moved, turned, scaled, cropped or deleted, and a drag over it starts a \
+                 selection box (Pin, PN; Unpin, UP)",
+            );
+        });
+        self.underlay_details(ui, id, &u, &mut edited);
+        if edited != u {
+            self.drawing
+                .editor
+                .update_underlay(id, "Edit picture", |x| *x = edited);
+        }
+        if !self.drawing.view.sheet_preview {
+            self.trace_section(ui, id);
+        }
+    }
+
     /// Placement, scale and actions for the picked underlay.
     fn underlay_details(
         &mut self,
@@ -226,19 +294,23 @@ impl DriftApp {
                 edited.opacity = percent / 100.0;
             }
         });
-        theme::row(ui, "Color", |ui| {
-            if let Some(c) = crate::layers_ui::color_choice(
-                ui,
-                "Underlay color",
-                u.color,
-                "Gray",
-                Some(crate::colour::Follows::Colour(drift_core::Rgb(
-                    drift_edit::underlays::default_color(dark),
-                ))),
-                dark,
-            ) {
-                edited.color = c;
-            }
+        // (A picture alone has its own colours, no 1 : n and no curves to convert.)
+        let picture = is_picture(u);
+        (!picture).then(|| {
+            theme::row(ui, "Color", |ui| {
+                if let Some(c) = crate::layers_ui::color_choice(
+                    ui,
+                    "Underlay color",
+                    u.color,
+                    "Gray",
+                    Some(crate::colour::Follows::Colour(drift_core::Rgb(
+                        drift_edit::underlays::default_color(dark),
+                    ))),
+                    dark,
+                ) {
+                    edited.color = c;
+                }
+            })
         });
         // Where its pictures stack: beneath the drawing, or on a layer among its fills (an
         // import's pictures go over the fills that came in with them).
@@ -291,19 +363,42 @@ impl DriftApp {
             let per = if is_pdf(&u.source) { MM_PER_POINT } else { 1.0 };
             let n = u.scale / per;
             let imperial = self.imperial();
-            theme::row(ui, "Scale", |ui| {
-                let mut shown = n;
-                if crate::app::scale_menu::scale_menu(
-                    ui,
-                    ("underlay_scale", id.0),
-                    &mut shown,
-                    imperial,
-                    130.0,
-                ) {
-                    edited.scale = shown * per;
-                }
+            (!picture).then(|| {
+                theme::row(ui, "Scale", |ui| {
+                    let mut shown = n;
+                    if crate::app::scale_menu::scale_menu(
+                        ui,
+                        ("underlay_scale", id.0),
+                        &mut shown,
+                        imperial,
+                        130.0,
+                    ) {
+                        edited.scale = shown * per;
+                    }
+                })
             });
             let unit = units.length.mm_per_unit();
+            // A picture's width (what its crop leaves of it), scaling it about its origin.
+            let wide = u.local_bounds();
+            if is_picture(u) && !wide.is_empty() && wide.max.x > wide.min.x {
+                let local = wide.max.x - wide.min.x;
+                theme::row(ui, "Width", |ui| {
+                    let mut shown = local * u.scale / unit;
+                    if theme::drag(
+                        ui,
+                        egui::DragValue::new(&mut shown)
+                            .speed(1.0)
+                            .max_decimals(4)
+                            .range(1e-6..=f64::MAX)
+                            .suffix(format!(" {}", units.length.symbol())),
+                    )
+                    .changed()
+                        && shown > 0.0
+                    {
+                        edited.scale = shown * unit / local;
+                    }
+                });
+            }
             // X and Y each on a row, as a block copy's are: the fields fill the value column.
             for (axis, value) in [("X", u.at.x), ("Y", u.at.y)] {
                 theme::row(ui, axis, |ui| {
@@ -394,6 +489,30 @@ impl DriftApp {
                     self.set_tool(ToolKind::MoveUnderlay);
                 }
             });
+            if !u.images.is_empty() {
+                ui.add_enabled_ui(!u.locked, |ui| {
+                    if ui
+                        .button("Crop…")
+                        .on_hover_text(
+                            "Click two opposite corners of the part of the picture to keep; \
+                             the rest is hidden, not thrown away",
+                        )
+                        .clicked()
+                        && !self.model_tool_refused_on_sheet(ToolKind::CropPicture)
+                    {
+                        self.drawing.editor.selected_underlay = Some(id);
+                        self.set_tool(ToolKind::CropPicture);
+                    }
+                    if u.crop.is_some()
+                        && ui
+                            .button("Show all")
+                            .on_hover_text("Remove the crop: the whole picture shows again")
+                            .clicked()
+                    {
+                        edited.crop = None;
+                    }
+                });
+            }
             if let Some(cad) = drift_edit::underlays::replaceable_by_cad(u)
                 && ui
                     .button("Replace file…")
@@ -412,13 +531,14 @@ impl DriftApp {
                     self.drawing.view.fit_target = Some(b);
                 }
             }
-            if ui
-                .button("Convert to geometry")
-                .on_hover_text(
-                    "Replace the underlay with lines, arcs and circles you can edit (on the \
+            if !picture
+                && ui
+                    .button("Convert to geometry")
+                    .on_hover_text(
+                        "Replace the underlay with lines, arcs and circles you can edit (on the \
                      current layer)",
-                )
-                .clicked()
+                    )
+                    .clicked()
             {
                 let n = self.drawing.editor.convert_underlay(id);
                 let now = ui.input(|i| i.time);

@@ -23,6 +23,9 @@ pub mod array_dims;
 mod array_dims_tests;
 #[cfg(test)]
 mod array_grid_tests;
+mod array_kinds;
+#[cfg(test)]
+mod array_kinds_tests;
 #[cfg(test)]
 mod array_path_tests;
 #[cfg(test)]
@@ -38,6 +41,7 @@ pub mod checker;
 pub mod clipboard;
 pub mod combine;
 pub mod combs;
+pub mod continuity;
 pub mod curves;
 pub mod dimension_rows;
 pub mod distribute;
@@ -61,14 +65,23 @@ pub mod fonts;
 pub mod frame_items;
 pub mod grids;
 pub mod guides;
+pub mod heights;
+#[cfg(test)]
+mod heights_tests;
 pub mod keynotes;
 pub mod labels;
 pub mod legends;
 pub mod library;
 pub mod match_props;
 pub mod measure;
+pub mod model_marks;
+#[cfg(test)]
+mod model_marks_tests;
 #[cfg(test)]
 mod model_section_tests;
+pub mod model_views;
+#[cfg(test)]
+mod model_views_tests;
 pub mod modify;
 pub mod named_styles;
 pub mod objects;
@@ -79,6 +92,7 @@ pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
 mod openings_props;
+pub mod outline;
 pub mod parametric;
 #[cfg(test)]
 mod perf_big;
@@ -86,6 +100,7 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod picks_at;
 pub mod point_angles;
 pub mod prefs;
 pub mod rooms;
@@ -95,6 +110,7 @@ pub mod sheet_copies;
 pub mod sheet_leaders;
 pub mod simplify;
 pub mod stack;
+pub mod symmetry;
 pub mod tags;
 pub mod temp_dims;
 #[cfg(any(test, feature = "test-support"))]
@@ -106,6 +122,7 @@ pub mod test_sketches;
 pub mod texts;
 mod tips;
 pub mod tools;
+pub mod trace;
 pub mod transform;
 pub mod underlays;
 pub mod view_things;

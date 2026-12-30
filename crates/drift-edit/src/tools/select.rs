@@ -27,6 +27,13 @@ pub(super) enum SelectDrag {
         points: Vec<DVec2>,
         crossing: Option<bool>,
     },
+    /// Dragging a picked picture (#755): it moves with the pointer.
+    Picture {
+        id: drift_core::UnderlayId,
+        /// Pointer and the picture's origin where the drag began.
+        start: DVec2,
+        from: DVec2,
+    },
     /// Dragging a sketch text by its body.
     Text {
         id: drift_core::TextId,
@@ -89,6 +96,9 @@ pub(super) struct Grab {
     /// Along the line rested on last during the move, and square to it: what X or Y pressed
     /// again goes by.
     line_axes: Option<[DVec2; 2]>,
+    /// Those of the line B's new base point was clicked on, and the line rested on last by then:
+    /// it counts as rested on, until another is.
+    base_line: Option<([DVec2; 2], Option<crate::guides::LineSource>)>,
     /// The coordinate base's, which X and Y follow (none: global), as when the move began (what
     /// moves may be what they come from).
     base_axes: Option<[DVec2; 2]>,
@@ -146,6 +156,7 @@ impl Grab {
             picking_base: false,
             lock: None,
             line_axes: None,
+            base_line: None,
             base_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
@@ -236,7 +247,10 @@ impl Grab {
     fn note_line(&mut self, p: &Pointer) {
         if !p.alt {
             let last = p.lines.iter().flatten().last();
-            self.line_axes = last.and_then(local_axes::along_line);
+            self.line_axes = match self.base_line {
+                Some((axes, before)) if last.is_none() || last == before.as_ref() => Some(axes),
+                _ => last.and_then(local_axes::along_line),
+            };
         }
     }
 
@@ -245,7 +259,7 @@ impl Grab {
         let base = self.base_axes.is_some();
         let Some(l) = self.lock else {
             return if base {
-                "X: along the base · Y: square to it"
+                local_axes::BASE_KEYS
             } else {
                 "X / Y: lock"
             };
@@ -557,8 +571,84 @@ type Transformed<'a> = (
     &'a [(drift_core::InstanceId, drift_core::Instance)],
 );
 
+/// A picked picture being moved (G), turned (R) or scaled (S) with the pointer (#755), as
+/// the selection is: it follows the pointer until a click or Enter, and Esc puts it back.
+pub(super) struct PictureMove {
+    id: drift_core::UnderlayId,
+    how: PictureHow,
+    /// The picture as it was.
+    was: drift_core::Underlay,
+    /// The middle of what shows of it: what it turns and scales about.
+    pivot: DVec2,
+    /// Where the pointer was when it began (once it is over the canvas).
+    start: Option<DVec2>,
+    /// An angle (degrees) or a factor typed.
+    typed: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PictureHow {
+    Move,
+    Turn,
+    Scale,
+}
+
+impl PictureMove {
+    /// The angle turned through (degrees) or the factor scaled by, with the pointer at `at`.
+    fn amount(&self, at: DVec2) -> f64 {
+        let start = self.start.unwrap_or(at);
+        let (from, to) = (start - self.pivot, at - self.pivot);
+        match self.how {
+            PictureHow::Move => 0.0,
+            PictureHow::Turn => self.typed.unwrap_or_else(|| {
+                if from.length() < 1e-9 || to.length() < 1e-9 {
+                    0.0
+                } else {
+                    from.angle_to(to).to_degrees()
+                }
+            }),
+            PictureHow::Scale => self
+                .typed
+                .filter(|f| *f > 0.0)
+                .unwrap_or_else(|| {
+                    if from.length() < 1e-9 {
+                        1.0
+                    } else {
+                        to.length() / from.length()
+                    }
+                })
+                .max(1e-6),
+        }
+    }
+
+    /// The picture with the pointer at `at`.
+    fn at(&self, at: DVec2) -> drift_core::Underlay {
+        let mut u = self.was.clone();
+        match self.how {
+            PictureHow::Move => u.at += at - self.start.unwrap_or(at),
+            PictureHow::Turn => u.angle = (self.was.angle + self.amount(at)).rem_euclid(360.0),
+            PictureHow::Scale => u.scale = self.was.scale * self.amount(at),
+        }
+        if self.how != PictureHow::Move {
+            // (About the pivot: the point of it there stays there.)
+            u.at += self.pivot - u.to_world(self.was.to_local(self.pivot));
+        }
+        u
+    }
+
+    fn label(&self) -> &'static str {
+        match self.how {
+            PictureHow::Move => "Move picture",
+            PictureHow::Turn => "Rotate picture",
+            PictureHow::Scale => "Scale picture",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SelectTool {
+    /// A picked picture's move, turn or scale, under way.
+    pub(super) picture: Option<PictureMove>,
     pub(super) drag: Option<SelectDrag>,
     pub(super) grab: Option<Grab>,
     pub(super) spin: Option<super::rotate::Spin>,
@@ -590,6 +680,75 @@ pub struct SelectTool {
 }
 
 impl SelectTool {
+    /// G, R or S with a picture picked and nothing else: start moving, turning or scaling
+    /// it. Returns whether that began.
+    fn start_picture(&mut self, key: ToolKey, pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
+        let how = match key {
+            ToolKey::G => PictureHow::Move,
+            ToolKey::R => PictureHow::Turn,
+            ToolKey::Scale => PictureHow::Scale,
+            _ => return false,
+        };
+        let Some(id) = ed.selected_underlay.filter(|id| ed.is_placed_picture(*id)) else {
+            return false;
+        };
+        let others = !ed.selection.is_empty()
+            || !ed.selected_instances.is_empty()
+            || !ed.selected_texts.is_empty()
+            || !ed.selected_fills.is_empty();
+        let Some(was) = ed.doc.underlay(id).filter(|_| !others).cloned() else {
+            return false;
+        };
+        if was.locked {
+            ed.out.notice = Some(crate::underlays::PINNED.into());
+            return true;
+        }
+        let pivot = was.to_world(was.local_bounds().center());
+        ed.doc.begin();
+        self.picture = Some(PictureMove {
+            id,
+            how,
+            was,
+            pivot,
+            start: pointer.map(|p| p.raw),
+            typed: None,
+        });
+        true
+    }
+
+    /// Input to a picture's move, turn or scale: it follows the pointer, and a click or
+    /// Enter keeps it.
+    fn picture_input(&mut self, input: Input, ed: &mut Editor) {
+        let Some(m) = &mut self.picture else {
+            return;
+        };
+        let at = match input {
+            Input::Hover(p) | Input::Drag(p) | Input::DoubleClick(p) => Some((p.raw, false)),
+            Input::Click(p, _) | Input::DragStart(p, _) | Input::DragEnd(p, _) => {
+                Some((p.raw, true))
+            }
+            Input::Finish => None,
+        };
+        if let Some((at, _)) = at {
+            m.start.get_or_insert(at);
+            ed.doc.set_underlay(m.id, m.at(at));
+        }
+        if at.is_none_or(|(_, done)| done) {
+            let label = m.label();
+            self.picture = None;
+            ed.commit(label);
+        }
+    }
+
+    fn cancel_picture(&mut self, ed: &mut Editor) -> bool {
+        if self.picture.take().is_none() {
+            return false;
+        }
+        ed.doc.rollback();
+        ed.sync();
+        true
+    }
+
     /// What a move, a turn or a scale under way takes along.
     fn transformed(&self) -> Option<Transformed<'_>> {
         if let Some(g) = &self.grab {
@@ -1063,7 +1222,11 @@ impl SelectTool {
 
 impl Tool for SelectTool {
     fn is_busy(&self) -> bool {
-        self.drag.is_some() || self.grab.is_some() || self.spin.is_some() || self.sizing.is_some()
+        self.drag.is_some()
+            || self.grab.is_some()
+            || self.spin.is_some()
+            || self.sizing.is_some()
+            || self.picture.is_some()
     }
 
     fn joins_points(&self) -> bool {
@@ -1085,6 +1248,7 @@ impl Tool for SelectTool {
         self.grab.as_ref().is_some_and(|g| g.by_mouse.is_none())
             || self.spin.is_some()
             || self.sizing.is_some()
+            || self.picture.is_some()
     }
 
     fn key(&mut self, key: ToolKey, pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
@@ -1105,8 +1269,15 @@ impl Tool for SelectTool {
         })
     }
 
-    fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {
-        self.base_axes = axes;
+    fn set_base_axes(&mut self, base: Option<BaseAxes>) {
+        self.base_axes = base.map(|b| b.dirs);
+    }
+
+    fn follows_base(&self) -> bool {
+        self.grab.as_ref().is_none_or(|g| {
+            let by_line = g.lock.is_some_and(|l| l.by_line);
+            g.base_axes.is_some() && !by_line
+        })
     }
 
     fn local_axes(&self) -> Option<DVec2> {
@@ -1134,6 +1305,13 @@ impl Tool for SelectTool {
     }
 
     fn fields(&self) -> &'static [&'static str] {
+        if let Some(m) = &self.picture {
+            return match m.how {
+                PictureHow::Move => &[],
+                PictureHow::Turn => &["Angle"],
+                PictureHow::Scale => &["Factor"],
+            };
+        }
         if let Some(fields) = self.sizing_fields() {
             return fields;
         }
@@ -1158,6 +1336,9 @@ impl Tool for SelectTool {
     }
 
     fn set_typed(&mut self, values: [Option<f64>; 2]) {
+        if let Some(m) = &mut self.picture {
+            m.typed = values[0];
+        }
         if let Some(grab) = &mut self.grab {
             grab.typed = values;
         }
@@ -1170,6 +1351,10 @@ impl Tool for SelectTool {
     }
 
     fn commit_typed(&mut self, p: &Pointer, ed: &mut Editor) {
+        if self.picture.is_some() {
+            self.picture_input(Input::Click(*p, Modifiers::default()), ed);
+            return;
+        }
         // (Alt held as Enter is pressed: a scale's dimensions go with it.)
         if let Some(sizing) = &mut self.sizing {
             sizing.dims = p.alt;
@@ -1187,6 +1372,16 @@ impl Tool for SelectTool {
     }
 
     fn measurement(&self, p: &Pointer) -> Option<String> {
+        if let Some(m) = &self.picture {
+            return Some(match m.how {
+                PictureHow::Move => {
+                    let d = p.raw - m.start.unwrap_or(p.raw);
+                    format!("Move {}", p.units.format_readout(d.length()))
+                }
+                PictureHow::Turn => format!("{:.1}°", m.amount(p.raw)),
+                PictureHow::Scale => format!("{:.1}%", m.amount(p.raw) * 100.0),
+            });
+        }
         if let Some(text) = self.sizing_measurement(p) {
             return Some(text);
         }
@@ -1261,6 +1456,20 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> String {
+        if let Some(m) = &self.picture {
+            return match m.how {
+                PictureHow::Move => "Moving the picture · click or Enter: keep · Esc: cancel",
+                PictureHow::Turn => {
+                    "Turning the picture about its middle · type an angle · click or Enter: \
+                     keep · Esc: cancel"
+                }
+                PictureHow::Scale => {
+                    "Scaling the picture about its middle · type a factor · click or Enter: \
+                     keep · Esc: cancel"
+                }
+            }
+            .into();
+        }
         if let Some(hint) = self.sizing_hint() {
             return hint;
         }
@@ -1328,6 +1537,7 @@ impl Tool for SelectTool {
                 format!("{kind} · Space: swap · release to select · Esc to cancel")
             }
             Some(SelectDrag::Text { .. }) => "Moving text · Esc to cancel".into(),
+            Some(SelectDrag::Picture { .. }) => "Moving the picture · Esc to cancel".into(),
             Some(SelectDrag::Opening { .. }) => {
                 "Sliding the opening along its wall (it keeps clear of corners; snaps to \
                  centred) · Esc to cancel"
@@ -1383,7 +1593,11 @@ impl Tool for SelectTool {
     fn cancel(&mut self, ed: &mut Editor) -> bool {
         ed.pick_cycle.reset();
         ed.settle_open_array();
-        if self.cancel_grab(ed) || self.cancel_spin(ed) || self.cancel_sizing(ed) {
+        if self.cancel_picture(ed)
+            || self.cancel_grab(ed)
+            || self.cancel_spin(ed)
+            || self.cancel_sizing(ed)
+        {
             return true;
         }
         match self.drag.take() {
@@ -1393,6 +1607,7 @@ impl Tool for SelectTool {
                 | SelectDrag::OffsetSides { .. }
                 | SelectDrag::Fillet { .. }
                 | SelectDrag::Text { .. }
+                | SelectDrag::Picture { .. }
                 | SelectDrag::Scale { .. }
                 | SelectDrag::Opening { .. },
             ) => {
@@ -1636,6 +1851,10 @@ impl Tool for SelectTool {
 
 impl SelectTool {
     fn handle_select(&mut self, input: Input, ed: &mut Editor) {
+        if self.picture.is_some() {
+            self.picture_input(input, ed);
+            return;
+        }
         if self.sizing_input(input, ed) {
             return;
         }
@@ -1715,6 +1934,9 @@ impl SelectTool {
                     grab.start = p.raw;
                     grab.delta = DVec2::ZERO;
                     grab.picking_base = false;
+                    let last = p.lines.iter().flatten().last();
+                    grab.base_line = local_axes::at_base_point(&p, ed).map(|a| (a, last.copied()));
+                    grab.note_line(&p);
                 } else {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     self.confirm_grab(ed);
@@ -1992,6 +2214,26 @@ impl SelectTool {
                     self.grab_area(ids, centre, p, ed);
                 }
             }
+            // A picture dragged by its body, with nothing else under the pointer: it is
+            // picked and moves, as a curve does. A pinned one stays, and a box starts over
+            // it (a background to draw on is pinned, as in Revit).
+            None if target.is_none()
+                && is_plain(mods)
+                && let Some(id) = ed.picture_at(p.raw)
+                && !ed.picture_pinned(id)
+                && let Some(from) = ed.doc.underlay(id).map(|u| u.at) =>
+            {
+                if ed.selected_underlay != Some(id) {
+                    clear_all_picks(ed);
+                    ed.selected_underlay = Some(id);
+                }
+                ed.doc.begin();
+                self.drag = Some(SelectDrag::Picture {
+                    id,
+                    start: p.raw,
+                    from,
+                });
+            }
             None if mods.alt != ed.prefs.select_lasso => {
                 self.drag = Some(SelectDrag::Lasso {
                     points: vec![p.raw],
@@ -2044,6 +2286,12 @@ impl SelectTool {
                 if let Some(mut t) = ed.doc.text(*id).cloned() {
                     t.at = *from + (p.raw - *start);
                     ed.doc.set_text(*id, t);
+                }
+            }
+            Some(SelectDrag::Picture { id, start, from }) => {
+                if let Some(mut u) = ed.doc.underlay(*id).cloned() {
+                    u.at = *from + (p.raw - *start);
+                    ed.doc.set_underlay(*id, u);
                 }
             }
             Some(SelectDrag::Fillet { arc }) => drag_fillet(ed, p, *arc),
@@ -2104,6 +2352,9 @@ impl SelectTool {
             Some(SelectDrag::Text { .. }) => {
                 ed.commit("Move text");
             }
+            Some(SelectDrag::Picture { .. }) => {
+                ed.commit("Move picture");
+            }
             None => {}
         }
     }
@@ -2116,11 +2367,18 @@ impl SelectTool {
             }
             return true;
         }
+        // (Other keys are swallowed while a picture moves, turns or scales.)
+        if self.picture.is_some() {
+            return true;
+        }
         if self.spin.is_some() {
             return self.spin_key(key, ed);
         }
         if self.sizing.is_some() {
             return self.sizing_key(key, ed);
+        }
+        if self.grab.is_none() && self.start_picture(key, pointer, ed) {
+            return true;
         }
         if key == ToolKey::Scale {
             return self.grab.is_none() && self.start_sizing(pointer, ed);
@@ -2345,6 +2603,27 @@ fn click(ed: &mut Editor, p: &Pointer, mods: Modifiers) {
     }
     let target = click_target(ed, p, mods);
     click_pick(ed, p, mods, target);
+    // A placed picture (#755) is picked by a plain click on it where nothing drawn is, and
+    // let go by a plain click on anything else, or on nothing.
+    if plain {
+        let picture = (target.is_none() && ed.selected_region.is_none())
+            .then(|| ed.picture_at(p.raw))
+            .flatten();
+        match picture {
+            Some(id) => {
+                clear_all_picks(ed);
+                ed.selected_underlay = Some(id);
+                return;
+            }
+            None if ed
+                .selected_underlay
+                .is_some_and(|id| ed.is_placed_picture(id)) =>
+            {
+                ed.selected_underlay = None;
+            }
+            None => {}
+        }
+    }
     if target.is_none() && ed.selected_region.is_none() {
         filtered_out_click(ed, p);
     }

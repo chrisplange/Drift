@@ -33,6 +33,7 @@ pub(crate) mod grid_ui;
 mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
+pub(crate) mod heights_ui;
 pub(crate) mod import_ui;
 pub(crate) mod inspector;
 pub(crate) mod issue_set;
@@ -50,13 +51,20 @@ pub(crate) mod mark_views;
 pub(crate) mod match_props;
 mod measure_ui;
 pub(crate) mod model_3d;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod model_follow;
 pub(crate) mod model_ui;
+pub(crate) mod model_update;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod model_watch;
 pub(crate) mod named_styles_ui;
 pub(crate) mod new_drawing;
 pub(crate) mod note_look;
 pub(crate) mod note_ui;
 pub(crate) mod nudge;
 pub(crate) mod offset_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod open_in_blender;
 pub(crate) mod opening_ui;
 pub(crate) mod other_cad;
 pub(crate) mod palette;
@@ -109,6 +117,7 @@ pub(crate) mod text_ui;
 pub(crate) mod title_block_editor;
 pub(crate) mod title_block_ui;
 pub(crate) mod title_ui;
+pub(crate) mod trace_ui;
 pub(crate) mod type_picker;
 pub(crate) mod types_table;
 pub(crate) mod typing;

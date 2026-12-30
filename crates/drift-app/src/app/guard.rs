@@ -22,7 +22,7 @@ impl DriftApp {
         let what = Self::tool_name(self.tool.kind());
         self.guarded(&what, |app| {
             let ed = &mut app.drawing.editor;
-            let kept = app.drawing.coordinate_base.and_then(|d| d.axes(ed));
+            let kept = app.drawing.coordinate_base.and_then(|d| d.base_axes(ed));
             app.tool.set_base_axes(kept);
             f(app.tool.as_mut(), ed)
         })

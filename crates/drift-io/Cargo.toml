@@ -21,6 +21,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value", "float_roundtrip"] }
 lopdf = { version = "0.45", default-features = false }
 miniz_oxide = "0.9.1"
+# Illustrator's own data in its files is Zstandard (pure Rust, so the web build has it).
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Reading JPEG images in PDFs, and pictures in .drift files (pure Rust, so the web build has them).
 zune-jpeg = "0.5.15"
 png = "0.18"
@@ -30,7 +32,7 @@ skrifa = "0.44"
 roxmltree = "0.21.1"
 # DWG import (the `dwg` feature): acadrust reads DWG R12-R2018. MPL-2.0, so changes to its
 # own files must be published; see deny.toml.
-acadrust = { version = "0.6.9", default-features = false, optional = true }
+acadrust = { version = "0.7.0", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = "1"

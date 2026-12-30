@@ -24,8 +24,8 @@ impl std::fmt::Display for ArrayId {
     }
 }
 
-/// A number an array is set by (mm, degrees or a count), and the expression it comes from,
-/// if any.
+/// A number an array is set by (mm, degrees or a count), or a wall's height or an opening's
+/// sill (mm), and the expression it comes from, if any.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Amount {
     pub value: f64,
@@ -35,6 +35,16 @@ pub struct Amount {
 impl Amount {
     pub fn new(value: f64) -> Self {
         Self { value, expr: None }
+    }
+
+    /// Whether it can be a wall's height.
+    pub fn is_height(&self) -> bool {
+        self.value > 0.0 && self.value.is_finite()
+    }
+
+    /// Whether it can be an opening's sill: on the floor or over it.
+    pub fn is_sill(&self) -> bool {
+        self.value >= 0.0 && self.value.is_finite()
     }
 }
 
@@ -212,6 +222,32 @@ pub enum ArrayTie {
     End,
     Across,
 }
+
+/// Which kind of array a layout is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArrayKind {
+    Linear,
+    Circular,
+    Path,
+}
+
+/// What an array was when it was last another kind than it is now: made that kind again, it
+/// goes back to this.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrayWas {
+    pub layout: ArrayLayout,
+    pub ties: ArrayTies,
+    /// The dimensions that went as it changed.
+    pub dims: Vec<crate::PropertyDim>,
+    /// The corners of the box its source had, so a center kept here goes along with a source
+    /// moved since.
+    pub source_box: [DVec2; 2],
+}
+
+/// What an array last was as each kind it has been. Kept while the drawing is open, and undone
+/// with the rest, but not part of its content: files don't have it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArrayKinds(pub BTreeMap<ArrayKind, ArrayWas>);
 
 /// An array of curves and block copies.
 #[derive(Clone, Debug, PartialEq)]
@@ -442,6 +478,14 @@ impl Sizing {
 }
 
 impl ArrayLayout {
+    pub fn kind(&self) -> ArrayKind {
+        match self {
+            ArrayLayout::Linear { .. } => ArrayKind::Linear,
+            ArrayLayout::Circular { .. } => ArrayKind::Circular,
+            ArrayLayout::Path { .. } => ArrayKind::Path,
+        }
+    }
+
     /// The numbers it is set by.
     pub fn amounts_mut(&mut self) -> Vec<(&mut Amount, crate::Kind)> {
         use crate::Kind::{Angle, Length, Number};

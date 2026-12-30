@@ -887,3 +887,30 @@ fn the_repair_tolerance_mends_what_the_chosen_one_leaves() {
     assert_eq!((curves(&ed).len(), done.strays), (2, 1));
     assert!(matches!(curves(&ed)[0].1, Shape::Circle { .. }));
 }
+
+/// The repair tolerance is no longer than a quarter of the drawing's short curves: a sheet
+/// of finely drawn views is large, and its detail small.
+#[test]
+fn the_repair_tolerance_is_no_wider_than_the_drawings_detail_allows() {
+    // 600 wide, every curve 20 long or more: a thousandth of its size.
+    let coarse = drawn(|doc| {
+        for k in 0..30 {
+            let x = f64::from(k) * 20.0;
+            line(doc, v(x, 0.0), v(x + 20.0, 0.0));
+        }
+    });
+    let (curves, _) = coarse.simplify_curves(None);
+    assert!((Editor::repair_tolerance(&curves) - 0.6).abs() < 1e-12);
+    // As wide, with ribs drawn in pieces 0.3 long: a quarter of those.
+    let fine = drawn(|doc| {
+        line(doc, v(0.0, 0.0), v(600.0, 0.0));
+        for k in 0..200 {
+            let y = 10.0 + f64::from(k) * 0.3;
+            line(doc, v(100.0, y), v(100.0, y + 0.3));
+        }
+    });
+    let (curves, _) = fine.simplify_curves(None);
+    assert!((Editor::repair_tolerance(&curves) - 0.075).abs() < 1e-9);
+    // Never less than the tolerance Simplify chooses on its own account.
+    assert!(Editor::repair_tolerance(&curves) >= Editor::simplify_tolerance(&curves));
+}

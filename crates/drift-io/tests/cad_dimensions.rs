@@ -250,6 +250,33 @@ fn one_of_each_kind_is_a_dimension() {
     }
 }
 
+/// A style with another head at its far end says that its heads differ (DIMSAH): without it
+/// AutoCAD draws the near one at both ends.
+#[test]
+fn a_style_keeps_a_head_for_each_end() {
+    let style = DraftStyle {
+        arrow: ArrowStyle::Tick,
+        arrow_far: Some(ArrowStyle::OpenDot),
+        ..DraftStyle::iso()
+    };
+    let units = Units::metric();
+    let dim = Dimension {
+        style,
+        ..dimension(kinds()[0].0)
+    };
+    for doc in both(&drawing(style, units, vec![dim]), DxfUnits::of(&units)) {
+        let s = doc.dim_styles.get("Drift").expect("the style");
+        let head = |name: &str| doc.block_records.get(name).expect("a head").handle;
+        assert_eq!(
+            [s.dimblk1, s.dimblk2],
+            [head("_Oblique"), head("_Small")],
+            "its heads"
+        );
+        assert!(s.dimsah, "in the style");
+        assert!(doc.header.dim_separate_arrows, "for new dimensions");
+    }
+}
+
 /// The dimension style: sizes on paper, at the drawing's scale, in the file's units.
 #[test]
 fn the_style_is_the_drawings() {
@@ -336,6 +363,16 @@ fn what_is_round_the_value_goes_with_it() {
                 ..of(note())
             },
             "(~<>)",
+        ),
+        (
+            // (As architects have it.)
+            Dimension {
+                driven: true,
+                style: drift_core::DraftStyle::architectural(false),
+                sign: "~",
+                ..of(note())
+            },
+            "~<>",
         ),
         (
             of(DimNote {

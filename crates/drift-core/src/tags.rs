@@ -48,13 +48,15 @@ impl TagHost {
 }
 
 /// The fields a note reads from what its leaders point at, with what each is.
-pub const TOKENS: [(&str, &str); 11] = [
+pub const TOKENS: [(&str, &str); 13] = [
     ("mark", "A door's or window's mark"),
     ("type", "Its type, or a block's"),
     ("kind", "Door, Window or Opening"),
     ("width", "An opening's width"),
     ("leaf", "A door's leaf or a window's sash"),
-    ("height", "An opening's height"),
+    ("height", "An opening's or a wall's height"),
+    ("sill", "How high an opening starts"),
+    ("head", "How high an opening's top is"),
     ("block", "A block's name"),
     ("thickness", "A wall's thickness"),
     ("room", "A room's name"),
@@ -116,14 +118,20 @@ impl Document {
     ) -> Option<String> {
         match host {
             TagHost::Opening(o) => match key {
-                "mark" | "type" | "kind" | "width" | "leaf" | "height" => {
+                "mark" | "type" | "kind" | "width" | "leaf" | "height" | "sill" | "head" => {
                     Some(self.opening_cell(self.opening(o)?, key))
                 }
                 _ => None,
             },
             TagHost::Wall(w) => {
-                let w = self.wall(w).filter(|_| key == "thickness")?;
-                Some(self.units().format_length(w.thickness))
+                let w = self.wall(w)?;
+                let size = |v| self.units().format_length(v);
+                match key {
+                    "thickness" => Some(size(w.thickness)),
+                    // (Nothing where it isn't known, as an opening's.)
+                    "height" => Some(self.height_of(w).map(size).unwrap_or_default()),
+                    _ => None,
+                }
             }
             TagHost::Copy(i) => {
                 let i = self.instance(i)?;
@@ -287,6 +295,24 @@ mod tests {
             Some("100")
         );
         assert_eq!(text(TagHost::Wall(WallId(99)), "thickness"), None);
+        // How high things are: nothing where it isn't known.
+        assert_eq!(text(TagHost::Wall(p.wall), "height").as_deref(), Some(""));
+        assert_eq!(text(TagHost::Wall(p.wall), "sill"), None);
+        assert_eq!(text(TagHost::Opening(p.door), "head").as_deref(), Some(""));
+        let mut raised = p.doc.clone();
+        raised.set_wall_height(Some(2700.0.into())).unwrap();
+        let mut o = raised.opening(p.door).unwrap().clone();
+        (o.sill, o.height) = (Some(900.0.into()), 1200.0);
+        raised.set_opening(p.door, o).unwrap();
+        let text = |h, k| raised.host_text(h, k, &none);
+        assert_eq!(
+            text(TagHost::Wall(p.wall), "height").as_deref(),
+            Some("2700")
+        );
+        for (key, want) in [("sill", "900"), ("head", "2100")] {
+            let said = text(TagHost::Opening(p.door), key);
+            assert_eq!(said.as_deref(), Some(want));
+        }
         // One's area as a plan says it, and as small as it is.
         let units = p.doc.units();
         assert_eq!(units.format_tag_area(12_345_678.0), "12.35 m²");

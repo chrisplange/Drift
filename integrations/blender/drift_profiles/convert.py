@@ -13,6 +13,8 @@ linked to Blender: see ``crates/drift-io/src/blender_link.rs`` in Drift for what
 """
 
 import json
+import math
+import os
 
 FORMAT = "drift-profiles"
 VERSION = 1
@@ -25,6 +27,10 @@ LINK_FORMAT = "drift-link"
 LINK_VERSION = 1
 LINK_EXTENSION = ".drift-link.json"
 LINK_FILTER_GLOB = "*ift-link.json"
+
+#: A drawing itself, which stands for the files Drift keeps beside it.
+DRAWING_EXTENSION = ".drift"
+DRAWING_FILTER_GLOB = "*.drift"
 
 #: The planes a profile can be laid in: XY to sweep along a curve (a bevel object), XZ to
 #: lathe round Z (a Screw modifier), with the profile's x as the radius.
@@ -55,7 +61,7 @@ def check(data, newest):
         raise ProfileError("not a Drift file for Blender (no version)")
     if version > newest:
         raise ProfileError(
-            "this file is version {}: update the Drift profiles add-on".format(version)
+            "this file is version {}: update the Drift add-on".format(version)
         )
     if data.get("units") != "m":
         raise ProfileError("unknown units {!r}".format(data.get("units")))
@@ -63,6 +69,15 @@ def check(data, newest):
 
 def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def length_ok(value):
+    """Whether it is a length, of more than nothing. (Python reads NaN and Infinity in a file.)"""
+    return number(value) and 0.0 < value < math.inf
+
+
+def strings(value):
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
 def place_ok(value):
@@ -110,6 +125,78 @@ def parse(text):
     return data
 
 
+def check_symbol(symbol, what):
+    """What is in an opening, and where it stands."""
+    real = (int, float)
+    check_records(
+        [symbol],
+        "symbols of {}".format(what),
+        **{"family": str, "name": str, "layer": str, "hand": str, "facing": str},
+        **{"leaf": real, "width": real, "thickness": real, "angle": real},
+        at=list,
+        jamb=list,
+        mirror=bool,
+    )
+    if not (place_ok(symbol["at"]) and place_ok(symbol["jamb"])):
+        raise ProfileError("the symbol of {} isn't as it should be".format(what))
+    if not isinstance(symbol.get("type", ""), str):
+        raise ProfileError("the symbol of {} has no name for its type".format(what))
+
+
+def check_color(color, what):
+    if color is not None and not (
+        isinstance(color, list) and len(color) == 3 and all(number(c) and 0 <= c <= 255 for c in color)
+    ):
+        raise ProfileError("the color of {} isn't one".format(what))
+
+
+def check_faces(faces, pieces, what):
+    """Which faces are inside and which outside: for each of these numbers of pieces, a text of as
+    many letters. (Not in a file from before Drift wrote them.)"""
+    if faces is not None and not (
+        strings(faces)
+        and [len(f) for f in faces] == pieces
+        and all(c in "io" for f in faces for c in f)
+    ):
+        raise ProfileError("the faces of {} aren't as they should be".format(what))
+
+
+def check_heights(data):
+    """How high the walls are, and which each piece of an outline is a face of. (Not in a file from
+    before Drift knew, nor where the drawing doesn't say.)"""
+    if "wall_height" in data and not length_ok(data["wall_height"]):
+        raise ProfileError("the walls' height isn't one")
+    for w in data["walls"]:
+        heights = w.get("heights", {})
+        if not isinstance(heights, dict) or not all(length_ok(h) for h in heights.values()):
+            raise ProfileError("the heights of walls aren't as they should be")
+        for region in w["regions"]:
+            loops = [region["outer"]] + region["holes"]
+            of = region.get("of")
+            if not strings(region.get("walls", [])) or of is not None and not (
+                isinstance(of, list)
+                and all(strings(walls) for walls in of)
+                and [len(walls) for walls in of] == [len(loop["knots"]) for loop in loops]
+            ):
+                raise ProfileError("an outline doesn't say whose it is")
+        for o in w["openings"]:
+            if "sill" in o and not (length_ok(o["sill"]) or number(o["sill"]) and o["sill"] == 0.0):
+                raise ProfileError("the sill of opening {} isn't one".format(o["id"]))
+
+
+def check_marks(marks):
+    """The section and elevation marks. (Nothing is made of them here.)"""
+    check_records(marks, "marks", id=str, kind=str, points=list, looks=list)
+    for m in marks:
+        what = "mark {}".format(m["id"])
+        if not m["points"] or not all(place_ok(p) for p in m["points"]):
+            raise ProfileError("{} isn't anywhere".format(what))
+        check_records(m["looks"], "ways {} looks".format(what), angle=(int, float))
+        for look in m["looks"]:
+            if not all(isinstance(look.get(k, ""), str) for k in ("label", "sheet", "view")):
+                raise ProfileError("{} looks at nothing known".format(what))
+
+
 def parse_link(text):
     """The link file's contents, checked."""
     data = load(text)
@@ -118,6 +205,8 @@ def parse_link(text):
     check(data, LINK_VERSION)
     real = (int, float)
     check_records(data.get("layers"), "layers", id=str, name=str, visible=bool)
+    for layer in data["layers"]:
+        check_color(layer.get("color"), "layer {}".format(layer["id"]))
     check_records(data.get("curves"), "curves", layer=str, loops=list)
     for c in data["curves"]:
         check_loops(c["loops"], "layer {}".format(c["layer"]))
@@ -137,18 +226,35 @@ def parse_link(text):
     )
     if not all(place_ok(c["at"]) for c in data["copies"]):
         raise ProfileError("a copy that isn't anywhere")
-    if not isinstance(data.get("held", []), list):
-        raise ProfileError("the walls held aren't a list")
+    held = data.get("held", [])
+    if not strings(held):
+        raise ProfileError("the walls and rooms held aren't a list")
     check_records(data.get("walls"), "walls", walls=list, layer=str, regions=list, openings=list)
     for w in data["walls"]:
+        check_color(w.get("fill"), "a wall's fill")
         check_records(w["regions"], "outlines of a wall", outer=dict, holes=list)
         for region in w["regions"]:
-            check_loops([region["outer"]] + region["holes"], "a wall")
+            loops = [region["outer"]] + region["holes"]
+            check_loops(loops, "a wall")
+            check_faces(region.get("faces"), [len(r["knots"]) for r in loops], "a wall")
         check_records(w["openings"], "openings", id=str, kind=str, sides=list)
         for o in w["openings"]:
             check_loops(o["sides"], "opening {}".format(o["id"]))
             if len(o["sides"]) != 2 or not number(o.get("height", 0.0)):
                 raise ProfileError("opening {} isn't as it should be".format(o["id"]))
+            check_faces([o["faces"]] if "faces" in o else None, [2], "opening {}".format(o["id"]))
+            if not strings(o.get("rooms", [])):
+                raise ProfileError("opening {} has no list of rooms".format(o["id"]))
+            if "symbol" in o:
+                check_symbol(o["symbol"], "opening {}".format(o["id"]))
+    check_heights(data)
+    # (Not in a file from before Drift wrote them.)
+    rooms = data.get("rooms", [])
+    check_records(rooms, "rooms", id=str, name=str, number=str, outline=dict)
+    check_records([r["outline"] for r in rooms], "outlines of a room", outer=dict, holes=list)
+    for r in rooms:
+        check_loops([r["outline"]["outer"]] + r["outline"]["holes"], "room {}".format(r["id"]))
+    check_marks(data.get("marks", []))
     return data
 
 
@@ -169,6 +275,18 @@ def read(path):
 def read_link(path):
     """Read and check the link file at ``path``."""
     return parse_link(text_of(path))
+
+
+def is_drawing(path):
+    """Whether ``path`` is a drawing, by its name: its files beside it are what is read."""
+    return path.lower().endswith(DRAWING_EXTENSION)
+
+
+def beside(path):
+    """The files Drift keeps beside the drawing at ``path``: ``(link, profiles)``, each None where
+    there is none."""
+    there = [path + end[len(DRAWING_EXTENSION) :] for end in (LINK_EXTENSION, EXTENSION)]
+    return tuple(p if os.path.isfile(p) else None for p in there)
 
 
 def is_link(path):

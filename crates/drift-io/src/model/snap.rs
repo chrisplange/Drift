@@ -92,7 +92,7 @@ impl Features {
         // Corners: where its edges meet other than two by two, where one turns as much as
         // makes an edge between faces, and where an arc ends. Not the points along a circle.
         let normals = normals(mesh, size);
-        let edges = sharp(mesh, &normals, |_, _| false, |_, _, _| {});
+        let edges = sharp(mesh, &normals, |_, _| false, |_, _, _, _| {}).edges;
         let (circle_of, circles) = circled(&mesh.vertices, &edges, size);
         let mut at: Vec<Vec<u32>> = vec![Vec::new(); mesh.vertices.len()];
         for ((a, b), e) in edges.iter().zip(0..) {

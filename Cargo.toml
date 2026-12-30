@@ -21,6 +21,7 @@ drift-geom = { path = "crates/drift-geom" }
 drift-io = { path = "crates/drift-io" }
 drift-platform = { path = "crates/drift-platform" }
 drift-solver = { path = "crates/drift-solver" }
+drift-trace = { path = "crates/drift-trace" }
 
 bytemuck = { version = "1.23", features = ["derive"] }
 # `wgpu_no_default_features`: the GPU backends are chosen per target in crates/drift-app/Cargo.toml

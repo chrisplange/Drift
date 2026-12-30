@@ -352,7 +352,83 @@ impl Drawing {
     }
 }
 
+/// What the status bar's Blender pill is asked to do.
+#[cfg(not(target_arch = "wasm32"))]
+enum PillAsks {
+    Open,
+    UpdateViews,
+    Stop,
+}
+
 impl DriftApp {
+    /// The status bar's word on the link to Blender, while the drawing in front is linked: that it
+    /// is, or that the model Blender sent back has views to draw. A click has what there is to do
+    /// about either, so nobody has to know that the link is under File → Export.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn blender_pill(&mut self, ui: &mut egui::Ui) {
+        let linked = self.drawing.is_blender_linked();
+        // (An imported model's file, wherever it is from: see `model_watch`.)
+        let imported = self.changed_model().is_some();
+        if !linked && !imported {
+            return;
+        }
+        let waits = self.model_waits() || imported;
+        let has_model = imported || (self.model_views && self.drawing.model_follow.is_there());
+        let dark = ui.visuals().dark_mode;
+        let (text, color, hover) = if !linked {
+            (
+                "Model changed",
+                theme::amber(dark),
+                "The file of a 3D model has changed since its views were drawn. Click for \
+                 Update views, which says what will change first",
+            )
+        } else if waits {
+            (
+                "Blender model changed",
+                theme::amber(dark),
+                "The model Blender sent has sections or elevations to draw again. Click for \
+                 Update views, and the rest of the link to Blender",
+            )
+        } else {
+            (
+                "Linked to Blender",
+                theme::accent(dark),
+                "Blender follows this drawing as you work. Click to open it in Blender, or to \
+                 stop",
+            )
+        };
+        let pill = theme::pill(ui, text, color);
+        let click = ui
+            .interact(
+                pill.rect,
+                ui.id().with("blender_link"),
+                egui::Sense::click(),
+            )
+            .on_hover_text(hover);
+        click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+        let mut asked = None;
+        egui::Popup::menu(&click).show(|ui| {
+            if linked && ui.button("Open in Blender").clicked() {
+                asked = Some(PillAsks::Open);
+            }
+            if has_model && ui.button("Update views").clicked() {
+                asked = Some(PillAsks::UpdateViews);
+            }
+            if linked {
+                ui.separator();
+                if ui.button("Stop following").clicked() {
+                    asked = Some(PillAsks::Stop);
+                }
+            }
+        });
+        match asked {
+            Some(PillAsks::Open) => self.open_in_blender(),
+            Some(PillAsks::UpdateViews) => self.start_model_update(),
+            Some(PillAsks::Stop) => self.toggle_blender_link(),
+            None => {}
+        }
+    }
+
     /// The live link to Blender: keep the files for it up to date, of every drawing that is open
     /// (a change just before another tab was shown still goes out), whether or not the window is
     /// in sight. See `Drawing::keep_blender`.
@@ -381,6 +457,40 @@ impl DriftApp {
         }
     }
 
+    /// Start keeping the link file beside the drawing, which is saved at `path`, if it isn't kept.
+    /// Whether it wasn't.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn link_to_blender(&mut self, path: &std::path::Path) -> std::io::Result<bool> {
+        use drift_io::blender_link;
+        self.drawing.blender.finish();
+        // (It may have been deleted by hand.)
+        if self.drawing.blender.linked && blender_link::is_linked(path) {
+            return Ok(false);
+        }
+        blender_link::write_beside(path, &self.drawing.editor.doc_as_saved())?;
+        self.drawing.blender.linked = true;
+        // (What isn't saved goes again if it never is: see `Drawing::leave_blender`.)
+        let revision = self.drawing.editor.doc.revision();
+        let live = &mut self.drawing.blender.live;
+        if live.path.as_deref() != Some(path) {
+            *live = Live {
+                path: Some(path.to_owned()),
+                ..Live::default()
+            };
+        }
+        live.unsaved |= self.drawing.file.clean_revision != Some(revision);
+        Ok(true)
+    }
+
+    /// Stop keeping the link file beside the drawing at `path`, and delete it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn unlink_from_blender(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        self.drawing.blender.finish();
+        drift_io::blender_link::unlink(path)?;
+        self.drawing.blender.linked = false;
+        Ok(())
+    }
+
     /// File → Export → Link to Blender: start keeping the link file beside the drawing, or
     /// stop, and delete it.
     pub(crate) fn toggle_blender_link(&mut self) {
@@ -396,21 +506,22 @@ impl DriftApp {
             // (As the menu shows it: the file may have been deleted by hand.)
             let start = !self.drawing.blender.linked;
             let done = if start {
-                blender_link::write_beside(&path, &self.drawing.editor.doc_as_saved())
+                self.link_to_blender(&path).map(|_| ())
             } else {
-                blender_link::unlink(&path)
+                self.unlink_from_blender(&path)
             };
             let name = blender_link::path_beside(&path)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let drawing = drift_platform::file_name(&path);
             match done {
                 Ok(()) => {
-                    self.drawing.blender.linked = start;
                     self.status_next = Some(if start {
                         format!(
-                            "Linked to Blender: import {name}, beside the drawing, with the Drift \
-                             Profiles add-on. It follows the drawing as you work"
+                            "Linked to Blender: drop {drawing} on Blender\u{2019}s 3D view, or \
+                             choose File \u{2192} Import \u{2192} Drift there. It follows the \
+                             drawing as you work"
                         )
                     } else {
                         format!(

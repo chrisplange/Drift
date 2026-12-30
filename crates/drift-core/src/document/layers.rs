@@ -384,8 +384,10 @@ impl Document {
     }
 
     /// Make `curves`, and the points they use, [`constants`](Self::constants) beside the
-    /// links' guides, in place of those named so before. For tests of what a constant does,
-    /// of any kind: it is neither saved nor undone, so nothing else should rely on it.
+    /// links' guides, in place of those named so before. For the length of one commit (a 3D
+    /// model's views are changed to what its file says, and what is related to them is solved
+    /// round that), and for tests of what a constant does: it is neither saved nor undone, so
+    /// whoever names some lets go of them again.
     pub fn set_constants(&mut self, curves: impl IntoIterator<Item = EntityId>) {
         let constants: BTreeSet<EntityId> = curves.into_iter().collect();
         if *self.constants == constants {

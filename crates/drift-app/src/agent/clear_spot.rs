@@ -131,7 +131,7 @@ fn meets(b: &Bounds, p: DVec2, q: DVec2) -> bool {
     t0 <= t1
 }
 
-fn to_segment(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+pub(super) fn to_segment(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let d = b - a;
     let t = if d.length_squared() > 0.0 {
         ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0)
@@ -142,7 +142,7 @@ fn to_segment(p: DVec2, a: DVec2, b: DVec2) -> f64 {
 }
 
 /// Whether `p` is inside a closed outline (even-odd).
-fn inside(outline: &[DVec2], p: DVec2) -> bool {
+pub(super) fn inside(outline: &[DVec2], p: DVec2) -> bool {
     let n = outline.len();
     (0..n).fold(false, |odd, i| {
         let (a, b) = (outline[i], outline[(i + 1) % n]);
@@ -415,9 +415,153 @@ impl Part {
     }
 }
 
-/// Where a label `size` big, its capitals `height` tall, goes in a room.
-pub(super) fn clear_spot(ed: &Editor, room: &Room, size: DVec2, height: f64) -> Spot {
-    let (things, part) = things(ed, room);
+/// Where a dimension across a room goes.
+pub(super) struct Band {
+    /// Its line, across the way it measures.
+    pub at: f64,
+    /// What it takes of the room, with its number.
+    pub outline: Vec<DVec2>,
+    line: Bounds,
+    number: Bounds,
+}
+
+/// A dimension line at `at` across `room`, with its number (over a level line, to the left of
+/// an upright one).
+fn band(room: &Bounds, at: f64, level: bool, height: f64) -> Bounds {
+    let (min, max) = (room.min, room.max);
+    let (near, far) = (0.4 * height, 1.5 * height);
+    if level {
+        Bounds {
+            min: DVec2::new(min.x, at - near),
+            max: DVec2::new(max.x, at + far),
+        }
+    } else {
+        Bounds {
+            min: DVec2::new(at - far, min.y),
+            max: DVec2::new(at + near, max.y),
+        }
+    }
+}
+
+/// The place for a dimension of a room's width (`level`) or depth: across as little as can be,
+/// its number (`wide`) first of all, and near a wall. None where the room is too small for the
+/// number, or for it and one of `others`.
+pub(super) fn clear_band(
+    ed: &Editor,
+    room: &Room,
+    others: &[Band],
+    level: bool,
+    height: f64,
+    wide: f64,
+) -> Option<Band> {
+    const PARTS: usize = 40;
+    let (mut things, _) = things(ed, room);
+    // (Its own ends are on the walls.)
+    let b = room.bounds();
+    let inset = Bounds {
+        min: b.min + DVec2::splat(1.0),
+        max: b.max - DVec2::splat(1.0),
+    };
+    things.retain(|t| t.off(&inset) <= 0.0);
+    let ([lo, hi], length) = if level {
+        ([b.min.y, b.max.y], b.size().x)
+    } else {
+        ([b.min.x, b.max.x], b.size().y)
+    };
+    let across = band(&b, 0.0, level, height).size();
+    if wide > length || if level { across.y } else { across.x } > hi - lo {
+        return None;
+    }
+    // (More on the side its number is: over a level line, to the left of an upright one.)
+    let (near, far) = (1.5 * height, 3.0 * height);
+    let (from, to) = if level {
+        (lo + near, hi - far)
+    } else {
+        (lo + far, hi - near)
+    };
+    let tries = ((to - from) / (0.5 * height)).clamp(0.0, 200.0) as usize;
+    let place = |k: usize| {
+        if tries == 0 {
+            (lo + hi) / 2.0 + if level { -0.5 } else { 0.5 } * height
+        } else {
+            from + (to - from) * k as f64 / tries as f64
+        }
+    };
+    // Its line, and its number in the middle of it.
+    let parts = |at: f64| -> [Bounds; 2] {
+        let whole = band(&b, at, level, height);
+        let c = whole.center();
+        let (mut line, mut number) = (whole, whole);
+        if level {
+            (line.min.y, line.max.y) = (at - 0.1 * height, at + 0.1 * height);
+            (number.min.x, number.max.x) = (c.x - wide / 2.0, c.x + wide / 2.0);
+        } else {
+            (line.min.x, line.max.x) = (at - 0.1 * height, at + 0.1 * height);
+            (number.min.y, number.max.y) = (c.y - wide / 2.0, c.y + wide / 2.0);
+        }
+        [line, number]
+    };
+    let meet = |a: &Bounds, b: &Bounds| {
+        a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+    };
+    let covers = |at: f64| -> f64 {
+        let whole = band(&inset, at, level, height);
+        let near: Vec<&Thing> = things.iter().filter(|t| t.off(&whole) < 0.0).collect();
+        let (size, share) = (whole.size(), wide / length / 2.0);
+        (0..PARTS)
+            .map(|k| {
+                let (t0, t1) = (k as f64 / PARTS as f64, (k + 1) as f64 / PARTS as f64);
+                let mut part = whole;
+                if level {
+                    part.min.x = whole.min.x + size.x * t0;
+                    part.max.x = whole.min.x + size.x * t1;
+                } else {
+                    part.min.y = whole.min.y + size.y * t0;
+                    part.max.y = whole.min.y + size.y * t1;
+                }
+                let number = t1 > 0.5 - share && t0 < 0.5 + share;
+                let hit = near
+                    .iter()
+                    .any(|t| t.off(&part) < 0.0 && t.gap(&part) <= 0.0);
+                match (hit, number) {
+                    (false, _) => 0.0,
+                    (true, false) => 1.0,
+                    (true, true) => 4.0,
+                }
+            })
+            .sum()
+    };
+    let at = (0..=tries)
+        .map(place)
+        .filter(|at| {
+            let [line, number] = parts(*at);
+            // (Two lines may cross, but neither the other's number.)
+            others.iter().all(|o| {
+                !(meet(&number, &o.number) || meet(&number, &o.line) || meet(&line, &o.number))
+            })
+        })
+        .map(|at| (covers(at), (at - lo).min(hi - at), at))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(.., at)| at)?;
+    let [line, number] = parts(at);
+    Some(Band {
+        at,
+        outline: corners(&band(&b, at, level, height)).to_vec(),
+        line,
+        number,
+    })
+}
+
+/// Where a label `size` big, its capitals `height` tall, goes in a room, clear of `bands` too.
+pub(super) fn clear_spot(
+    ed: &Editor,
+    room: &Room,
+    bands: &[Vec<DVec2>],
+    size: DVec2,
+    height: f64,
+) -> Spot {
+    let (mut things, part) = things(ed, room);
+    things.extend(bands.iter().map(|b| Thing::new(b.clone(), 1.0)));
     let whole = room.bounds().size();
     let boxed = |c: DVec2| Bounds {
         min: c - size / 2.0,

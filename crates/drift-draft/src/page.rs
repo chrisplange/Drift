@@ -5,6 +5,7 @@
 //! The SVG, PDF and DXF writers in `drift-io` read this, so every output shows the same thing.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use drift_core::{Bounds, DVec2, LineType, Rgb, SheetColours};
 
@@ -167,6 +168,79 @@ pub enum Prim {
     /// A fill or hatch kept whole, for formats with hatches of their own (DXF and DWG
     /// R2018): see [`HatchPrim`]. Only drawings made for them have these.
     Hatch(Box<HatchPrim>),
+    /// A picture (#755): see [`PicturePrim`]. Formats without pictures leave it out.
+    Picture(Box<PicturePrim>),
+}
+
+/// A picture on the page: its pixels on the parallelogram from `at` (the top-left pixel's
+/// corner) along `across` (its top edge) and `down` (its left edge).
+#[derive(Clone, Debug)]
+pub struct PicturePrim {
+    pub width: u32,
+    pub height: u32,
+    /// RGBA, a byte a channel (not premultiplied), rows from the top.
+    pub rgba: std::sync::Arc<Vec<u8>>,
+    /// The JPEG file the pixels are from, for formats that take one as it is.
+    pub jpeg: Option<std::sync::Arc<Vec<u8>>>,
+    pub at: DVec2,
+    pub across: DVec2,
+    pub down: DVec2,
+    /// The part of it that shows (a cropped picture's), as a convex outline on the page.
+    /// `None`: all of it.
+    pub region: Option<Vec<DVec2>>,
+    /// How strongly it shows, 0–1.
+    pub opacity: f64,
+}
+
+impl PartialEq for PicturePrim {
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height, self.at, self.across, self.down)
+            == (
+                other.width,
+                other.height,
+                other.at,
+                other.across,
+                other.down,
+            )
+            && self.region == other.region
+            && self.opacity == other.opacity
+            && (std::sync::Arc::ptr_eq(&self.rgba, &other.rgba) || self.rgba == other.rgba)
+    }
+}
+
+impl PicturePrim {
+    /// Its corners: top-left, top-right, bottom-right, bottom-left.
+    pub fn corners(&self) -> [DVec2; 4] {
+        [
+            self.at,
+            self.at + self.across,
+            self.at + self.across + self.down,
+            self.at + self.down,
+        ]
+    }
+
+    /// The outline of what shows of it.
+    pub fn outline(&self) -> Vec<DVec2> {
+        self.region
+            .clone()
+            .unwrap_or_else(|| self.corners().to_vec())
+    }
+
+    /// The picture with every point of it put through `f` (a similarity: a move, a turn, a
+    /// scale, a mirror).
+    pub fn mapped(&self, f: impl Fn(DVec2) -> DVec2) -> Self {
+        let at = f(self.at);
+        Self {
+            at,
+            across: f(self.at + self.across) - at,
+            down: f(self.at + self.down) - at,
+            region: self
+                .region
+                .as_ref()
+                .map(|r| r.iter().map(|p| f(*p)).collect()),
+            ..self.clone()
+        }
+    }
 }
 
 /// A fill or hatch as an area, not as what it is drawn with: its exact boundary (lines and
@@ -376,6 +450,37 @@ pub struct Item {
     pub prim: Prim,
     /// The window the item is seen through, if any (a view's frame on a sheet).
     pub clip: Option<Bounds>,
+    /// Part of a hatch (its pattern's lines, or the colour behind them), for formats that
+    /// keep hatching on layers of its own (Illustrator).
+    pub hatch: bool,
+    /// The block copy or the group of the drawing it is part of, for formats that keep what
+    /// belongs together in a group (Illustrator).
+    pub group: Option<Group>,
+}
+
+/// A block copy or a group of the drawing, as its items have it: its name, and which it is
+/// ([`Group::is`]; two copies of one block have the same name, and are equal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group(Arc<str>);
+
+impl Group {
+    pub fn new(name: &str) -> Self {
+        Self(name.into())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `other` is this very one, not only one of the same name.
+    pub fn is(&self, other: &Group) -> bool {
+        self.id() == other.id()
+    }
+
+    /// Which it is, as a number: no two there are at a time have the same.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0).cast::<u8>().addr()
+    }
 }
 
 impl Item {
@@ -435,6 +540,7 @@ impl Item {
                 }
             }
             Prim::Insert { .. } => {}
+            Prim::Picture(p) => p.outline().into_iter().for_each(|q| b.include(q)),
         }
         b
     }
@@ -451,6 +557,8 @@ impl Item {
                 pen: self.pen.with_color(color),
                 prim,
                 clip: self.clip,
+                hatch: true,
+                group: self.group.clone(),
             })
     }
 }
@@ -528,6 +636,8 @@ impl Drawing {
             pen,
             prim,
             clip: None,
+            hatch: false,
+            group: None,
         });
     }
 
@@ -675,6 +785,7 @@ impl Drawing {
                     *height *= f;
                 }
                 Prim::Insert { at, .. } => *at *= f,
+                Prim::Picture(p) => **p = p.mapped(|q| q * f),
                 Prim::Hatch(h) => {
                     let t = Transform {
                         at: DVec2::ZERO,
@@ -767,6 +878,7 @@ impl Drawing {
                         scale: *scale,
                         mirror: *mirror,
                     };
+                    let group = item.group.clone().unwrap_or_else(|| Group::new(block));
                     for inner in &def.items {
                         d.items.push(Item {
                             layer: if inner.layer == "0" {
@@ -777,6 +889,8 @@ impl Drawing {
                             pen: inner.pen.in_copy(item.pen),
                             prim: placed_prim(&t, &inner.prim),
                             clip: item.clip,
+                            hatch: inner.hatch || item.hatch,
+                            group: Some(group.clone()),
                         });
                     }
                 }
@@ -950,6 +1064,7 @@ fn placed_prim(t: &Transform, prim: &Prim) -> Prim {
         }
         Prim::Insert { .. } => prim.clone(),
         Prim::Hatch(h) => Prim::Hatch(Box::new(h.placed(t))),
+        Prim::Picture(p) => Prim::Picture(Box::new(p.mapped(|q| t.apply(q)))),
     }
 }
 
@@ -1044,6 +1159,8 @@ mod tests {
                 pen: Pen::new(0.25).with_color(ink),
                 prim: Prim::Hatch(Box::new(h)),
                 clip: None,
+                hatch: false,
+                group: None,
             };
             let Prim::Hatch(h) = &item.prim else {
                 unreachable!()
@@ -1088,6 +1205,8 @@ mod tests {
                     pen: Pen::new(0.25),
                     prim: Prim::Line(DVec2::ZERO, DVec2::new(x, 0.0)),
                     clip: None,
+                    hatch: false,
+                    group: None,
                 }],
             });
         }
@@ -1151,6 +1270,8 @@ mod tests {
                     radius: 1.0,
                 },
                 clip: None,
+                hatch: false,
+                group: None,
             }],
         });
         let colours = |d: &Drawing| -> Vec<Rgb> {

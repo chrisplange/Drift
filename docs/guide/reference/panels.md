@@ -6,7 +6,8 @@ in sight. A window too short for both shows the Inspector as a tab like the rest
 
 - Click a tab's icon to bring that panel to the front.
 - Drag the line between the Inspector and the tabs to share the height differently;
-  double-click it to reset.
+  double-click it to reset. Click the Inspector's header to fold it away and give the tabs
+  the height; click it again, or choose it in **View → Panels**, to open it.
 - **Keep above the tabs**, in a docked panel's **⋯** menu, keeps that panel over its dock's
   tabs in place of the one kept there; untick it and the dock is tabs only.
 - Drag a tab along its tab bar to reorder the tabs: the tab follows the pointer and the
@@ -38,7 +39,7 @@ have no layer, and an opening follows its wall.
 | Picked | The Inspector shows |
 |---|---|
 | Nothing | A summary: the numbers of curves, relations and layers. |
-| One curve or point | Its **Geometry** as fields: a line's **Length**, **Angle**, **Start** and **End**; a circle's or arc's **Radius**, **Diameter** and **Center**; a point's **Position**. Typing a size sets the dimension that drives it, or adds one (shown as **dim**). Typing a position or angle moves the geometry as far as its relations allow. Fields apply when you press Enter or Tab, or click elsewhere; Esc puts the old value back. |
+| One curve or point | Its **Geometry** as fields: a line's **Length**, **Angle**, **Start** and **End**; a circle's or arc's **Radius**, **Diameter** and **Center**; a point's **Position**, and where two curves meet at it, the **Joint** ([how smoothly they do](tools.md#how-smoothly-curves-meet)). Typing a size sets the dimension that drives it, or adds one (shown as **dim**). Typing a position or angle moves the geometry as far as its relations allow. Fields apply when you press Enter or Tab, or click elsewhere; Esc puts the old value back. |
 | Curves | **Appearance** (**Geometry** / **Construction** / **Centre line**, **Colour**, **Weight**, **Line type**, each "By layer" unless set; **Line type → None** for no stroke), a **Fill** section when whole filled shapes are among them, **Arrange**, **Add relation** and **Add dimension** buttons for what fits, **Pin measurement**, **Array** (block copies picked with them are arrayed too), the **Relations & dimensions** on the selection (each with **×**; **Clear relations** and **Clear dimensions**), and **Delete selection**. |
 | Circles | **Add centre mark** (or **Add N centre marks**). |
 | A dimension | **Driven (reference)**, its **Text** (**Prefix**, **Suffix**, chips, **Over line**, **Under line**, **Show instead**, **Tolerance**), and **Show** (**On the canvas**, **On sheets, in print and export**, and **In views** once the drawing has views), and **Drafting style** (its own settings over the drawing's). **Reset extension lines** appears once they've been dragged. |
@@ -49,8 +50,8 @@ have no layer, and an opening follows its wall.
 | Several things, with text or annotations among them | How many of each ("4 lines · 1 dimension · 1 note · 1 text"), and **Show** for the dimensions and annotations, and **Array**. Delete, Move, Rotate, Mirror, Array and Copy act on all of it. |
 | A block copy | Laid out as a group: the block's **Name**, its **Definition** (another block to put in its place, and how many copies), **Edit in place**, **Explode** and **Explode to group**; for a dining table with chairs along its sides, **End chairs** (a box for each end); then **Blender profile**, **Placement**, **Array**, **Set base point**, **Select all copies**, **Save block as…**, **Replace from file…** and **Delete**. **Blender profile** writes the block to the drawing's profiles file on save (see [Profiles in Blender](../tutorials/13-profiles-in-blender.md)). |
 | A group | Its **Name**, **Members**, **Edit in place**, **Ungroup** and **Make block** (a block named after it, with its fills). A group is one thing; a block is a thing you reuse (see [Groups and blocks](../tutorials/07-blocks.md#groups-and-blocks)). |
-| A wall | **Wall**: **Thickness** (a value or expression, with presets), **Justify**, **Fill** (with its style). **Joins**: **Joins walls it crosses**, **Joins at its start** and **Joins at its end**, **Join** (two walls) and **Unjoin**. For one wall, **Segments** with each length and **Split after**, then **Show thickness** and **Explode**. See [Walls](../tutorials/14-walls.md). |
-| A door or window | Titled by its family and type, in its wall. **Opening**: **Offset** and **Width** (typed), **Height**, **Leaf**, **Opens**; **Flip hinge**, **Flip side**, **Centre** and **Delete** (the wall closes up). Then **Size set**. See [Doors and windows](../tutorials/15-openings.md). |
+| A wall | **Wall**: **Thickness** (a value or expression, with presets), **Height** (its own; empty for the drawing's), **Justify**, **Fill** (with its style). **Joins**: **Joins walls it crosses**, **Joins at its start** and **Joins at its end**, **Join** (two walls) and **Unjoin**. For one wall, **Segments** with each length and **Split after**, then **Show thickness** and **Explode**. See [Walls](../tutorials/14-walls.md). |
+| A door or window | Titled by its family and type, in its wall. **Opening**: **Offset** and **Width** (typed), **Leaf**, **Height**, **Sill** (typed), **Head**, **Opens**; **Flip hinge**, **Flip side**, **Centre** and **Delete** (the wall closes up). Then **Size set**. See [Doors and windows](../tutorials/15-openings.md). |
 | An offset | **Offset**: **Distance** (a value or expression) and **Follows** (how many curves and pieces). **Show distance**, and **Detach** (plain curves that no longer follow the source). |
 | A closed area (with area picking on) | **Area**, **Perimeter**, **Centroid** and **Holes**, and **Fill** / **Hatch** buttons. |
 
@@ -153,6 +154,8 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
 
 ## Sheets
 
+Click the **Sheets** or **Views** heading to fold that list and leave the height to the other.
+
 - **Sheets:** the drawing's sheets, by number and name, in print order (click one to show
   it, drag one to reorder, right-click to duplicate, move, group, export, print or delete it), and **New sheet**.
   **Shift**- or **Ctrl**-click picks several, to set up, renumber or group together from their
@@ -205,17 +208,27 @@ to drawing**, **Fill drawing area**, **Move to sheet**,
 
 ## Blocks
 
+The search field and the library's category stay at the top while the blocks scroll:
+
+- A search field, over the whole library, your library folders and the drawing's own blocks.
+- **⋯** beside it:
+  - **Insert from file…**: a `.drift`, DWG or DXF file as a block.
+  - **Library folders…** opens **Preferences → Blocks** (desktop only).
+  - **Add all** adds every library block shown, in every size, without placing them.
+  - **Thumbnails**: **Small** (a list), **Medium** or **Large**.
+- The library's category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
+  **Lighting**, **Laundry and utility**, or all of them). Your library folders and their
+  categories are on the same menu: pick one to see only that.
+
+Under them:
+
 - **New block** (a name and **Make**), when something is picked. **Make** then asks for
   the base point: click a snap point, or press Enter for the middle.
-- A search field, over the whole library, your library folders and the drawing's own blocks.
-- **Insert from file…**: a `.drift`, DWG or DXF file as a block. **Library folders…** opens
-  **Preferences → Blocks**.
+- The library's blocks, a tile for each. Click a tile to add the block (once) and place
+  copies; a block already in the drawing is outlined. A block that comes in several sizes
+  says which it places: click the size for the others. The tile keeps the size you pick.
 - Each **library folder** (desktop only): its files as tiles, by category (the folders inside it), with
   **Refresh** and a note of any file left out. Click a tile to place the block.
-- **Library:** a category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
-  **Laundry and utility**, or all of them), its families and their sizes as tiles. Click a
-  tile to add that block (once) and place copies; a tile already in the drawing is
-  outlined. **Add all** adds every block shown without placing them.
 
 A block's name, base point, **Blender profile** mark, **Select all copies**, **Save block as…** and **Replace from file…** are in the
 **Inspector**, with a copy of it picked.

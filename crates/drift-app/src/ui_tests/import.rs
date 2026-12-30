@@ -1,8 +1,9 @@
-//! One way in for drawings: File → Import…, the Underlays section's Import…, and files
-//! dropped on the window, all through the same import dialog. Only synthetic files.
+//! One way in for drawings: File → Open…, File → Import…, the Underlays section's Import…,
+//! Insert block from file…, Link a file…, and files dropped on the window or passed on the
+//! command line, all through the same import dialog. Only synthetic files.
 
 use super::*;
-use crate::app::import_ui::ImportAs;
+use crate::app::import_ui::{ImportAs, PendingImport};
 
 /// A DXF drawing in millimetres: one line from the origin, `length` long along x.
 pub(super) fn line_dxf(length: f64) -> String {
@@ -66,7 +67,7 @@ pub(super) fn pdf_with_picture() -> Vec<u8> {
 }
 
 /// Write `contents` to a file of its own for this test, and return its path.
-fn temp_file(test: &str, name: &str, contents: &[u8]) -> std::path::PathBuf {
+pub(super) fn temp_file(test: &str, name: &str, contents: &[u8]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-ui-import-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
@@ -104,8 +105,21 @@ pub(super) fn drop_files(h: &mut Harness<'_, DriftApp>, paths: &[&std::path::Pat
     h.run();
 }
 
+/// The import dialog that is up.
+#[track_caller]
+pub(super) fn asked<'a>(h: &'a Harness<'_, DriftApp>) -> &'a PendingImport {
+    let pending = h.state().pending_import.as_ref();
+    pending.expect("the import dialog")
+}
+
+/// Click what the import dialog brings the file in as. (The tab bar has a New drawing too.)
+fn pick_as(h: &Harness<'_, DriftApp>, label: &str) {
+    let row = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label);
+    row.click();
+}
+
 /// The lengths of the drawing's lines.
-fn lines(app: &DriftApp) -> Vec<f64> {
+pub(super) fn lines(app: &DriftApp) -> Vec<f64> {
     let doc = &app.drawing.editor.doc;
     doc.iter()
         .filter_map(|(id, _)| match doc.shape(id) {
@@ -120,8 +134,10 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     let Some(mut h) = harness() else { return };
     let path = temp_file("ask", "wall.dxf", line_dxf(100.0).as_bytes());
     drop_file(&mut h, &path);
-    assert!(h.state().dropped.is_some(), "the drop dialog is up");
-    save_png("drift_ui_drop_dialog.png", &mut h);
+    // One dialog, at once: nothing is drawn yet, so it starts on a new drawing.
+    assert!(h.state().dropped.is_none(), "nothing is asked before it");
+    assert_eq!(asked(&h).mode, ImportAs::NewDrawing);
+    save_png("drift_ui_drop_drawing.png", &mut h);
     // Cancel leaves everything as it was.
     h.get_by_label("Cancel").click();
     h.run();
@@ -129,16 +145,11 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     assert!(h.state().pending_import.is_none());
     assert!(lines(h.state()).is_empty());
 
-    // Import into this drawing: the import dialog follows, set to geometry.
+    // Into this drawing, as geometry.
     drop_file(&mut h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
-    let pending = h
-        .state()
-        .pending_import
-        .as_ref()
-        .expect("the import dialog");
-    assert_eq!(pending.mode, ImportAs::Geometry);
+    h.get_by_label("Editable geometry").click();
+    h.run();
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
     // DWG and DXF get the same scale controls as artwork.
     h.get_by_label("Drawn at");
     h.get_by_label("Then calibrate: pick two points on it and type their real distance");
@@ -149,11 +160,9 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     assert_eq!(got.len(), 1);
     assert!((got[0] - 100.0).abs() < 1e-6, "{got:?}");
 
-    // An underlay to trace: chosen in the import dialog (the drop asks only once).
+    // An underlay to trace. (Something is drawn now: it starts on this drawing.)
     drop_file(&mut h, &path);
-    assert!(h.query_by_label("Underlay to trace").is_none());
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
     h.get_by_label("Underlay to trace").click();
     h.run();
     assert!(
@@ -183,15 +192,11 @@ fn opening_a_dropped_drawing_as_new_leaves_unsaved_changes_alone() {
 
     // The dropped drawing opens as a new drawing of its own, unsaved.
     drop_file(&mut h, &path);
-    h.get_by_label("Open as new drawing").click();
-    h.run_steps(3);
-    // The import dialog, set to a new drawing, with the scale and calibrate there too.
-    let pending = h
-        .state()
-        .pending_import
-        .as_ref()
-        .expect("the import dialog");
-    assert_eq!(pending.mode, ImportAs::NewDrawing);
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
+    pick_as(&h, "New drawing");
+    h.run();
+    // With the scale and calibrate there too.
+    assert_eq!(asked(&h).mode, ImportAs::NewDrawing);
     h.get_by_label("Drawn at");
     h.get_by_label("Open").click();
     h.run_steps(4);
@@ -223,8 +228,8 @@ fn opening_a_dropped_drawing_as_new_leaves_unsaved_changes_alone() {
     let path2 = temp_file("guard", "second.dxf", line_dxf(70.0).as_bytes());
     h.state_mut().drawing.file.clean_revision = Some(h.state().drawing.editor.doc.revision());
     drop_file(&mut h, &path2);
-    h.get_by_label("Open as new drawing").click();
-    h.run_steps(3);
+    pick_as(&h, "New drawing");
+    h.run();
     h.get_by_label("Open").click();
     h.run_steps(3);
     assert!(h.state().pending.is_none());
@@ -271,9 +276,9 @@ fn an_unreadable_drop_leaves_the_drawing_and_the_recent_files_alone() {
     // A PDF that isn't one: said so, and no dialog.
     let pdf = temp_file("unreadable", "broken.pdf", b"%PDF-1.4 nothing here");
     drop_file(&mut h, &pdf);
-    h.get_by_label("Open as new drawing").click();
     h.run_steps(3);
     assert!(h.state().pending_import.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|s| s.error));
     assert_eq!(lines(h.state()).len(), 1, "the drawing stays");
     let _ = std::fs::remove_file(&bad);
     let _ = std::fs::remove_file(&pdf);
@@ -290,7 +295,7 @@ fn several_dropped_files_say_only_the_first_is_opened() {
             .push(std::sync::Arc::new(Dropped(path.to_path_buf())));
     }
     h.run();
-    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(asked(&h).name, "one.dxf");
     let status = h.state().status.as_ref().map(|s| s.text.clone());
     assert!(
         status
@@ -555,4 +560,249 @@ fn a_font_file_chosen_in_a_font_menu_is_kept_in_the_drawing() {
         "{status:?}"
     );
     let _ = std::fs::remove_file(&path);
+}
+
+/// #755: a PNG dropped on the window is placed by two clicks, keeping its shape, on the
+/// current layer; the select tool follows, and Undo takes it away again.
+#[test]
+fn a_dropped_picture_is_placed_by_two_clicks() {
+    let Some(mut h) = harness() else { return };
+    // Two pixels wide, one high: red and blue.
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let path = temp_file("picture", "chair.png", &file);
+    drop_file(&mut h, &path);
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.pending_import.is_none(), "no import dialog");
+    assert_eq!(app.tool.kind(), ToolKind::PlacePicture);
+    let status = app.status.as_ref().map(|s| s.text.clone());
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|s| s.contains("chair.png (2 × 1 pixels)")),
+        "{status:?}"
+    );
+    click_world(&mut h, DVec2::new(10.0, 10.0));
+    assert_eq!(h.state().tool.kind(), ToolKind::PlacePicture);
+    // Up and to the right, further across than its shape asks up: 40 wide, so 20 high.
+    click_world(&mut h, DVec2::new(50.0, 15.0));
+    h.run();
+    let app = h.state();
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    let doc = &app.drawing.editor.doc;
+    let (id, u) = doc.underlays().next().expect("the picture is placed");
+    assert_eq!(u.name, "chair");
+    assert_eq!(u.layer, Some(doc.current_layer()));
+    let b = u.bounds();
+    assert!(b.min.distance(DVec2::new(10.0, 10.0)) < 0.5, "{b:?}");
+    assert!(
+        ((b.max.x - b.min.x) / (b.max.y - b.min.y) - 2.0).abs() < 1e-9,
+        "{b:?}"
+    );
+    assert!((b.max.x - 50.0).abs() < 0.5, "{b:?}");
+    assert_eq!(app.drawing.editor.selected_underlay, Some(id));
+    save_png("drift_ui_picture_placed.png", &mut h);
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.underlays().next().is_none());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #755: Insert picture… takes a JPEG, and a typed width places it.
+#[test]
+fn a_picture_chosen_in_the_picker_is_placed_at_a_typed_width() {
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::InsertPicture);
+    assert_eq!(
+        h.state().picking,
+        Some(crate::app::document::Picking::Picture)
+    );
+    let jpeg = include_bytes!("../../../drift-io/tests/fixtures/tiny.jpg");
+    let path = temp_file("jpeg", "photo.jpg", jpeg);
+    h.state().files.open_path(&path);
+    h.run_steps(3);
+    assert_eq!(h.state().tool.kind(), ToolKind::PlacePicture);
+    click_world(&mut h, DVec2::new(0.0, 0.0));
+    h.hover_at(screen(&h, DVec2::new(20.0, 20.0)));
+    h.run();
+    type_text(&mut h, "80");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.run();
+    let app = h.state();
+    let doc = &app.drawing.editor.doc;
+    let (_, u) = doc.underlays().next().expect("the picture is placed");
+    let b = u.bounds();
+    // 2 × 1 pixels, 80 wide: 40 high.
+    assert!((b.max.x - b.min.x - 80.0).abs() < 1e-6, "{b:?}");
+    assert!((b.max.y - b.min.y - 40.0).abs() < 1e-6, "{b:?}");
+    assert!(u.images[0].jpeg.is_some(), "kept as the file it came as");
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #755: a placed picture is picked by a click on the canvas, scaled with S and deleted
+/// with Delete, as geometry is.
+#[test]
+fn a_placed_picture_is_picked_scaled_and_deleted_on_the_canvas() {
+    let Some(mut h) = harness() else { return };
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("chair.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.state_mut().drawing.editor.selected_underlay = None;
+    h.run();
+    // A click on it picks it; one on nothing lets it go.
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    save_png("drift_ui_picture_picked.png", &mut h);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    // S: from 5 off its middle (30, 20) out to 10 off it is twice the size.
+    h.hover_at(screen(&h, DVec2::new(35.0, 20.0)));
+    h.run();
+    h.key_press(egui::Key::S);
+    h.run();
+    assert!(h.state().tool.is_modal(), "S scales the picked picture");
+    click_world(&mut h, DVec2::new(40.0, 20.0));
+    let b = h.state().drawing.editor.doc.underlay(id).unwrap().bounds();
+    assert!((b.max.x - b.min.x - 80.0).abs() < 1.0, "{b:?}");
+    assert!(b.center().distance(DVec2::new(30.0, 20.0)) < 1e-6, "{b:?}");
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    // Delete takes it away, and Undo brings it back.
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_none());
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+}
+
+/// #755: a pinned picture is still picked by a click, but a drag over it is a selection
+/// box and S, G and Delete leave it; Unpin lets it move again by a drag from its body.
+#[test]
+fn a_pinned_picture_stays_where_it_is() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("site.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.run();
+    let offered = |h: &mut Harness<'_, DriftApp>, c: Command| {
+        crate::commands::spec(c).unwrap().when.holds(h.state_mut())
+    };
+    let at = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.doc.underlay(id).unwrap().at;
+    // Pin is offered for it picked, Unpin not; pinned, the other way round.
+    assert!(offered(&mut h, Command::PinPicture));
+    assert!(!offered(&mut h, Command::UnpinPicture));
+    h.state_mut().run_command(&ctx, Command::PinPicture);
+    assert!(h.state().drawing.editor.picture_pinned(id));
+    assert!(offered(&mut h, Command::UnpinPicture));
+    // A click still picks it; a drag from its body moves nothing; Delete leaves it.
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert_eq!(at(&h), DVec2::new(10.0, 10.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+    // Unpinned, a drag from its body moves it, picked or not.
+    h.state_mut().run_command(&ctx, Command::UnpinPicture);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert!(at(&h).distance(DVec2::new(30.0, 20.0)) < 0.5, "{}", at(&h));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+}
+
+/// #982: Trace… on a picked picture shows the curves over it; Keep adds them as a picked
+/// group and hides the picture, in one undo step; Make block makes a block of them; Cancel
+/// leaves the drawing as it was.
+#[test]
+fn a_picked_picture_is_traced_and_the_trace_kept() {
+    let Some(mut h) = harness() else { return };
+    // 200 × 100 pixels, white, with a black box drawn on it 3 pixels wide.
+    let mut rgba = vec![255u8; 200 * 100 * 4];
+    for y in 0..100u32 {
+        for x in 0..200u32 {
+            let in_x = (39..=161).contains(&x);
+            let in_y = (19..=81).contains(&y);
+            let edge = (in_x && (y.abs_diff(20) <= 1 || y.abs_diff(80) <= 1))
+                || (in_y && (x.abs_diff(40) <= 1 || x.abs_diff(160) <= 1));
+            if edge {
+                let i = ((y * 200 + x) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    let file = drift_io::picture::png_file(200, 100, &rgba, None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("box.png", picture, DVec2::new(0.0, 0.0), 100.0)
+        .unwrap();
+    h.run();
+    let lines = |h: &Harness<'_, DriftApp>| count(h, |k| matches!(k, EntityKind::Line { .. }));
+    // Trace… in its Inspector: four curves over it, nothing in the drawing yet.
+    h.get_by_label("Trace…").click();
+    h.run();
+    h.run();
+    let trace = h.state().trace.as_ref().expect("a trace to look at");
+    assert_eq!((trace.id, trace.shapes.len()), (id, 4));
+    assert_eq!(lines(&h), 0);
+    save_png("drift_ui_trace_preview.png", &mut h);
+    // Cancel leaves everything as it was.
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().trace.is_none());
+    assert_eq!(lines(&h), 0);
+    // Keep: the box's four lines, picked, the picture hidden; one undo step.
+    h.get_by_label("Trace…").click();
+    h.run();
+    h.get_by_label("Keep").click();
+    h.run();
+    assert!(h.state().trace.is_none());
+    assert_eq!(lines(&h), 4);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.selection.len(), 4);
+    assert!(!ed.doc.underlay(id).unwrap().visible);
+    // (Half a millimetre a pixel: the box is 60 by 30.)
+    let mut b = drift_core::Bounds::EMPTY;
+    for id in &ed.selection {
+        if let Some(drift_core::Shape::Line { a, b: end }) = ed.doc.shape(*id) {
+            b.include(a);
+            b.include(end);
+        }
+    }
+    assert!((b.max.x - b.min.x - 60.0).abs() < 1.5, "{b:?}");
+    assert!((b.max.y - b.min.y - 30.0).abs() < 1.5, "{b:?}");
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(lines(&h), 0);
+    assert!(h.state().drawing.editor.doc.underlay(id).unwrap().visible);
+    // Make block: one copy of a block, in one step too.
+    h.state_mut().drawing.editor.selected_underlay = Some(id);
+    h.state_mut().start_trace(id);
+    h.state_mut().keep_trace(true, 0.0);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(
+        (ed.doc.blocks().count(), ed.doc.instances().count()),
+        (1, 1)
+    );
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(h.state().drawing.editor.doc.blocks().count(), 0);
 }

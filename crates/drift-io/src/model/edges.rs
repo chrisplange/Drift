@@ -9,16 +9,39 @@ use super::arcs::{Circle, runs, start_at_arc_end};
 use super::mesh::Mesh;
 use super::project::CREASE;
 
+/// Edges, with the triangles that meet in each.
+#[derive(Default)]
+pub(super) struct Sharp {
+    pub edges: Vec<(u32, u32)>,
+    /// One edge's after another's, and where each one's end.
+    faces: Vec<u32>,
+    ends: Vec<u32>,
+}
+
+impl Sharp {
+    fn push(&mut self, edge: (u32, u32), faces: &[(usize, bool)]) {
+        self.edges.push(edge);
+        self.faces.extend(faces.iter().map(|(f, _)| *f as u32));
+        self.ends.push(self.faces.len() as u32);
+    }
+
+    /// The triangles that meet in the edge at `i`.
+    pub fn faces(&self, i: usize) -> &[u32] {
+        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]);
+        &self.faces[from as usize..self.ends[i] as usize]
+    }
+}
+
 /// The edges (each its lower vertex first) where two faces meet at more than [`CREASE`], and
 /// those that aren't between two faces: open borders, but for the ones `skip` passes over, and
-/// where more than two meet. Each other edge goes to `smooth`, with the normals beside it, the
-/// same way out.
+/// where more than two meet. Each other edge goes to `smooth`, with the triangles and the normals
+/// beside it, the same way out.
 pub(super) fn sharp(
     mesh: &Mesh,
     normals: &[DVec3],
     skip: impl Fn(u32, u32) -> bool,
-    mut smooth: impl FnMut(u32, u32, [DVec3; 2]),
-) -> Vec<(u32, u32)> {
+    mut smooth: impl FnMut(u32, u32, [u32; 2], [DVec3; 2]),
+) -> Sharp {
     // Each edge's faces, and whether the face runs along it from the lower vertex. (Ordered,
     // so the same model always makes the same drawing.)
     let mut faces: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
@@ -31,7 +54,7 @@ pub(super) fn sharp(
                 .push((i, a < b));
         }
     }
-    let mut sharp = Vec::new();
+    let mut sharp = Sharp::default();
     for (&(a, b), faces) in &faces {
         match faces[..] {
             [(f, fwd), (g, gwd)] => {
@@ -39,13 +62,13 @@ pub(super) fn sharp(
                 // (Faces wound opposite ways, as sloppy files have them.)
                 let m = if fwd == gwd { -normals[g] } else { normals[g] };
                 if n.dot(m) < CREASE {
-                    sharp.push((a, b));
+                    sharp.push((a, b), faces);
                 } else {
-                    smooth(a, b, [n, m]);
+                    smooth(a, b, [f as u32, g as u32], [n, m]);
                 }
             }
             [_] if skip(a, b) => {}
-            _ => sharp.push((a, b)),
+            _ => sharp.push((a, b), faces),
         }
     }
     sharp

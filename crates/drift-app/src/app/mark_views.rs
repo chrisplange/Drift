@@ -2,12 +2,10 @@
 //! its Inspector, and the marks a view is referenced by.
 
 use drift_core::{Annotation, AnnotationId, Bounds, View, ViewId};
+use drift_edit::model_marks::{ROOM, mark_name};
 use glam::DVec2;
 
 use crate::*;
-
-/// The paper (mm) a view made from a mark is scaled to fit.
-const ROOM: DVec2 = DVec2::new(180.0, 120.0);
 
 /// The crop (world mm) of a view made from a mark, or `None` for other annotations.
 ///
@@ -81,25 +79,6 @@ pub(crate) fn mark_crop(section: &Annotation, model: Bounds, fallback: f64) -> O
     Some(crop)
 }
 
-/// The name of a view made from a mark (from way `k` of an elevation's): `Section A`,
-/// `Elevation 1`.
-fn mark_view_name(a: &Annotation, k: usize) -> String {
-    let (kind, label) = match a {
-        Annotation::Section { label, .. } => ("Section", label.clone()),
-        Annotation::Elevation { .. } => (
-            "Elevation",
-            a.arms()
-                .get(k)
-                .map_or(String::new(), |arm| arm.label.clone()),
-        ),
-        _ => ("View", String::new()),
-    };
-    match label.trim() {
-        "" => kind.to_owned(),
-        l => format!("{kind} {l}"),
-    }
-}
-
 impl DriftApp {
     /// Make a model view from a section or elevation mark and link the mark to it, in one
     /// undo step; from an elevation that looks several ways, one for each way that has none.
@@ -146,7 +125,7 @@ impl DriftApp {
                     self.imperial(),
                     drawing_scale,
                 );
-                let view = View::new(mark_view_name(mark, 0), crop, scale);
+                let view = View::new(mark_name(mark, 0), crop, scale);
                 Some((*k, view.annotated_for(drawing_scale)))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -171,7 +150,7 @@ impl DriftApp {
         let _ = self.drawing.editor.doc.set_annotation(id, linked);
         self.drawing.editor.commit("Make view");
         self.pick_view_alone(last?);
-        self.show_panel(crate::dock::Panel::Sheets);
+        self.show_views_list();
         last
     }
 
@@ -199,7 +178,7 @@ impl DriftApp {
                 let a = doc.annotation(id)?;
                 // (Of an elevation that looks several ways, the way that points at it.)
                 let way = a.arms().iter().position(|arm| arm.view == Some(view));
-                Some((id, format!("{} mark", mark_view_name(a, way.unwrap_or(0)))))
+                Some((id, format!("{} mark", mark_name(a, way.unwrap_or(0)))))
             })
             .collect();
         // (Shown only when something points at it: an empty row says nothing.)
@@ -297,7 +276,7 @@ mod tests {
             mark_crop(&mark([500.0, -200.0], 270.0), model, 100.0),
             bounds([450.0, -300.0], [550.0, -200.0]),
         );
-        assert_eq!(mark_view_name(&mark([0.0, 0.0], 0.0), 0), "Elevation 1");
+        assert_eq!(mark_name(&mark([0.0, 0.0], 0.0), 0), "Elevation 1");
     }
 
     #[test]

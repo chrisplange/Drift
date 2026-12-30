@@ -1193,3 +1193,143 @@ fn an_end_that_still_meets_nothing_is_looked_round_farther_for_when_asked() {
     wide.stretch = 1.5;
     assert!(plan(&s.curves, &HashSet::new(), &wide).is_empty());
 }
+
+#[test]
+fn an_arc_between_two_lines_a_degree_off_is_made_to_touch_both() {
+    let mut s = Sketch::default();
+    // A corner rounded at radius 10, its two lines each drawn about a degree off the arc.
+    let (center, radius) = (v(0.0, 10.0), 10.0);
+    let on = |angle: f64| center + DVec2::from_angle(angle) * radius;
+    let (from, to) = (on(-FRAC_PI_2), on(0.0));
+    let along = s.line(v(-50.0, 0.8), from);
+    let arc = s.arc(center, radius, -FRAC_PI_2, FRAC_PI_2);
+    let up = s.line(to, v(10.7, 50.0));
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.5));
+    let smooth: Vec<&Change> = p
+        .changes
+        .iter()
+        .filter(|c| c.pass == Pass::Smooth)
+        .collect();
+    assert_eq!(smooth.len(), 1, "{p:?}");
+    assert_eq!((smooth[0].keep, smooth[0].removed.len()), (Some(arc), 0));
+    let Some(Becomes { shape: now, .. }) = smooth[0].becomes else {
+        panic!("{:?}", smooth[0]);
+    };
+    // Each line is the line it was (its end moved along it), and the arc leaves along it.
+    assert_eq!(p.snaps.len(), 2, "{p:?}");
+    for (line, end) in [(along, 0), (up, 1)] {
+        let (a, b) = line_of(s.curves[line.0 as usize].shape);
+        let direction = (b - a).normalize();
+        let snap = p
+            .snaps
+            .iter()
+            .find(|x| x.onto == Some(line))
+            .expect("its end moved");
+        assert!((snap.at - a).perp_dot(direction).abs() < 1e-9, "{snap:?}");
+        assert!(snap.moved <= 0.5);
+        let leaves = leaving(&now, end).unwrap();
+        assert!(
+            leaves.perp_dot(direction).abs() < 1e-9,
+            "{leaves:?} {direction:?}"
+        );
+    }
+    assert!(p.moved() <= 0.5);
+    // Farther off than the tolerance allows mending, it is left; and so with the pass off.
+    let tight = plan(&s.curves, &HashSet::new(), &Options::new(1e-4));
+    assert!(tight.is_empty(), "{tight:?}");
+    let off = Options::new(0.5).with(Pass::Smooth, false);
+    assert!(plan(&s.curves, &HashSet::new(), &off).is_empty());
+}
+
+#[test]
+fn a_bezier_is_made_to_carry_on_from_the_line_it_meets() {
+    let mut s = Sketch::default();
+    s.line(v(-50.0, 0.0), v(0.0, 0.0));
+    // (It leaves the line's end 6° off the line's own way.)
+    let curve = s.add(Shape::Bezier {
+        p: [v(0.0, 0.0), v(10.0, 1.05), v(30.0, 10.0), v(30.0, 20.0)],
+    });
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.5));
+    assert_eq!(p.changes.len(), 1, "{p:?}");
+    assert_eq!(
+        (p.changes[0].pass, p.changes[0].keep),
+        (Pass::Smooth, Some(curve))
+    );
+    let Some(Becomes {
+        shape: Shape::Bezier { p: now },
+        ..
+    }) = p.changes[0].becomes
+    else {
+        panic!("{:?}", p.changes[0]);
+    };
+    // Its handle is along the line, as long as it was; its far handle as it was.
+    assert!(now[1].y.abs() < 1e-12 && now[1].x > 0.0, "{now:?}");
+    assert!((now[1].length() - v(10.0, 1.05).length()).abs() < 1e-9);
+    assert_eq!(
+        (now[0], now[2], now[3]),
+        (v(0.0, 0.0), v(30.0, 10.0), v(30.0, 20.0))
+    );
+    // A corner that was meant (30°) stays one.
+    let mut s = Sketch::default();
+    s.line(v(-50.0, 0.0), v(0.0, 0.0));
+    s.add(Shape::Bezier {
+        p: [v(0.0, 0.0), v(8.7, 5.0), v(30.0, 10.0), v(30.0, 20.0)],
+    });
+    assert!(plan(&s.curves, &HashSet::new(), &Options::new(0.5)).is_empty());
+}
+
+#[test]
+fn a_curve_drawn_in_uneven_segments_is_one_curve() {
+    let mut s = Sketch::default();
+    // Corners on a circle of radius 400, the segments between them 30, 62, 10 and 73
+    // long: one short side between long ones is no straight line running into a curve.
+    let mut angle = 0.0;
+    let mut corners = vec![v(400.0, 0.0)];
+    for length in [30.0, 62.0, 10.0, 73.0_f64] {
+        angle += 2.0 * (length / 800.0).asin();
+        corners.push(DVec2::from_angle(angle) * 400.0);
+    }
+    for pair in corners.windows(2) {
+        s.line(pair[0], pair[1]);
+    }
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.05));
+    assert_eq!(
+        (p.made(Pass::Curves), p.removed(Pass::Curves)),
+        (1, 3),
+        "{p:?}"
+    );
+    let Some(Becomes {
+        shape: Shape::Arc { center, radius, .. },
+        ..
+    }) = p.changes[0].becomes
+    else {
+        panic!("{:?}", p.changes[0]);
+    };
+    assert!(center.length() < 1e-6 && (radius - 400.0).abs() < 1e-6);
+}
+
+#[test]
+fn ends_are_looked_round_farther_for_only_where_they_are_few() {
+    let tol = 0.05;
+    let mut wide = Options::new(tol);
+    wide.stretch = 3.0;
+    // An outline with two gaps of two tolerances: both are closed, the two ends at each
+    // meeting half way.
+    let mut s = Sketch::default();
+    s.line(v(0.0, 0.0), v(100.0, 0.0));
+    s.line(v(100.0, 0.1), v(100.0, 50.0));
+    s.line(v(100.0, 50.0), v(0.0, 50.0));
+    s.line(v(0.0, 50.0), v(0.0, 0.1));
+    let p = plan(&s.curves, &HashSet::new(), &wide);
+    assert_eq!(p.stretched, 4, "{p:?}");
+    // The strokes of a texture: forty short lines, each two tolerances from the next. They
+    // are what the drawing is made of, not gaps in it: none is moved.
+    let mut s = Sketch::default();
+    for k in 0..40 {
+        let x = f64::from(k) * 1.1;
+        s.line(v(x, 0.0), v(x + 1.0, 0.0 + f64::from(k % 2)));
+    }
+    let p = plan(&s.curves, &HashSet::new(), &wide);
+    assert_eq!(p.stretched, 0);
+    assert!(p.snaps.is_empty(), "{:?}", p.snaps);
+}

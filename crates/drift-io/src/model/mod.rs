@@ -1,18 +1,23 @@
 //! Drawing views from a 3D model (drift-releases#35, a prototype): a mesh file read, seen from
 //! the sides asked for, and laid out as a drawing, with hidden lines and hatched sections.
 //!
-//! Drift doesn't model in 3D and keeps nothing of the model: what comes in is ordinary
-//! curves, on layers of their own, with a view of each to put on a sheet.
+//! Drift doesn't model in 3D and doesn't keep the model: what comes in is ordinary curves, on
+//! layers of their own, with a view of each to put on a sheet, and a note of where they came
+//! from ([`drift_core::ModelSource`]), to draw them again when the file has changed.
 
 mod arcs;
+mod beside;
 pub mod cad;
 mod cut;
 mod edges;
 mod faces;
 mod lines;
+mod marks;
+mod matching;
 mod mesh;
 #[cfg(test)]
 mod outline_tests;
+mod parts;
 mod project;
 mod snap;
 mod solid;
@@ -25,24 +30,32 @@ pub mod test_models;
 #[cfg(test)]
 mod tests;
 mod turn;
+mod update;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
-    Bounds, DVec2, DVec3, Document, FillId, FillKind, Hatch, LineType, LineWeight, Shape, View,
-    ViewId,
+    Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, FillKind, Hatch, Layer, LayerId,
+    LineType, LineWeight, Shape, View, ViewId,
 };
 
+pub use beside::{Beside, path_beside};
 pub use cut::{Cut, CutLine, Framing, Pane};
 pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
+pub use marks::{AtMark, Wanted};
+pub use matching::{same_curve, turned};
 pub use mesh::{MAX_TRIANGLES, Mesh};
+pub use parts::{Model, Of};
 pub use project::{Camera, Drawn};
 pub use snap::{Caught, Features, Level};
 pub use solid::{Lens, Shot, Solid, Veil};
 pub use turn::Turn;
+pub use update::{ModelFile, Redrawn, RedrawnView, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
+use parts::Solids;
+use project::Stretch;
 
 /// The model file types that can be read.
 pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
@@ -109,6 +122,27 @@ impl Side {
         }
     }
 
+    /// How a drawing's record of a model spells it ([`drift_core::ModelView::side`]).
+    pub fn key(self) -> &'static str {
+        match self {
+            Side::Front => "front",
+            Side::Top => "top",
+            Side::Right => "right",
+            Side::Left => "left",
+            Side::Bottom => "bottom",
+            Side::Back => "back",
+            Side::Isometric => "isometric",
+            Side::SectionFront => "section_front",
+            Side::SectionSide => "section_side",
+            Side::SectionPlan => "section_plan",
+        }
+    }
+
+    /// The one spelled so.
+    pub fn named(key: &str) -> Option<Side> {
+        Side::ALL.into_iter().find(|s| s.key() == key)
+    }
+
     pub fn is_section(self) -> bool {
         matches!(
             self,
@@ -139,7 +173,7 @@ impl Side {
 
     /// Its column and row, the front view at the middle, or `None` for one that goes after
     /// the others.
-    fn cell(self, angle: Angle) -> Option<(i32, i32)> {
+    pub fn cell(self, angle: Angle) -> Option<(i32, i32)> {
         let side = if angle == Angle::Third { 1 } else { -1 };
         match self {
             Side::Front => Some((0, 0)),
@@ -168,6 +202,17 @@ pub struct Options {
     /// Where each section cuts: 0 to 1 through the model, away from the looker. One that isn't
     /// here cuts through the middle.
     pub cuts: BTreeMap<Side, f64>,
+    /// The parts that aren't drawn, by name ([`Model::parts`]). They hide nothing and aren't
+    /// cut, but the model is no smaller for it: the views and the cuts stay where they are.
+    pub left_out: BTreeSet<String>,
+    /// How sections hatch what is made of each material, by its name ([`Model::materials`]).
+    /// One that isn't here has the usual hatch.
+    pub hatches: BTreeMap<String, Hatch>,
+}
+
+/// The hatch of what no other was chosen for.
+pub fn usual_hatch() -> Hatch {
+    Hatch::new("ANSI31")
 }
 
 impl Options {
@@ -179,6 +224,8 @@ impl Options {
             sides: BTreeSet::from([Side::Front, Side::Top, Side::Right, Side::Isometric]),
             hidden: true,
             cuts: BTreeMap::new(),
+            left_out: BTreeSet::new(),
+            hatches: BTreeMap::new(),
         }
     }
 
@@ -191,12 +238,27 @@ impl Options {
 }
 
 /// A view, laid out: where its middle is in the drawing, and what it draws there.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Placed {
     pub side: Side,
     pub shapes: Vec<(Shape, Ink)>,
+    /// What each of the shapes is of the model.
+    pub origins: Vec<CurveOrigin>,
     pub cut: Vec<Vec<Vec<Shape>>>,
+    /// How each piece of the cut is hatched.
+    pub hatches: Vec<Hatch>,
     pub bounds: Bounds,
+}
+
+impl PartialEq for Placed {
+    /// Whether they draw the same, whatever of the model that is.
+    fn eq(&self, o: &Self) -> bool {
+        self.side == o.side
+            && self.shapes == o.shapes
+            && self.cut == o.cut
+            && self.hatches == o.hatches
+            && self.bounds == o.bounds
+    }
 }
 
 /// The views asked for, laid out in millimetres with the front view's middle at the origin.
@@ -267,55 +329,153 @@ impl Frame {
     }
 }
 
-/// Draw the views `options` asks for.
+/// Draw the views `options` asks for, of a mesh that is all one part.
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
-    if !(options.unit_mm.is_finite() && options.unit_mm > 0.0) {
-        return Err("the file's unit has no size".into());
+    let posed = Posed::new(mesh, mesh, options)?;
+    Ok(posed.views(&[], options))
+}
+
+impl Model {
+    /// Draw the views `options` asks for.
+    pub fn views(&self, options: &Options) -> Result<ViewSet, String> {
+        let shown = self.without(&options.left_out);
+        Ok(self.posed(&shown, options)?.views(&self.materials, options))
     }
-    let frame = Frame::new(mesh, options);
-    let mesh = mesh.clone().mapped(|v| frame.place(v));
-    let (lo, hi) = mesh.bounds();
-    let size = hi - lo;
-    if mesh.diagonal() > drift_core::FAR_MM {
-        return Err("it is too large to draw in this unit".into());
-    }
-    let mut set = ViewSet {
-        size,
-        frame,
-        ..Default::default()
-    };
-    let mut drawn = Vec::new();
-    for &side in &options.sides {
-        let camera = side.camera();
-        let depth = size.dot(camera.toward.abs());
-        let cut = side.is_section().then(|| depth * (0.5 - options.cut(side)));
-        let hidden = options.hidden && !side.is_section() && side != Side::Isometric;
-        let d = project::draw(&mesh, &camera, cut, hidden);
-        if d.open_cut {
-            set.notes.push(format!(
-                "{}: the model has gaps where it is cut, so its hatch may be missing",
-                side.label()
-            ));
+
+    /// Ready to draw `shown`, which is all of it or some of its parts.
+    fn posed(&self, shown: &Model, options: &Options) -> Result<Posed, String> {
+        let mut posed = Posed::new(&self.mesh, &shown.mesh, options)?;
+        posed.parts = shown.part_of();
+        if options.sides.iter().any(|s| s.is_section()) {
+            posed.solids = shown.solids();
         }
+        Ok(posed)
+    }
+}
+
+/// A model turned and at its size, ready to draw views of.
+struct Posed {
+    /// What is drawn.
+    mesh: Mesh,
+    /// How it is cut, and which part each triangle is of.
+    solids: Solids,
+    parts: Vec<u32>,
+    /// The size of the whole model, whatever is left out, and where it is from.
+    size: DVec3,
+    across: f64,
+    frame: Frame,
+}
+
+impl Posed {
+    /// Of `shown`, which is all of the model `whole` or some of its parts: its size and its place
+    /// are the whole's.
+    fn new(whole: &Mesh, shown: &Mesh, options: &Options) -> Result<Self, String> {
+        if !(options.unit_mm.is_finite() && options.unit_mm > 0.0) {
+            return Err("the file's unit has no size".into());
+        }
+        let frame = Frame::new(whole, options);
+        let placed = |mesh: &Mesh| mesh.clone().mapped(|v| frame.place(v));
+        let mesh = placed(shown);
+        let (lo, hi) = if whole.triangles.len() == shown.triangles.len() {
+            mesh.bounds()
+        } else {
+            placed(whole).bounds()
+        };
+        let across = lo.distance(hi);
+        if across > drift_core::FAR_MM {
+            return Err("it is too large to draw in this unit".into());
+        }
+        Ok(Self {
+            mesh,
+            solids: Solids::default(),
+            parts: Vec::new(),
+            size: hi - lo,
+            across,
+            frame,
+        })
+    }
+
+    /// A view of it, its middle at the origin, and half its box there. A section is cut at
+    /// `cut`, towards the looker from the middle.
+    fn view(&self, side: Side, cut: Option<f64>, hidden: bool) -> (DVec2, Drawn) {
+        let camera = side.camera();
+        let hidden = hidden && !side.is_section() && side != Side::Isometric;
+        let cut: Vec<Stretch> = cut.map(Stretch::whole).into_iter().collect();
+        let drawn = self.drawn(&camera, &cut, hidden);
         // Its box on the view, whatever is drawn: views of one model line up by it.
         let half = if side == Side::Isometric {
-            let corner = |s: DVec3| camera.flat(size * 0.5 * s).abs();
+            let corner = |s: DVec3| camera.flat(self.size * 0.5 * s).abs();
             corner(DVec3::ONE)
                 .max(corner(DVec3::new(-1.0, 1.0, 1.0)))
                 .max(corner(DVec3::new(1.0, -1.0, 1.0)))
                 .max(corner(DVec3::new(1.0, 1.0, -1.0)))
         } else {
-            camera.flat(size * 0.5).abs()
+            camera.flat(self.size * 0.5).abs()
         };
-        drawn.push((side, half, d));
+        (half, drawn)
     }
-    lay_out(&mut set, drawn, options.angle, size.max_element());
-    Ok(set)
+
+    fn drawn(&self, camera: &Camera, cut: &[Stretch], hidden: bool) -> Drawn {
+        let (mesh, solids) = (&self.mesh, &self.solids);
+        project::draw_solids(mesh, solids, &self.parts, self.across, camera, cut, hidden)
+    }
+
+    fn views(&self, materials: &[String], options: &Options) -> ViewSet {
+        let mut set = ViewSet {
+            size: self.size,
+            frame: self.frame,
+            ..Default::default()
+        };
+        let mut drawn = Vec::new();
+        let mut cut_of = Vec::new();
+        for &side in &options.sides {
+            let depth = self.size.dot(side.camera().toward.abs());
+            let cut = side.is_section().then(|| depth * (0.5 - options.cut(side)));
+            let (half, mut d) = self.view(side, cut, options.hidden);
+            set.notes.extend(gaps(side, &d));
+            cut_of.push(std::mem::take(&mut d.cut_of));
+            drawn.push((side, half, d));
+        }
+        lay_out(&mut set, drawn, options.angle, self.size.max_element());
+        for (v, cut_of) in set.views.iter_mut().zip(cut_of) {
+            v.hatches = hatched(&cut_of, materials, &options.hatches);
+        }
+        set
+    }
 }
+
+/// What is said of a section that isn't hatched whole.
+fn gaps(side: Side, drawn: &Drawn) -> Option<String> {
+    drawn.open_cut.then(|| {
+        format!(
+            "{}: the model has gaps where it is cut, so its hatch may be missing",
+            side.label()
+        )
+    })
+}
+
+/// The hatch of each piece of a cut, by what it is made of.
+fn hatched(
+    cut_of: &[Option<u32>],
+    materials: &[String],
+    hatches: &BTreeMap<String, Hatch>,
+) -> Vec<Hatch> {
+    let hatch = |material: Option<u32>| {
+        let name = materials.get(material? as usize)?;
+        hatches.get(name).cloned()
+    };
+    let cut_of = cut_of.iter();
+    cut_of
+        .map(|m| hatch(*m).unwrap_or_else(usual_hatch))
+        .collect()
+}
+
+/// The room between two views laid out side by side, of the model's longest side.
+pub const VIEW_GAP: f64 = 0.35;
 
 fn lay_out(set: &mut ViewSet, drawn: Vec<(Side, DVec2, Drawn)>, angle: Angle, longest: f64) {
     // Room for dimensions between the views.
-    let gap = longest * 0.35;
+    let gap = longest * VIEW_GAP;
     // The others after the last column, in the front view's row.
     let mut last = drawn
         .iter()
@@ -363,6 +523,7 @@ fn lay_out(set: &mut ViewSet, drawn: Vec<(Side, DVec2, Drawn)>, angle: Angle, lo
             Placed {
                 side: *side,
                 shapes: d.shapes.iter().map(|(s, ink)| (moved(s), *ink)).collect(),
+                origins: d.origins.clone(),
                 cut: d
                     .cut
                     .iter()
@@ -373,6 +534,7 @@ fn lay_out(set: &mut ViewSet, drawn: Vec<(Side, DVec2, Drawn)>, angle: Angle, lo
                             .collect()
                     })
                     .collect(),
+                hatches: Vec::new(),
                 bounds: Bounds {
                     min: at - *half,
                     max: at + *half,
@@ -411,6 +573,51 @@ pub const CUT_LAYER: &str = "Model cut";
 pub const HATCH_LAYER: &str = "Model hatch";
 pub const LAYERS: [&str; 4] = [VISIBLE_LAYER, HIDDEN_LAYER, CUT_LAYER, HATCH_LAYER];
 
+/// The one lines of an ink are drawn on.
+pub fn ink_layer(ink: Ink) -> &'static str {
+    match ink {
+        Ink::Cut => CUT_LAYER,
+        Ink::Visible => VISIBLE_LAYER,
+        Ink::Hidden => HIDDEN_LAYER,
+    }
+}
+
+/// How each looks when it is made.
+fn own_layers() -> [DxfLayer; 4] {
+    let layer = |name: &str, line_type, weight| DxfLayer {
+        name: name.into(),
+        color: None,
+        line_type,
+        weight: Some(LineWeight::nearest(weight)),
+        visible: true,
+        locked: false,
+        printable: true,
+    };
+    [
+        layer(VISIBLE_LAYER, LineType::Continuous, 0.35),
+        layer(HIDDEN_LAYER, LineType::Hidden, 0.18),
+        layer(CUT_LAYER, LineType::Continuous, 0.5),
+        layer(HATCH_LAYER, LineType::Continuous, 0.13),
+    ]
+}
+
+/// The drawing's layer called `name`, one of [`LAYERS`]: made as an import makes it if there is
+/// none (it may have been renamed or deleted since).
+pub fn layer_named(doc: &mut Document, name: &str) -> LayerId {
+    if let Some((id, _)) = doc
+        .layers()
+        .find(|(_, l)| l.name.eq_ignore_ascii_case(name))
+    {
+        return id;
+    }
+    let mut layer = Layer::new(name);
+    if let Some(own) = own_layers().into_iter().find(|l| l.name == name) {
+        layer.line_type = own.line_type;
+        layer.weight = own.weight.unwrap_or_default();
+    }
+    doc.add_layer(layer)
+}
+
 /// How much room a view has round what it draws, of the model's longest side: what is further
 /// out isn't in it.
 pub const VIEW_MARGIN: f64 = 0.16;
@@ -422,45 +629,49 @@ pub struct Placement {
     /// A view round each, in the set's order, and the scale they are at (1 : `scale`).
     pub views: Vec<ViewId>,
     pub scale: f64,
+    /// The curves, and the hatch of each piece cut (none for one without an area).
+    pub curves: Vec<EntityId>,
+    pub fills: Vec<Option<FillId>>,
+}
+
+/// Curves drawn from a model (all that is seen of it, no hidden lines or sections), each
+/// moved by its own `DVec2`, as a drawing to import: on the layer [`add_to_document`] puts
+/// them on.
+pub fn edges(shapes: impl IntoIterator<Item = (Shape, DVec2)>) -> DxfImport {
+    let [visible, ..] = own_layers();
+    let on = |(shape, by): (Shape, DVec2)| DxfEntity {
+        layer: VISIBLE_LAYER.into(),
+        shape: shifted(&shape, by),
+        line_type: None,
+        color: None,
+        weight: None,
+    };
+    DxfImport {
+        entities: shapes.into_iter().map(on).collect(),
+        layers: vec![visible],
+        says_unit: true,
+        ..Default::default()
+    }
 }
 
 /// Add the views to a document, moved by `at`, inside the caller's transaction: curves, a hatch
 /// in what sections cut, and a view round each at 1 : `scale`.
 pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64) -> Placement {
-    let layer = |name: &str, line_type, weight| DxfLayer {
-        name: name.into(),
-        color: None,
-        line_type,
-        weight: Some(LineWeight::nearest(weight)),
-        visible: true,
-        locked: false,
-        printable: true,
-    };
     let mut import = DxfImport {
-        layers: vec![
-            layer(VISIBLE_LAYER, LineType::Continuous, 0.35),
-            layer(HIDDEN_LAYER, LineType::Hidden, 0.18),
-            layer(CUT_LAYER, LineType::Continuous, 0.5),
-            layer(HATCH_LAYER, LineType::Continuous, 0.13),
-        ],
+        layers: own_layers().into(),
         notes: set.notes.clone(),
         ..Default::default()
     };
     for v in &set.views {
-        import.entities.extend(v.shapes.iter().map(|(shape, ink)| {
-            DxfEntity {
-                layer: match ink {
-                    Ink::Cut => CUT_LAYER,
-                    Ink::Visible => VISIBLE_LAYER,
-                    Ink::Hidden => HIDDEN_LAYER,
-                }
-                .into(),
+        import
+            .entities
+            .extend(v.shapes.iter().map(|(shape, ink)| DxfEntity {
+                layer: ink_layer(*ink).into(),
                 shape: shifted(shape, at),
                 line_type: None,
                 color: None,
                 weight: None,
-            }
-        }));
+            }));
         import.hatches.extend(v.cut.iter().map(|piece| {
             DxfHatch {
                 layer: HATCH_LAYER.into(),
@@ -482,7 +693,13 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
             }
         }));
     }
+    // (Which fill each becomes is told by the seed.)
+    for hatch in &mut import.hatches {
+        let seed = crate::dxf_import::interior(hatch).map(|(seed, _)| seed);
+        hatch.seeds.extend(seed);
+    }
     let before: BTreeSet<FillId> = doc.fills().map(|(id, _)| id).collect();
+    let last = doc.iter().map(|(id, _)| id).max();
     let mut report = crate::dxf::add_to_document(doc, &import);
     // (Ends it joined and the like are the mesh's rounding, nothing the user drew.)
     report.notes.clone_from(&set.notes);
@@ -491,9 +708,24 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
         .map(|(id, _)| id)
         .filter(|id| !before.contains(id))
         .collect();
+    // (Ids are never given twice, so what it made has those after the last there was.)
+    let new = doc.iter().filter(|(id, _)| Some(*id) > last);
+    let curves: Vec<EntityId> = new
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    // (In the pieces' order, but for those with no area, which made none.)
+    let hatches = set.views.iter().flat_map(|v| &v.hatches);
+    let mut pieces = import.hatches.iter().zip(hatches).enumerate();
+    let mut fills = vec![None; import.hatches.len()];
     for id in made {
         if let Some(mut fill) = doc.fill(id).cloned() {
-            fill.kind = FillKind::Hatch(Hatch::new("ANSI31"));
+            let own = pieces.find(|(_, (piece, _))| piece.seeds.first() == Some(&fill.seed));
+            let hatch = own.map_or_else(usual_hatch, |(_, (_, hatch))| hatch.clone());
+            if let Some((k, _)) = own {
+                fills[k] = Some(id);
+            }
+            fill.kind = FillKind::Hatch(hatch);
             doc.set_fill(id, fill);
         }
     }
@@ -514,5 +746,7 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
         report,
         views,
         scale,
+        curves,
+        fills,
     }
 }

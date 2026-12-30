@@ -6,16 +6,17 @@
 //! (`from` and `offset`, or centred when there is no `from`), and what its symbol made, by key
 //! (`curves`: `"0": "e40"`; `points`: curve × 3 + n). A door's jamb sizes, when set
 //! (`jamb_width`, `jamb_depth`), are an addition at 47 (fixture `v47.1`): an older build
-//! passes over them and keeps them when it saves.
+//! passes over them and keeps them when it saves. Its `sill` (54.24) is the same.
 
 use std::collections::{BTreeMap, HashSet};
 
 use drift_core::{
-    Document, EntityId, Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, Symbol, WallFace,
-    WallId,
+    Amount, Document, EntityId, Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, Symbol,
+    WallFace, WallId,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::arrays::{AmountRecord, amount, read_amount};
 use crate::preds::{is_zero_f64, is_zero_u16};
 use crate::{LoadError, parse_id, parse_layer_id, parse_prefixed};
 
@@ -56,6 +57,9 @@ pub(crate) struct OpeningRecord {
     leaf: Option<f64>,
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     height: f64,
+    /// How far over the floor it starts (54.24). Absent: on it, or for a window not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sill: Option<AmountRecord>,
     /// Absent: a void (a plain cut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     symbol: Option<SymbolRecord>,
@@ -108,6 +112,7 @@ pub(crate) fn opening_record(doc: &Document, id: OpeningId, o: &Opening) -> Open
         width_expr: o.width_expr.clone(),
         leaf: (o.leaf != o.width).then_some(o.leaf),
         height: o.height,
+        sill: o.sill.as_ref().and_then(amount),
         symbol: match &o.symbol {
             Symbol::Library { family, type_name } => Some(SymbolRecord {
                 family: family.clone(),
@@ -155,9 +160,11 @@ pub(crate) fn insert_all(
             return Err(LoadError::DuplicateId(r.id));
         }
         let wall = WallId(parse_prefixed(&r.wall, 'w')?);
+        let sill = r.sill.map(read_amount);
         let finite = r.width.is_finite()
             && r.width > 0.0
             && r.height.is_finite()
+            && sill.as_ref().is_none_or(Amount::is_sill)
             && r.leaf.is_none_or(f64::is_finite)
             && r.offset.is_none_or(f64::is_finite)
             && r.jamb_width.is_none_or(|v| v.is_finite() && v >= 0.0)
@@ -259,6 +266,7 @@ pub(crate) fn insert_all(
             width_expr: r.width_expr,
             leaf: r.leaf.unwrap_or(r.width),
             height: r.height,
+            sill,
             symbol: match r.symbol {
                 Some(s) => Symbol::Library {
                     family: s.family,

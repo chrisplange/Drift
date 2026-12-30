@@ -24,6 +24,7 @@ pub mod regions;
 pub mod rooms;
 pub mod simplify;
 mod snap;
+pub mod sweeps;
 pub mod walk;
 pub mod walls;
 

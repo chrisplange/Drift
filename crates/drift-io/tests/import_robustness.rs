@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use drift_core::Document;
-use drift_io::{dxf, pdf_import, svg_import, vector};
+use drift_io::{ai, dxf, pdf_import, svg_import, vector};
 use lopdf::{Dictionary, Object, Stream, dictionary};
 use proptest::prelude::*;
 
@@ -434,6 +434,12 @@ fn svg_corpus() -> Vec<(&'static str, String)> {
                 <text x="5" y="5" font-size="4">Hi</text>"##),
         ),
         (
+            "a huge fill",
+            // (No size: one with an artboard is cut to it.)
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1e308 5 L5 5 Z"/></svg>"#
+                .into(),
+        ),
+        (
             "numbers",
             svg(r##"<path d="M1e400 1e400 L-1e400 0 L NaN inf l 1e308 1e308 1e308 1e308"/>
                 <rect width="1e308" height="1e308" transform="scale(1e308)"/>
@@ -529,6 +535,315 @@ fn svgs_that_are_odd_or_broken_come_in_or_fail_cleanly() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Illustrator (PostScript)
+
+fn import_ai(bytes: Vec<u8>) {
+    let _ = ai::is_postscript(&bytes);
+    if let Ok(art) = ai::read(&bytes, "art") {
+        take_artwork(&art);
+    }
+}
+
+fn ai_file(body: &str) -> Vec<u8> {
+    format!(
+        "%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 0 0 200 200\n\
+         %%EndComments\n%%BeginProlog\n%%EndProlog\n%%BeginSetup\n%%EndSetup\n{body}\n\
+         %%PageTrailer\n%%Trailer\n%%EOF\n"
+    )
+    .into_bytes()
+}
+
+fn ai_corpus() -> Vec<(&'static str, Vec<u8>)> {
+    let layered = "%AI5_BeginLayer\n1 1 1 1 0 0 1 0 79 128 255 0 50 Lb\n(Layer 1) Ln\n0 A\n\
+        0 R 0 0 0 1 K 1 w [4 2]0 d\n10 10 m\n100 10 L\n100 100 50 150 10 100 C\n10 10 L\nb\n\
+        *u\n0 0.5 1 Xa\n20 20 m 80 20 L 80 80 L 20 20 L f\n30 30 m 40 30 L 40 40 L 30 30 L f\n*U\n\
+        q\n0 0 m 50 0 L 50 50 L h W n\n5 5 m 60 60 l S\nQ\n\
+        0 To\n1 0 0 1 20 150 0 Tp\nTP\n/_Helvetica 12 Tf\n(Two\\rlines) Tx\nTO\nLB\n%AI5_EndLayer--";
+    vec![
+        ("layered", ai_file(layered)),
+        ("nothing drawn", ai_file("")),
+        ("operators with nothing given", ai_file("m L C c v y V Y S s f F b B n N *u *U Lb Ln LB To Tp Tf Tx TO d w k K g G x X Xx XX Xa XA Bb BB p P Xy W h")),
+        ("huge and odd numbers", ai_file("1e308 -1e308 m 1e999 0 L nan inf L 1e-320 5 L S\n1e300 w [1e300 -5]1e300 d 0 0 m 5 5 L S")),
+        ("a huge fill", ai_file("0 0 m 1e308 5 L 5 5 L b")),
+        ("layers never ended", ai_file(&"1 1 1 1 Lb (deep) Ln 0 0 m 1 1 L S\n".repeat(3000))),
+        ("a mask last", ai_file("q\n5 5 m 60 60 l S\n5 5 m 60 5 L 60 60 L f\n0 To 1 0 0 1 9 5 0 Tp (in) Tx TO\n0 0 m 50 0 L 50 50 L h W n\nQ")),
+        ("clip groups never ended", ai_file(&"q 0 0 m 9 0 L 9 9 L h W n 1 1 m 50 5 L S\n".repeat(300))),
+        ("masks in masks", ai_file(&format!("{}{}", "q 1 1 m 50 5 L S\n".repeat(300), "0 0 m 9 0 L 9 9 L h W b Q\n".repeat(300)))),
+        ("a clip group its layers end in", ai_file(&"1 1 1 1 Lb (l) Ln q 0 0 m 9 0 L 9 9 L h W n LB 1 1 m 50 5 L S Q Q U\n".repeat(200))),
+        ("a compound mask never ended", ai_file(&"q *u 0 0 m 9 0 L 9 9 L h W n u 2 1 m 8 1 L 8 7 L h W n U 1 1 m 5 5 L S\n".repeat(300))),
+        ("masks with no shape", ai_file("W n q W n 5 5 m h W n 0 0 m 9 9 L W N H W N 1 1 m 5 5 L S Q 0 0 m 9 0 L 9 9 L h W n 1 1 m 5 5 L S")),
+        ("masks of odd numbers", ai_file("q 1e308 -1e308 m 1e300 0 L 0 1e308 L h W n 0 0 m 1e300 5 L S 0 0 m 60 5 L 5 5 L b 0 0 m 1e-300 0 L 0 1e-300 L h W b Q")),
+        ("a mask of many rings", ai_file(&format!("q *u {} *U 0 0 m 90 90 L S Q", "0 0 m 50 0 L 50 50 L 0 50 L h W n\n".repeat(1500)))),
+        ("compound never ended", ai_file(&"*u 0 0 m 1 1 L 1 0 L f\n".repeat(3000))),
+        ("text never ended", ai_file(&"0 To (a) Tx\n".repeat(3000))),
+        ("string never ended", ai_file("0 0 m 5 5 L S (((((((")),
+        ("a stack that only grows", ai_file(&"1 2 3 (x) [1 2] /n ".repeat(20_000))),
+        ("data counted past the end", ai_file("%%BeginData: 999999999 Binary Bytes\nxx\n0 0 m 5 5 L S")),
+        ("sections never ended", ai_file("0 0 m 5 5 L S\n%%BeginSetup\n0 0 m 9 9 L S")),
+        ("packed, but not", {
+            let mut b = ai_file("");
+            b.extend(b"%AI12_CompressedData not deflate at all");
+            b
+        }),
+        ("a zero-size page", b"%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 5 5 5 5\n%%EndComments\n3 3 m 3 3 L S 0 0 m 0 0 L f\n".to_vec()),
+        ("zero-size text and matrix", ai_file("0 To 0 0 0 0 0 0 0 Tp /_F 0 Tf (x) Tx TO 0 To 1 0 0 1 0 0 0 Tp /_F -5 Tf (x) Tx TO")),
+        ("binary", {
+            let mut b = b"%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n".to_vec();
+            b.extend((0u32..4000).map(|k| (k.wrapping_mul(2654435761) >> 13) as u8));
+            b
+        }),
+    ]
+}
+
+#[test]
+fn illustrator_files_that_are_odd_or_broken_come_in_or_fail_cleanly() {
+    for (name, bytes) in ai_corpus() {
+        survives(name, move || import_ai(bytes));
+    }
+    survives("empty", || import_ai(Vec::new()));
+    let whole = ai_corpus().remove(0).1;
+    for end in (0..whole.len()).step_by(3) {
+        let cut = whole[..end].to_vec();
+        survives(&format!("cut at {end}"), move || import_ai(cut));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Illustrator (its own data in the PDF kind of file)
+
+/// A file saved without its PDF copy: a page that says so, and `pieces` as Illustrator's data.
+fn own_data(pieces: Vec<Stream>) -> Vec<u8> {
+    let content = b"BT /F1 12 Tf 10 100 Td (This file was saved without PDF Content.) Tj ET";
+    let bytes = pdf(content, A4, 0, |_| {
+        dictionary! { "Font" => dictionary! { "F1" => dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        } } }
+    });
+    let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let mut private = dictionary! { "NumBlock" => pieces.len() as i64 };
+    for (k, piece) in pieces.into_iter().enumerate() {
+        let id = doc.add_object(piece);
+        private.set(format!("AIPrivateData{}", k + 1), id);
+    }
+    let page = doc.get_pages()[&1];
+    doc.get_dictionary_mut(page).unwrap().set(
+        "PieceInfo",
+        dictionary! { "Illustrator" => dictionary! { "Private" => private } },
+    );
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn own_file(data: Vec<u8>) -> Vec<u8> {
+    own_data(vec![Stream::new(dictionary! {}, data)])
+}
+
+/// A text document: one story of two lines in one frame.
+const TEXT_TREE: &[u8] = b" /0 << /5 << /0 [ << /0 << /6 << /1 12.0 >> >> >> ] >> \
+    /6 << /0 [ << /0 << /5 << /0 2 >> >> >> ] >> \
+    /8 << /0 [ << /0 << /0 [ 7770.0 8488.0 ] /1 << /0 [ 0 0 1 1 2 2 3 3 ] >> \
+    /2 << /0 0 /2 [ 1.0 0.0 0.0 1.0 56.0 -56.0 ] /6 [ 0.0 0.9 ] >> >> >> ] >> >> \
+    /1 << /1 [ << /0 << /0 (one\rtwo\r) /5 << /0 [ << /0 << /0 0 >> /1 8 >> ] >> \
+    /6 << /0 [ << /0 << /0 0 >> /1 4 >> << /0 << /0 << /5 0 /6 << /1 6.0 \
+    /53 << /0 << /0 1 /1 [ 1 0 0 1 ] >> >> >> >> >> /1 4 >> ] >> >> \
+    /1 << /0 [ << /0 0 >> ] /2 [ << /99 /PC /6 [ << /99 /F /10 0 /0 << /0 [ 7770.0 8488.0 ] >> \
+    /6 [ << /99 /R /1 [ 0 0 100 100 ] /6 [ \
+    << /99 /L /6 [ << /99 /S /15 << /0 4 >> /6 [ << /99 /G /1 [ 0 -10 20 3 ] /5 [ 1 2 3 4 ] >> ] >> ] >> \
+    << /99 /L /0 << /0 [ 0 14 ] >> /6 [ << /99 /S /15 << /0 4 >> /6 [ << /99 /G /1 [ 0 -10 20 3 ] \
+    /21 << /0 [ 1 2 3 4 ] /1 [ 0 5 10 15 20 ] >> >> ] >> ] >> ] >> ] >> ] >> ] >> >> ] >> ";
+
+fn ascii85(bytes: &[u8]) -> String {
+    let mut out = String::from("%");
+    for chunk in bytes.chunks(4) {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let mut n = u32::from_be_bytes(word);
+        let mut digits = [0u8; 5];
+        for d in digits.iter_mut().rev() {
+            *d = b'!' + (n % 85) as u8;
+            n /= 85;
+        }
+        out.extend(digits.iter().take(chunk.len() + 1).map(|d| char::from(*d)));
+    }
+    out + "~>"
+}
+
+/// An Illustrator file whose layer shows a frame of a text document, among other things only
+/// newer files have.
+fn with_text(tree: &[u8]) -> Vec<u8> {
+    format!(
+        "%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 24.0\n%%Canvassize: 16383\n\
+         %AI3_Cropmarks: 0 0 200 200\n%AI3_TemplateBox: 100.5 99.5 100.5 99.5\n\
+         %AI5_ArtSize: 14400 14400\n%AI24_LargeCanvasScale: 1\n%%EndComments\n%%BeginSetup\n\
+         /AI11TextDocument : /ASCII85Decode ,\n{}\n;\n%%EndSetup\n%AI5_BeginLayer\n\
+         1 1 1 1 0 0 1 0 79 128 255 0 50 0 Lb\n(Text) Ln\n0 A\n0 Xw\n1 Xw\nu\n0 Xw\n\
+         0 0 m 5 5 L S\nU\n/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n0 /StoryIndex ,\n;\n\
+         %_%%BeginData: 8\nXI\nabcde\n%_%%EndData\n%%BeginData: 6\nXI\nabcdefgh\n%%EndData\n\
+         %AI17_Begin_Content_if_version_gt:24 4\n(((\n%AI17_Alternate_Content\n9 9 m 5 5 L S\n\
+         %AI17_End_Versioned_Content\n/SymbolInstance :\n(S) /SymbolRef ,\n;\nLB\n%%Trailer\n",
+        ascii85(tree)
+    )
+    .into_bytes()
+}
+
+const OWN_PLAIN: &[u8] = include_bytes!("fixtures/illustrator-2026.ai");
+const OWN_PACKED: &[u8] = include_bytes!("fixtures/illustrator-2026-packed.ai");
+
+#[test]
+fn a_text_document_made_by_hand_is_read() {
+    // (So that the ones below, which are this one broken, get as far as it does.)
+    let art = pdf_import::read_artwork(&own_file(with_text(TEXT_TREE)), 1, "art").unwrap();
+    let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["one", "two"], "{art:?}");
+    assert_eq!(art.paths.len(), 1);
+    assert_eq!(art.skipped.values().sum::<usize>(), 3, "{:?}", art.skipped);
+}
+
+#[test]
+fn illustrators_own_data_that_is_odd_or_broken_comes_in_or_fails_cleanly() {
+    let packed = |filter: Object, data: &[u8]| {
+        own_data(vec![Stream::new(
+            dictionary! { "Filter" => filter },
+            data.to_vec(),
+        )])
+    };
+    let zeros = |mark: &str, n: usize| {
+        let mut b = mark.as_bytes().to_vec();
+        b.extend(vec![0; n]);
+        own_file(b)
+    };
+    let tree = |t: String| own_file(with_text(t.as_bytes()));
+    let nested = |open: &str, n: usize| format!("/0 {}", open.repeat(n));
+    let strikes = " /1 << /1 [ << /0 << /0 (abc) >> /1 << /0 [ << /0 0 >> ] /2 ";
+    for (name, bytes) in [
+        ("no pieces", own_data(Vec::new())),
+        ("an empty piece", own_file(Vec::new())),
+        (
+            "not flate",
+            packed("FlateDecode".into(), b"not deflate at all"),
+        ),
+        ("a filter of no kind", packed(5.into(), b"x")),
+        (
+            "filters in a row",
+            packed(
+                vec!["ASCII85Decode".into(), "FlateDecode".into()].into(),
+                b"x",
+            ),
+        ),
+        (
+            "not zstandard",
+            own_file(b"%AI24_ZStandard_Data nor this".to_vec()),
+        ),
+        (
+            "zstandard, but cut",
+            own_file(b"%AI24_ZStandard_Data(\xB5/\xFD\x00X".to_vec()),
+        ),
+        ("zstandard of nothing", zeros("%AI24_ZStandard_Data", 5000)),
+        (
+            "a window of terabytes",
+            own_file(b"%AI24_ZStandard_Data(\xB5/\xFD\x00\xFF\x01\0\0".to_vec()),
+        ),
+        ("zlib of nothing", zeros("%AI12_CompressedData", 5000)),
+        (
+            "nothing drawn",
+            own_file(b"%!PS-Adobe-3.0 \n%%EndComments\n%%Trailer\n".to_vec()),
+        ),
+        ("no text document", own_file(with_text(b""))),
+        ("a tree not closed", tree("/0 << /1 [ << /2 (abc".into())),
+        ("a deep tree", tree(nested("<< /0 ", 100_000))),
+        ("a deep list", tree(nested("[ ", 100_000))),
+        (
+            "strikes in strikes",
+            tree(format!("{strikes} {}", "[ << /99 /R /6 ".repeat(20))),
+        ),
+        (
+            "a style on itself",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("<< /6 << /1 12.0", "<< /5 0 /6 << /2 1"),
+            ),
+        ),
+        (
+            "numbers of any size",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("7770.0", "1e308")
+                    .replace("/1 4", "/1 -4e300"),
+            ),
+        ),
+        (
+            "text on a path",
+            tree(String::from_utf8_lossy(TEXT_TREE).replace("/2 << /0 0", "/2 << /0 2")),
+        ),
+        (
+            "text on a path of no length",
+            tree(
+                String::from_utf8_lossy(TEXT_TREE)
+                    .replace("/2 << /0 0", "/2 << /0 2")
+                    .replace("0 0 1 1 2 2 3 3", "5 5 5 5 5 5 5 5"),
+            ),
+        ),
+        (
+            "a frame shown over and over",
+            own_file(
+                String::from_utf8_lossy(&with_text(TEXT_TREE))
+                    .replace(
+                        "/SymbolInstance :",
+                        &"/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n0 /StoryIndex ,\n;\n"
+                            .repeat(5000),
+                    )
+                    .into_bytes(),
+            ),
+        ),
+        (
+            "frames of no story",
+            own_file(
+                String::from_utf8_lossy(&with_text(TEXT_TREE))
+                    .replace("0 /StoryIndex", "-1 /StoryIndex")
+                    .replace("0 /FreeUndo", "1e300 /FreeUndo")
+                    .into_bytes(),
+            ),
+        ),
+        (
+            "data that never ends",
+            own_file(
+                [
+                    &b"%!PS-Adobe-3.0 \n%%EndSetup\n0 0 m 5 5 L S\n"[..],
+                    &b"%%BeginData: 3\nXI\n".repeat(20_000),
+                ]
+                .concat(),
+            ),
+        ),
+    ] {
+        survives(name, move || import_pdf(bytes));
+    }
+    // The pieces cut short, packed and not.
+    for (name, whole) in [("packed", OWN_PACKED), ("plain", OWN_PLAIN)] {
+        let doc = lopdf::Document::load_mem(whole).unwrap();
+        let data: Vec<u8> = (7..)
+            .map_while(|k| {
+                Some(
+                    doc.get_object((k, 0))
+                        .ok()?
+                        .as_stream()
+                        .ok()?
+                        .content
+                        .clone(),
+                )
+            })
+            .flatten()
+            .collect();
+        assert!(data.len() > 5000, "{name}");
+        for end in (0..data.len()).step_by(data.len() / 40) {
+            let cut = own_file(data[..end].to_vec());
+            survives(&format!("{name} cut at {end}"), move || import_pdf(cut));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // DXF
 
 fn dxf_doc(entities: &str, blocks: &str) -> String {
@@ -537,6 +852,47 @@ fn dxf_doc(entities: &str, blocks: &str) -> String {
          0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n\
          0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
     )
+}
+
+/// A solid HATCH of a triangle with a corner near f64's limit.
+const HUGE_HATCH: &str = "0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n2\n72\n0\n73\n1\n93\n3\n\
+     10\n0\n20\n0\n10\n1e308\n20\n5\n10\n5\n20\n5\n";
+
+/// A copy of the block B at the origin.
+const BLOCK_COPY: &str = "0\nINSERT\n2\nB\n10\n0\n20\n0\n";
+
+/// A drawing of `copies` of a block B: a small line, then a curve of each kind, a text and
+/// copies of another block (one kept whole, one expanded), all with a number near f64's limit.
+fn huge_block(copies: &str) -> String {
+    dxf_doc(
+        copies,
+        "0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
+         0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n\
+         0\nLINE\n10\n0\n20\n0\n11\n1e308\n21\n5\n\
+         0\nCIRCLE\n10\n0\n20\n0\n40\n1e308\n\
+         0\nARC\n10\n1e308\n20\n0\n40\n5\n50\n0\n51\n90\n\
+         0\nELLIPSE\n10\n0\n20\n0\n11\n1e308\n21\n0\n40\n0.5\n41\n0\n42\n3\n\
+         0\nSPLINE\n71\n3\n72\n8\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n73\n4\n\
+         10\n0\n20\n0\n10\n1\n20\n1\n10\n1e308\n20\n0\n10\n3\n20\n1\n\
+         0\nTEXT\n10\n1\n20\n1\n40\n1e308\n1\nx\n\
+         0\nINSERT\n2\nC\n10\n1e308\n20\n0\n\
+         0\nINSERT\n2\nC\n10\n0\n20\n0\n41\n1e308\n42\n2\n0\nENDBLK\n\
+         0\nBLOCK\n2\nC\n10\n0\n20\n0\n0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDBLK\n",
+    )
+}
+
+/// A block B in metres whose line and circle, past the end of the numbers one way, are in a
+/// copy as far the other way: their x comes to NaN beside a y that is a number.
+fn nan_block() -> String {
+    dxf_doc(
+        BLOCK_COPY,
+        "0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
+         0\nINSERT\n2\nC\n10\n-1.7e308\n20\n0\n41\n2\n42\n2\n0\nENDBLK\n\
+         0\nBLOCK\n2\nC\n10\n0\n20\n0\n\
+         0\nLINE\n10\n1.7e308\n20\n0\n11\n1.7e308\n21\n5\n\
+         0\nCIRCLE\n10\n1.7e308\n20\n0\n40\n5\n0\nENDBLK\n",
+    )
+    .replace("$INSUNITS\n70\n4\n", "$INSUNITS\n70\n6\n")
 }
 
 fn dxf_corpus() -> Vec<(&'static str, String)> {
@@ -573,6 +929,26 @@ fn dxf_corpus() -> Vec<(&'static str, String)> {
                 "0\nBLOCK\n2\nB\n0\nLINE\n11\n1\n0\nENDBLK\n",
             ),
         ),
+        (
+            "a huge fill",
+            dxf_doc(HUGE_HATCH, ""),
+        ),
+        (
+            "a huge fill in a block",
+            dxf_doc(
+                "0\nINSERT\n2\nB\n10\n0\n20\n0\n",
+                &format!("0\nBLOCK\n2\nB\n{HUGE_HATCH}0\nENDBLK\n"),
+            ),
+        ),
+        ("huge curves in a block", huge_block(BLOCK_COPY)),
+        (
+            "huge block copies",
+            huge_block(
+                "0\nINSERT\n2\nB\n10\n1e308\n20\n0\n\
+                 0\nINSERT\n2\nB\n10\n0\n20\n0\n41\n1e308\n42\n1e308\n",
+            ),
+        ),
+        ("a block's curves come to NaN", nan_block()),
         (
             "blocks inserting each other",
             dxf_doc(
@@ -666,6 +1042,64 @@ fn dxfs_that_are_odd_or_broken_come_in_or_fail_cleanly() {
         let cut: String = whole.chars().take(end).collect();
         survives(&format!("cut at {end}"), move || import_dxf(cut));
     }
+}
+
+/// A fill whose outline can't all come in is left out and counted, whatever the file's kind;
+/// the one beside it comes in.
+#[test]
+fn a_fill_too_large_to_draw_is_left_out_and_counted() {
+    let options = vector::ImportOptions::default();
+    let ai = ai_file("0 0 m 1e308 5 L 5 5 L f 0 0 m 9 0 L 9 9 L f");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1e308 5 L5 5 Z"/>
+        <path d="M0 0 H9 V9 Z"/></svg>"#;
+    let small = HUGE_HATCH.replace("1e308", "9");
+    let dxf_file = dxf_doc(&format!("{HUGE_HATCH}{small}"), "");
+    let block = dxf_doc(
+        "0\nINSERT\n2\nB\n10\n0\n20\n0\n",
+        &format!("0\nBLOCK\n2\nB\n{HUGE_HATCH}{small}0\nENDBLK\n"),
+    );
+    for (what, import) in [
+        (
+            "ai",
+            vector::to_import(&ai::read(&ai, "art").unwrap(), &options),
+        ),
+        (
+            "svg",
+            vector::to_import(&svg_import::read(svg, "art").unwrap(), &options),
+        ),
+        ("dxf", dxf::read(&dxf_file, 1.0).unwrap()),
+        ("a block", dxf::read(&block, 1.0).unwrap()),
+    ] {
+        let report = dxf::add_to_document(&mut Document::new(), &import);
+        let left_out = report.skipped.get("fills too large to draw");
+        assert_eq!((report.fills, left_out), (1, Some(&1)), "{what}");
+    }
+}
+
+/// A block's curves out of range are left out and counted as the drawing's own are, and so
+/// are copies placed or scaled out of range. What is left saves and opens again.
+#[test]
+fn a_blocks_curves_too_large_to_draw_are_left_out_and_counted() {
+    let far = "0\nINSERT\n2\nB\n10\n1e308\n20\n0\n";
+    let big = "0\nINSERT\n2\nB\n10\n0\n20\n0\n41\n1e308\n42\n1e308\n";
+    let import = dxf::read(&huge_block(&format!("{BLOCK_COPY}{far}{big}")), 1.0).unwrap();
+    let mut doc = Document::new();
+    let report = dxf::add_to_document(&mut doc, &import);
+    let left_out = |what: &str| report.skipped.get(what).copied();
+    // Five kinds of curve, and a line from each copy of the other block.
+    assert_eq!(left_out("curves too large to draw"), Some(7));
+    assert_eq!(left_out("block copies too large to draw"), Some(2));
+    assert_eq!(report.copies, 1);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let (doc, _) = drift_io::load(&text).expect("it opens again");
+    let block = doc.block(doc.block_named("B").unwrap()).unwrap();
+    assert_eq!(block.items.len(), 1);
+    let nan = dxf::read(&nan_block(), 1.0).unwrap();
+    let report = dxf::add_to_document(&mut Document::new(), &nan);
+    let left_out = report.skipped.get("curves too large to draw");
+    assert_eq!(left_out, Some(&2));
+    // Scaled up past the end of the numbers, nothing is left to draw, and it still opens.
+    add(&import.scaled(1e300));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -825,6 +1259,25 @@ proptest! {
             pdf(&content, A4, 0, |_| dictionary! {})
         };
         survives(name, move || import_pdf(bytes));
+    }
+
+    #[test]
+    fn mutated_illustrator_file_never_panics(which in 0usize..64, edits in edits()) {
+        let corpus = ai_corpus();
+        let (name, bytes) = &corpus[which % corpus.len()];
+        let bytes = mutate(bytes.clone(), &edits);
+        survives(name, move || import_ai(bytes));
+    }
+
+    #[test]
+    fn mutated_own_data_never_panics(which in 0usize..4, edits in edits()) {
+        let bytes = match which {
+            0 => mutate(OWN_PLAIN.to_vec(), &edits),
+            1 => mutate(OWN_PACKED.to_vec(), &edits),
+            2 => own_file(mutate(with_text(TEXT_TREE), &edits)),
+            _ => own_file(with_text(&mutate(TEXT_TREE.to_vec(), &edits))),
+        };
+        survives("own data", move || import_pdf(bytes));
     }
 
     #[test]

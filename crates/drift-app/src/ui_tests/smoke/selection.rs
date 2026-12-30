@@ -824,6 +824,56 @@ fn smoke_selection_moves_follow_the_coordinate_base() {
     assert!(h.state().base_axes().is_none());
 }
 
+/// Move from a button, a menu or the palette follows the coordinate base just as G does: with
+/// another tool in hand, and with no pointer over the canvas since the base was set or cleared.
+#[test]
+fn smoke_selection_move_from_a_button_follows_the_coordinate_base() {
+    use crate::commands::Command;
+    use drift_edit::tools::ToolKind;
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    // (Clicked, so a hair off.)
+    let base = line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
+    let moved = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    let start = |h: &Harness<'_, DriftApp>| match h.state().drawing.editor.doc.shape(moved) {
+        Some(drift_core::Shape::Line { a, .. }) => a,
+        other => panic!("{other:?}"),
+    };
+    let ctx = h.ctx.clone();
+    h.hover_at(screen(&h, v(5.0, 10.0)));
+    h.run();
+    let ten_along_x = |h: &mut Harness<'_, DriftApp>| {
+        h.state_mut().drawing.editor.selection = [moved].into();
+        h.state_mut().run_command(&ctx, Command::Move);
+        h.key_press(Key::X);
+        h.run();
+        let [x, _] = h.state().tool.axis_dirs();
+        type_text(h, "10");
+        h.key_press(Key::Enter);
+        h.run();
+        x
+    };
+    // Another tool in hand as the button is pressed.
+    h.state_mut().drawing.editor.selection = [base].into();
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
+    h.state_mut().set_tool(ToolKind::Line);
+    h.run();
+    let x = ten_along_x(&mut h);
+    assert!(x.distance(v(0.8, 0.6)) < 1e-5, "{x}");
+    assert!(start(&h).distance(v(8.0, 6.0)) < 1e-5, "{}", start(&h));
+    // The base cleared, then set, and Move at once.
+    h.state_mut().drawing.editor.selection.clear();
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
+    assert!(h.state().base_axes().is_none());
+    assert_eq!(ten_along_x(&mut h), DVec2::X, "global again");
+    h.state_mut().drawing.editor.selection = [base].into();
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
+    let x = ten_along_x(&mut h);
+    assert!(x.distance(v(0.8, 0.6)) < 1e-5, "{x}");
+    assert!(start(&h).distance(v(26.0, 12.0)) < 1e-5, "{}", start(&h));
+}
+
 /// A block copy gives its own turn: turned, it slides along its own side.
 #[test]
 fn smoke_selection_a_turned_block_slides_along_its_own_side() {

@@ -127,18 +127,6 @@ impl Editor {
         items
     }
 
-    /// The handles of Bézier curves that leave or arrive at `anchor`.
-    fn handles_at(&self, anchor: EntityId) -> Vec<EntityId> {
-        self.doc
-            .iter()
-            .filter_map(|(_, e)| match e.kind {
-                EntityKind::Bezier { a, c1, .. } if a == anchor => Some(c1),
-                EntityKind::Bezier { c2, b, .. } if b == anchor => Some(c2),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// `ids` plus the handles of any anchors among them, so moving an anchor carries its
     /// handles with it (as in Illustrator).
     pub fn with_handles(&self, ids: &[EntityId]) -> Vec<EntityId> {
@@ -185,28 +173,25 @@ impl Editor {
         })
     }
 
-    /// Make an anchor between two curve handles smooth (its handles in line) or a corner.
+    /// Make an anchor smooth ([`smooth_relation`](Self::smooth_relation)) or a corner again:
+    /// between two pen curves, or between one and a line or an arc.
     pub fn toggle_smooth(&mut self, anchor: EntityId) -> Result<bool, String> {
-        if let Some(id) = self.smooth_at(anchor) {
+        let Some(c) = self.smooth_relation(anchor) else {
+            return Err("A smooth point needs a curve on each side".into());
+        };
+        if let Some(id) = self.existing_relation(&c) {
             self.doc.begin();
             self.doc.remove_constraint(id);
             self.commit("Corner point");
             return Ok(false);
         }
-        let handles = self.handles_at(anchor);
-        let [a, b] = handles[..] else {
-            return Err("A smooth point needs a curve on each side".into());
-        };
         self.doc.begin();
-        if let Err(e) = self.doc.add_constraint(Constraint::Smooth {
-            point: anchor,
-            a,
-            b,
-        }) {
+        if let Err(e) = self.doc.add_constraint(c) {
             self.doc.rollback();
             self.sync();
             return Err(e.to_string());
         }
+        self.turn_in_line(&c, Some(anchor));
         if !self.commit("Smooth point") {
             return Err("It can't be made smooth with its other relations".into());
         }

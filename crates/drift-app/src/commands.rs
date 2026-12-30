@@ -72,11 +72,15 @@ pub(crate) enum Command {
     Import,
     ExportPdf,
     ExportSvg,
+    ExportAi,
     ExportDxf,
     ExportProfiles,
     /// Keep a file of the drawing beside it for Blender to follow, or stop.
     BlenderLink,
+    /// Link the drawing, and start Blender with it.
+    OpenInBlender,
     ExportModelSvg,
+    ExportModelAi,
     ExportModelPdf,
     ExportPng,
     CopyPng,
@@ -87,6 +91,8 @@ pub(crate) enum Command {
     SelectOverlapping,
     Simplify,
     SimplifyOriginal,
+    /// Reduce the picked curves, or the whole drawing, to their outline.
+    ReduceToOutline,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -103,6 +109,8 @@ pub(crate) enum Command {
     SelectDimensionChain,
     /// A whole grid at once, from the spaces between its lines.
     GridSystem,
+    /// The picked lines made grid lines, named on from those there are.
+    MakeGridLines,
     /// On a sheet: the next clicks add a point to the picked dimension's chain.
     AddChainPoint,
     /// On a sheet: the next clicks take a point out of it.
@@ -115,6 +123,8 @@ pub(crate) enum Command {
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
     DistributeGap,
+    /// The handles at the picked joints moved until the curvature matches, once.
+    EvenCurvature,
     /// On a sheet: the picked views' and notes' edges or middles put in line.
     AlignOnSheet(AlignTo),
     /// On a sheet: the picked views and notes spaced evenly, across or down the page.
@@ -156,10 +166,15 @@ pub(crate) enum Command {
     ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
+    InsertPicture,
+    PinPicture,
+    UnpinPicture,
     /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
     LinkFile,
     /// The blocks that follow files, and how they stand.
     LinkedFiles,
+    /// Views of a 3D model drawn again from its changed file.
+    UpdateModelViews,
     /// The built-in block library written to a folder (#775).
     ExportLibrary,
     /// Walls along the picked curves.
@@ -172,7 +187,7 @@ pub(crate) enum Command {
     DetachOffset,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
-    /// Moves follow the picked line or block copy, or global coordinates.
+    /// X and Y follow the picked line or block copy, or global coordinates.
     CoordinateBase,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
@@ -262,6 +277,8 @@ pub(crate) enum ViewFlag {
     SheetGuides,
     AutoRelations,
     AutoMerge,
+    /// A click picks the whole chain a curve belongs to, not the curve alone (#924).
+    PickChains,
     /// Walls' centrelines shown.
     Centrelines,
 }
@@ -445,6 +462,10 @@ pub(crate) enum When {
     LockedOnSheet,
     ConvertibleGroup,
     Copies,
+    /// A picture picked that isn't pinned.
+    UnpinnedPicture,
+    /// A pinned picture picked.
+    PinnedPicture,
     /// Copies of one parametric block picked (and nothing else).
     TypedCopies,
     /// The drawing has a block with no copies.
@@ -467,6 +488,8 @@ pub(crate) enum When {
     Tracing,
     /// Three or more objects picked.
     Distributable,
+    /// A joint of a pen curve and another curve picked.
+    EvenJoint,
     /// Two or more views and notes picked on the sheet shown.
     AlignableOnSheet,
     /// Three or more of them.
@@ -489,6 +512,10 @@ pub(crate) enum When {
     JoinableCorners,
     /// One straight line or block copy picked, or one set as the coordinate base.
     CoordinateBase,
+    /// A line picked that could be a grid line: not a wall's, and not one already.
+    LinesForGrid,
+    /// The drawing has views of a 3D model that remember their file.
+    ModelViews,
     /// Two or more closed shapes picked. (Or things that can't be combined with them: it says
     /// why when it is run.)
     ClosedShapes,
@@ -536,6 +563,10 @@ impl When {
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
+            When::UnpinnedPicture | When::PinnedPicture => ed
+                .selected_underlay
+                .filter(|id| ed.is_placed_picture(*id))
+                .is_some_and(|id| ed.picture_pinned(id) == (self == When::PinnedPicture)),
             When::TypedCopies => ed.picked_parametric_block().is_some(),
             When::UnusedBlocks => !ed.unused_blocks().is_empty(),
             When::Clipboard if app.drawing.view.sheet_preview => {
@@ -556,6 +587,7 @@ impl When {
             When::OtherAngle => app.other_angle_picked(),
             When::SheetChain => app.sheet_chain_picked(),
             When::Distributable => app.can_distribute(),
+            When::EvenJoint => app.can_even_curvature(),
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
@@ -583,6 +615,10 @@ impl When {
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
             When::CoordinateBase => app.base_to_set().is_some() || app.base_axes().is_some(),
+            When::LinesForGrid => {
+                !app.drawing.view.sheet_preview && !ed.lines_for_grid().is_empty()
+            }
+            When::ModelViews => app.has_model_views(),
             When::ClosedShapes => app.can_combine() != Err(drift_edit::combine::NoCombine::Few),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
@@ -613,6 +649,8 @@ impl When {
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
+            When::UnpinnedPicture => "Pick a picture that isn't pinned",
+            When::PinnedPicture => "Pick a pinned picture",
             When::TypedCopies => "Pick copies of one parametric block",
             When::UnusedBlocks => "Every block in the drawing is in use",
             When::Clipboard => "Nothing copied yet",
@@ -627,6 +665,7 @@ impl When {
             When::OtherAngle => "Pick one angle by three points that no formula sets",
             When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
+            When::EvenJoint => "Pick a point where a pen curve meets another curve",
             When::AlignableOnSheet => "Pick two or more views, notes or tables on a sheet",
             When::SpaceableOnSheet => "Pick three or more views, notes or tables on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
@@ -638,6 +677,11 @@ impl When {
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
             When::CoordinateBase => "Pick one straight line or block copy",
+            When::LinesForGrid => "Pick some lines first",
+            When::ModelViews => {
+                "The drawing has no views of a 3D model (they are in Preferences \u{2192} \
+                 Experimental)"
+            }
             When::ClosedShapes => "Pick two or more closed shapes",
             When::WeldToActive => "Pick two or more points, the one to weld to last",
             When::WeldPoints => "Pick two or more points",
@@ -1280,6 +1324,17 @@ fn table() -> Vec<Spec> {
         )
         .menu("SVG…"),
         Spec::new(
+            "file.export_ai",
+            C::File,
+            K::ExportAi,
+            "Export Illustrator…",
+            "The sheets you choose, an Adobe Illustrator file each (or, with no sheets, the \
+             drawing at true size): the drawing's layers as Illustrator's layers, with paths \
+             and text to edit there",
+        )
+        .menu("Illustrator…")
+        .words("ai adobe illustrator layers vector"),
+        Spec::new(
             "file.export_dxf",
             C::File,
             K::ExportDxf,
@@ -1301,6 +1356,16 @@ fn table() -> Vec<Spec> {
         )
         .menu("Model as SVG…"),
         Spec::new(
+            "file.export_model_ai",
+            C::File,
+            K::ExportModelAi,
+            "Export model as Illustrator…",
+            "The selection (or everything that prints) at true size as an Adobe Illustrator \
+             file, a layer for each of the drawing's",
+        )
+        .menu("Model as Illustrator…")
+        .words("ai adobe illustrator layers vector"),
+        Spec::new(
             "file.export_model_pdf",
             C::File,
             K::ExportModelPdf,
@@ -1320,12 +1385,23 @@ fn table() -> Vec<Spec> {
         .aliases(&["PNGOUT"])
         .words("png image picture raster transparent canva slides"),
         Spec::new(
+            "file.open_in_blender",
+            C::File,
+            K::OpenInBlender,
+            "Open in Blender",
+            "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
+             work: the .blend you left it in, once there is one. Drift's add-on for Blender is \
+             installed from here, after asking",
+        )
+        .when(When::Desktop)
+        .words("start launch blender 3d walls add-on"),
+        Spec::new(
             "file.blender_link",
             C::File,
             K::BlenderLink,
             "Link to Blender",
             "Keep a file of the drawing beside it, with its curves, blocks and walls, for the \
-             Drift Profiles add-on: Blender follows the drawing as you work. Again to stop",
+             Drift add-on: Blender follows the drawing as you work. Again to stop",
         )
         .when(When::Desktop)
         .words("live link blender 3d walls add-on"),
@@ -1334,7 +1410,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportProfiles,
             "Export Blender profiles…",
-            "The blocks marked as Blender profiles, for the Drift Profiles add-on (they are kept \
+            "The blocks marked as Blender profiles, for the Drift add-on (they are kept \
              beside the drawing too)",
         )
         .menu("Blender profiles…"),
@@ -1837,6 +1913,37 @@ fn table() -> Vec<Spec> {
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
         Spec::new(
+            "file.insert_picture",
+            C::File,
+            K::InsertPicture,
+            "Insert picture…",
+            "Place a PNG or JPEG picture on the drawing: click a corner, then the opposite one \
+             or type its width; Enter takes the size the file says",
+        )
+        .aliases(&["IMAGEATTACH", "IMAGE"])
+        .words("image photo png jpeg jpg raster bitmap logo place attach scan"),
+        Spec::new(
+            "modify.pin_picture",
+            C::Modify,
+            K::PinPicture,
+            "Pin picture",
+            "Hold the picked picture where it is: a click still picks it, but it can't be moved, \
+             turned, scaled, cropped or deleted, and a drag over it starts a selection box",
+        )
+        .when(When::UnpinnedPicture)
+        .aliases(&["PIN", "PN"])
+        .words("lock hold fix background image photo"),
+        Spec::new(
+            "modify.unpin_picture",
+            C::Modify,
+            K::UnpinPicture,
+            "Unpin picture",
+            "Let the picked picture move again",
+        )
+        .when(When::PinnedPicture)
+        .aliases(&["UNPIN", "UP"])
+        .words("unlock release free image photo"),
+        Spec::new(
             "file.link_file",
             C::File,
             K::LinkFile,
@@ -1857,6 +1964,16 @@ fn table() -> Vec<Spec> {
         .aliases(&["XREF", "XR", "EXTERNALREFERENCES", "ER"])
         .words("xref external reference manager links relink reload bind detach missing"),
         Spec::new(
+            "file.update_model_views",
+            C::File,
+            K::UpdateModelViews,
+            "Update 3D views…",
+            "Draw the views of a 3D model again from its changed file, in place: dimensions and \
+             notes stay on what is still there, and what can't be kept is named first",
+        )
+        .words("model obj stl refresh reload changed file view section redraw blender")
+        .when(When::ModelViews),
+        Spec::new(
             "file.export_library",
             C::File,
             K::ExportLibrary,
@@ -1870,8 +1987,8 @@ fn table() -> Vec<Spec> {
             C::Edit,
             K::CoordinateBase,
             "Set as coordinate base",
-            "Moves follow the picked line or block copy until this is cleared: X goes along it, \
-             Y square to it.",
+            "Moves and drawing follow the picked line or block copy until this is cleared: X goes \
+             along it, Y square to it.",
         )
         .keys(const { &[shift(Key::B)] })
         .guard(Guard::Idle)
@@ -1888,6 +2005,18 @@ fn table() -> Vec<Spec> {
         .keys(const { &[cmd(Key::A)] })
         .in_grab()
         .aliases(&["ALL"]),
+        Spec::new(
+            "edit.pick_chains",
+            C::Edit,
+            K::Toggle(ViewFlag::PickChains),
+            "Click picks whole chain",
+            "A click takes all the curves joined end to end with the one under the pointer, not \
+             that curve alone. Tab takes the other for one click",
+        )
+        .keys(const { &[shift_alt(Key::C)] })
+        .guard(Guard::Idle)
+        .when(When::Model)
+        .words("single curve select joined connected direct selection group loop"),
         Spec::new(
             "edit.select_overlapping",
             C::Edit,
@@ -1916,6 +2045,19 @@ fn table() -> Vec<Spec> {
              so every difference can be seen. It shows until the drawing changes again",
         )
         .words("simplify before compare difference overlay ghost changed"),
+        Spec::new(
+            "edit.reduce_to_outline",
+            C::Edit,
+            K::ReduceToOutline,
+            "Reduce to outline",
+            "Leave the picked curves, or the whole drawing if nothing is picked, as their \
+             silhouette and the lines between their large parts: for a thing drawn in more \
+             detail than a block wants (every rib of a shade, a mesh). Small and thin closed \
+             areas become one with their neighbours and loose strokes go. It removes drawn \
+             detail; one undo step. Simplify first, so that outlines are closed",
+        )
+        .aliases(&["OUTLINE"])
+        .words("silhouette simplify block detail ribs texture manufacturer clean fewer lines"),
         Spec::new(
             "edit.select_similar",
             C::Edit,
@@ -2299,7 +2441,8 @@ fn table() -> Vec<Spec> {
             C::View,
             K::Toggle(ViewFlag::Combs),
             "Curvature combs",
-            "Curvature combs on curves",
+            "Quills on the outside of picked curves' bends, as long as the curve is tight, a \
+             ring where it bends the other way, and how smoothly curves meet (G0 to G3)",
         ),
         Spec::new(
             "view.crops",
@@ -2841,6 +2984,17 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::WeldPoints)
         .words("merge join points vertices collapse average centre center"),
+        Spec::new(
+            "modify.even_curvature",
+            C::Modify,
+            K::EvenCurvature,
+            "Even curvature",
+            "Move the handles where the picked curves meet until the curvature matches (G2). \
+             Nothing is stored.",
+        )
+        .guard(Guard::Idle)
+        .when(When::EvenJoint)
+        .words("continuity g2 smooth pen curve comb handle fair"),
         // Annotate.
         tool("annotate.dimension", C::Annotate, ToolKind::Dimension)
             .keys(const { &[plain(Key::D)] })
@@ -2876,6 +3030,15 @@ fn table() -> Vec<Spec> {
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        Spec::new(
+            "annotate.make_grid_lines",
+            C::Annotate,
+            K::MakeGridLines,
+            "Make grid lines",
+            "Name the picked lines: each becomes a center line with its name in a bubble",
+        )
+        .when(When::LinesForGrid)
+        .words("grid line convert picked column axis bubble name"),
         Spec::new(
             "annotate.grid_system",
             C::Annotate,
@@ -3227,7 +3390,8 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "X / Y",
-                "Lock the segment to the X or Y axis (press again to unlock)",
+                "Lock the segment to the X or Y axis, or along or square to the coordinate base (press \
+                 again to unlock)",
             ),
             ("0–9 . - (", "Start typing a value"),
             (
@@ -3271,13 +3435,13 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Tab",
-                "Highlight the chain under the pointer (click to pick it), or with Click picks \
-                 on Whole chain, the one curve; with nothing under the pointer, widen the \
+                "Highlight the chain under the pointer (click to pick it), or with clicks \
+                 picking the whole chain, the one curve; with nothing under the pointer, widen the \
                  selection to whole chains",
             ),
             (
                 "Double-click a curve",
-                "With Click picks on Whole chain (Preferences → Editing): pick that curve alone",
+                "With clicks picking the whole chain: pick that curve alone",
             ),
             ("Click near a line's middle", "Pick its midpoint"),
             ("Arrow keys", "Nudge one grid step; Shift+arrow, ten"),

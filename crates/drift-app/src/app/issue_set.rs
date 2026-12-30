@@ -7,7 +7,7 @@ use drift_core::{Sheet, SheetId};
 use drift_draft::page::Drawing;
 use eframe::egui;
 
-use crate::app::sheets_ui::{Output, PDF_FILE, SVG_FILE};
+use crate::app::sheets_ui::{AI_FILE, Output, PDF_FILE, SVG_FILE};
 use crate::sheet_notes::SheetFields;
 use crate::*;
 
@@ -180,21 +180,43 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let names = file_names(doc, &doc.project().file_names, sheets);
         let pages = self.pages_of(painter, sheets);
-        let made = names.into_iter().zip(pages);
-        made.map(|(name, page)| match kind {
-            Output::Svg => (
-                format!("{name}.svg"),
-                drift_io::svg::write(&page).into_bytes(),
-            ),
-            Output::Pdf | Output::Print => {
-                let title = page
-                    .sheet
-                    .as_ref()
-                    .map_or(String::new(), |s| s.title.clone());
-                (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
-            }
-        })
-        .collect()
+        let several = pages.len() > 1;
+        let mut said = Vec::new();
+        let mut files = Vec::new();
+        for (name, page) in names.into_iter().zip(pages) {
+            files.push(match kind {
+                Output::Svg => (
+                    format!("{name}.svg"),
+                    drift_io::svg::write(&page).into_bytes(),
+                ),
+                Output::Ai => match drift_io::ai::write(&page) {
+                    Ok((bytes, note)) => {
+                        let of = |note| match several {
+                            true => format!("{name}: {note}"),
+                            false => note,
+                        };
+                        said.extend(note.map(of));
+                        (format!("{name}.ai"), bytes)
+                    }
+                    Err(e) => {
+                        said.push(format!("Couldn't export {name}: {e}"));
+                        continue;
+                    }
+                },
+                Output::Pdf | Output::Print => {
+                    let title = page
+                        .sheet
+                        .as_ref()
+                        .map_or(String::new(), |s| s.title.clone());
+                    (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
+                }
+            });
+        }
+        self.export_note = (!said.is_empty()).then(|| said.join(". "));
+        if files.is_empty() && self.export_note.is_some() {
+            self.status_next = self.export_note.take();
+        }
+        files
     }
 
     /// Export the sheets ticked, a file each: one is saved as any export is, several go in a
@@ -202,10 +224,10 @@ impl DriftApp {
     pub(crate) fn export_set(&mut self, painter: &egui::Painter, kind: Output) {
         let sheets = self.chosen_sheets();
         let mut files = self.sheet_files(painter, &sheets, kind);
-        let file = if kind == Output::Svg {
-            SVG_FILE
-        } else {
-            PDF_FILE
+        let file = match kind {
+            Output::Svg => SVG_FILE,
+            Output::Ai => AI_FILE,
+            Output::Pdf | Output::Print => PDF_FILE,
         };
         if files.len() < 2 {
             if let Some((name, bytes)) = files.pop() {
@@ -259,6 +281,7 @@ impl DriftApp {
         else {
             return;
         };
+        let note = self.export_note.take();
         let all = files.len();
         let mut failed: Vec<(&str, std::io::Error)> = Vec::new();
         let mut written = Vec::new();
@@ -291,6 +314,10 @@ impl DriftApp {
                     "Exported {written} of {all} files: {name}{more} could not be written ({e})"
                 )
             }
+        };
+        let said = match note {
+            Some(note) => format!("{said}. {note}"),
+            None => said,
         };
         self.set_status(said, !failed.is_empty(), now);
         self.block_folders.rescan();
@@ -343,7 +370,10 @@ impl DriftApp {
         match choice {
             #[cfg(not(target_arch = "wasm32"))]
             Some(true) => self.write_file_set(ctx.input(|i| i.time)),
-            Some(_) => self.file_set = None,
+            Some(_) => {
+                self.file_set = None;
+                self.export_note = None;
+            }
             None => {}
         }
     }

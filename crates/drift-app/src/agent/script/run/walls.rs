@@ -439,6 +439,7 @@ impl Runner<'_> {
             .thickness_expr
             .clone()
             .map_or(json!(record.thickness), Value::from);
+        let height = record.height.clone();
         let u = (ends[1] - ends[0]).normalize_or_zero();
         let at = (to - ends[0]).dot(u);
         let len = ends[0].distance(ends[1]);
@@ -453,6 +454,10 @@ impl Runner<'_> {
         };
         let with = self.walls_to_match(Some(face.wall));
         let v = self.wall_with(points, false, t, side, with)?;
+        if let Some(h) = height {
+            let h = h.expr.map_or(json!(h.value), Value::from);
+            self.exec("set_walls", json!({ "ids": [v["id"]], "height": h }))?;
+        }
         extra.push(wid(&v["id"])?);
         Ok(())
     }
@@ -645,19 +650,17 @@ impl Runner<'_> {
     }
 
     /// Add a dimension, unless the walls beside it hold that size already.
-    fn dim_unless_held(&mut self, ln: usize, name: &str, d: Value) -> R<()> {
-        match self.dims(vec![d]) {
-            Ok(_) => Ok(()),
-            Err(e) if e.contains("already defined") => {
-                self.calls.pop();
-                self.skipped.push(json!({
-                    "line": ln,
-                    "why": format!("a size of {name} already follows from the walls it shares"),
-                }));
-                Ok(())
-            }
-            Err(e) => Err(e),
+    fn dim_unless_held(&mut self, ln: usize, name: &str, mut d: Value) -> R<()> {
+        // (Asked of the tool, so that a replay of its calls has the same ids.)
+        d["if_free"] = json!(true);
+        let v = self.dims(vec![d])?;
+        if v["already_held"].is_array() {
+            self.skipped.push(json!({
+                "line": ln,
+                "why": format!("a size of {name} already follows from the walls it shares"),
+            }));
         }
+        Ok(())
     }
 
     /// The three walls of a room against one drawn with lines, which can't hold them.

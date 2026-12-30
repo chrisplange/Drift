@@ -1416,6 +1416,7 @@ impl DriftApp {
         let underlays = self.drawing.editor.underlay_items(view, dark);
         let stacked = self.drawing.editor.doc.rules().stacked_fills;
         let pictures = self.drawing.editor.underlay_pictures();
+        let pictures = self.fade_traced(pictures);
         let mut items = Vec::new();
         if self.show_dimensions {
             items.extend(crate::notes::centre_items(
@@ -1451,6 +1452,10 @@ impl DriftApp {
         let top = self.drawing.sketch_items.top();
         items.extend_from_slice(&self.drawing.sketch_items.lists()[top]);
         items.extend(lit);
+        // The picked picture's outline, over the drawing.
+        items.extend(self.drawing.editor.picked_picture_outline());
+        // A trace being looked at, over its picture.
+        items.extend(self.trace_preview());
         // Without a stack, but with curves tucked under copies' fills (their list before
         // the top one): drawn as groups, to put those between the sketch's fills and the
         // copies'.
@@ -1676,6 +1681,13 @@ impl DriftApp {
                 };
                 let comb = d.editor.curvature_combs_of(&curves, &view);
                 overlay::curvature_comb(&painter, &map, &comb, dark);
+                let joints: Vec<_> = d
+                    .pick_memo
+                    .meetings(&d.editor)
+                    .iter()
+                    .filter_map(|m| d.editor.joint(m))
+                    .collect();
+                overlay::continuity_tags(&painter, &map, &joints, dark);
             }
         }
         self.paint_tool_overlay(&painter, &map, &colors);
@@ -3122,12 +3134,12 @@ impl DriftApp {
             overlay::local_axes(painter, map, at, self.tool.axis_dirs(), Ok(locked));
         }
         // The coordinate base's stay on what was picked for it, dim while X and Y don't follow
-        // it: with a drawing tool in hand, or a move locked to a line rested on.
+        // it: with a tool in hand that has no use for it, or a move locked to a line rested on.
         if let Some(base) = self.drawing.coordinate_base
             && let (Some(at), Some(dirs)) = (base.at(ed), base.axes(ed))
         {
             let lock = self.tool.axis_lock().map(|(_, axis)| axis);
-            let followed = self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none();
+            let followed = self.tool.follows_base();
             let look = if followed { Ok(lock) } else { Err(()) };
             overlay::local_axes(painter, map, at, dirs, look);
             overlay::base_centre(painter, map, at, dark, followed);

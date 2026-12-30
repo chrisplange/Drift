@@ -3,7 +3,7 @@
 //! are exact (true arcs, clipped hatch lines); dimensions and notes are drawn by the same code
 //! as on screen, through a [`Recorder`](crate::annotations::Recorder).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::{
     Bounds, DVec2, EntityId, FillKind, LayerId, LayerLook, LeftOut, LineKind, LineType, PlacedView,
@@ -11,8 +11,8 @@ use drift_core::{
 };
 use drift_draft::Placement;
 use drift_draft::page::{
-    Align, CAP_HEIGHT, Drawing, HATCH_LIMIT, HatchPrim, Item, LIGHT_FILL, LayerInfo, Pen, Prim,
-    on_paper,
+    Align, CAP_HEIGHT, Drawing, Group, HATCH_LIMIT, HatchPrim, Item, LIGHT_FILL, LayerInfo, Pen,
+    Prim, on_paper,
 };
 use drift_render::Camera;
 use eframe::egui::{self, Color32, Pos2};
@@ -79,6 +79,8 @@ struct Space<'a> {
     round: bool,
     /// Grid lines that end short of where they do, at a bubble inside the view's crop.
     grids: Option<&'a BTreeMap<EntityId, Shape>>,
+    /// Which of its groups, and which copy of a block, what is drawn is part of.
+    groups: Option<&'a Groups>,
     /// How the view has some layers look (`None`: every one as it is).
     looks: Option<&'a Looks>,
     /// Whether fills and hatches, and the model's text, are drawn.
@@ -91,6 +93,65 @@ struct Space<'a> {
     /// What is on layers of its own, for sheets' views to draw themselves (DWG and DXF R2018).
     #[cfg(feature = "dwg")]
     apart: Option<&'a cad_sheets::Apart>,
+}
+
+/// The drawing's groups and its copies of blocks, by what is in them.
+#[derive(Debug, Default)]
+struct Groups {
+    curves: HashMap<EntityId, Group>,
+    fills: HashMap<drift_core::FillId, Group>,
+    copies: HashMap<drift_core::InstanceId, Group>,
+}
+
+impl Groups {
+    fn of(ed: &Editor) -> Self {
+        let doc = &ed.doc;
+        let copies = doc
+            .instances()
+            .filter_map(|(id, copy)| {
+                let name = block_def_name(doc.block(copy.block)?, copy.set);
+                Some((id, Group::new(&name)))
+            })
+            .collect();
+        let index = doc.group_index();
+        if index.is_empty() {
+            return Self {
+                copies,
+                ..Self::default()
+            };
+        }
+        // An array's copy of a group is a group at each place.
+        let mut at: HashMap<(Option<(drift_core::ArrayId, u32)>, drift_core::GroupId), Group> =
+            HashMap::new();
+        let mut of = |place, id| {
+            let name = || Group::new(doc.group(id).map_or("", |g| &g.name));
+            at.entry((place, id)).or_insert_with(name).clone()
+        };
+        let mut curves: HashMap<EntityId, Group> =
+            index.iter().map(|(e, id)| (*e, of(None, *id))).collect();
+        for (array, a) in doc.arrays() {
+            for ((place, source), made) in &a.made.curves {
+                if let Some(id) = index.get(source) {
+                    curves.insert(*made, of(Some((array, *place)), *id));
+                }
+            }
+        }
+        // A shape's fill goes with its outline, when all of that is in one group.
+        let fills = doc
+            .fills()
+            .filter_map(|(id, _)| {
+                let outline = ed.shape_outline(id)?;
+                let group = curves.get(outline.first()?)?;
+                let whole = |c| curves.get(c).is_some_and(|g| g.is(group));
+                outline.iter().all(whole).then(|| (id, group.clone()))
+            })
+            .collect();
+        Self {
+            curves,
+            fills,
+            copies,
+        }
+    }
 }
 
 /// The layers a view has look otherwise than they do, as they look in it.
@@ -131,13 +192,16 @@ pub struct Scope {
     pub fills: BTreeSet<drift_core::FillId>,
     pub dimensions: BTreeSet<drift_core::ConstraintId>,
     pub annotations: BTreeSet<drift_core::AnnotationId>,
+    /// The fills of joined walls only some of which are picked: drawn without the rest's part.
+    pub cut: BTreeSet<drift_core::FillId>,
 }
 
 impl Scope {
     /// The editor's pick, with `dimension` (the app's picked one); `None` when nothing is
     /// picked.
     pub fn of_selection(ed: &Editor, dimension: Option<drift_core::ConstraintId>) -> Option<Scope> {
-        let scope = Scope {
+        let mut scope = Scope {
+            cut: BTreeSet::new(),
             entities: ed
                 .doc
                 .defining_points(ed.selection.iter().copied())
@@ -162,6 +226,7 @@ impl Scope {
                 .collect(),
             annotations: ed.picked_notes().into_iter().collect(),
         };
+        scope.take_walls(ed);
         let empty = scope.entities.is_empty()
             && scope.instances.is_empty()
             && scope.texts.is_empty()
@@ -169,6 +234,46 @@ impl Scope {
             && scope.dimensions.is_empty()
             && scope.annotations.is_empty();
         (!empty).then_some(scope)
+    }
+
+    /// What the picked walls are drawn as: a wall is picked by its centreline, which doesn't
+    /// print, so its faces, its openings' symbols and its fill are taken with it. Walls joined
+    /// to it that aren't picked keep their part of a shared fill out.
+    fn take_walls(&mut self, ed: &Editor) {
+        let doc = &ed.doc;
+        let walls = ed.selected_walls();
+        if walls.is_empty() {
+            return;
+        }
+        for wall in walls.iter().filter_map(|id| doc.wall(*id)) {
+            self.entities.extend(wall.made.entities());
+        }
+        for (_, o) in doc.openings().filter(|(_, o)| walls.contains(&o.wall)) {
+            self.entities.extend(o.made.entities());
+        }
+        for fill in doc.walls().flat_map(|(_, w)| w.made.fills.values()) {
+            let Some((outer, holes)) = doc.poche_outline(*fill) else {
+                continue;
+            };
+            let paths = std::iter::once(&outer).chain(&holes);
+            let curves = paths.filter_map(|p| doc.path(*p)).flat_map(|p| &p.curves);
+            let (mut some, mut all) = (false, true);
+            for c in curves {
+                let is = self.entities.contains(c);
+                some |= is;
+                all &= is;
+            }
+            if some && all {
+                self.fills.insert(*fill);
+            } else if some {
+                self.cut.insert(*fill);
+            }
+        }
+    }
+
+    /// Whether fill `id` is drawn, whole or in part.
+    fn fill(&self, id: drift_core::FillId) -> bool {
+        self.fills.contains(&id) || self.cut.contains(&id)
     }
 
     /// Whether a dimension or annotation on `entities` is drawn: it is picked, or on picked
@@ -255,6 +360,15 @@ impl Space<'_> {
         name
     }
 
+    /// What was drawn from item `from` on is in the group `of` finds it.
+    fn together(&self, d: &mut Drawing, from: usize, of: impl Fn(&Groups) -> Option<&Group>) {
+        if let Some(group) = self.groups.and_then(of) {
+            for it in d.items.iter_mut().skip(from) {
+                it.group = Some(group.clone());
+            }
+        }
+    }
+
     /// How the view has something look, by `of` what it is.
     fn thing(&self, of: impl Fn(&ThingLooks) -> Option<&LayerLook>) -> Option<&LayerLook> {
         self.thing_looks.and_then(of)
@@ -281,6 +395,8 @@ fn item(layer: &str, pen: Pen, prim: Prim, clip: Option<Bounds>) -> Item {
         pen,
         prim,
         clip,
+        hatch: false,
+        group: None,
     }
 }
 
@@ -333,7 +449,9 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
         let pen = s.on_layer(e.layer, pen_for(e.style, e.appearance, layer));
         let pen = restyled(s.thing(|l| l.entities.get(&id)), pen);
         let on = s.layer_name(e.layer, &layer.name, |o| o.entities.contains(&id));
+        let from = d.items.len();
         d.items.push(item(on, pen, prim, s.clip));
+        s.together(d, from, |g| g.curves.get(&id));
     }
 }
 
@@ -584,7 +702,10 @@ fn block_symbol(
         mirror: false,
     };
     let pen = pen_for(LineKind::Solid, Default::default(), on);
-    one.items.push(item(ANNOTATION_LAYER, pen, insert, None));
+    one.items.push(Item {
+        group: Some(Group::new(&block_def_name(b, set))),
+        ..item(ANNOTATION_LAYER, pen, insert, None)
+    });
     let placed = one.exploded().into_owned().items;
     d.items
         .extend(placed.into_iter().filter(|i| prim_is_finite(&i.prim)));
@@ -696,6 +817,7 @@ fn copy_curves(
     let Some((items, _)) = ed.doc.drawn_block(copy) else {
         return;
     };
+    let from = d.items.len();
     // (Each curve is placed only if it is drawn now: copies with curves under their fills
     // are gone through twice.)
     for it in items {
@@ -722,6 +844,7 @@ fn copy_curves(
             }
         }
     }
+    s.together(d, from, |g| g.copies.get(&id));
 }
 
 /// The curves under copies' fills, before those fills are drawn (copies written as inserts
@@ -753,9 +876,57 @@ fn under_curves(
     }
 }
 
+/// The pictures of `underlays` as printed (#755): those placed on a layer that prints, where
+/// they are in its stack, cut to their crop and as strong as they show. An underlay beneath
+/// the drawing is a reference to trace over, and never prints; nor does a picture go into a
+/// CAD file (which would keep it as a file beside it) or an export of what is picked.
+fn pictures(
+    ed: &Editor,
+    s: &Space,
+    underlays: impl IntoIterator<Item = drift_core::UnderlayId>,
+    d: &mut Drawing,
+) {
+    if s.cad || s.inserts || s.only.is_some() {
+        return;
+    }
+    for id in underlays {
+        let Some(u) = ed.doc.underlay(id).filter(|u| u.visible) else {
+            continue;
+        };
+        let Some((on, layer)) = u.layer.and_then(|l| Some((l, ed.doc.layer(l)?))) else {
+            continue;
+        };
+        if !s.draws(on, layer) {
+            continue;
+        }
+        let to = |p: DVec2| s.at(u.to_world(p));
+        for image in u.images.iter() {
+            let shown = image.shown(u.crop);
+            if shown.is_empty() {
+                continue;
+            }
+            let at = to(image.at);
+            let picture = drift_draft::page::PicturePrim {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba.clone(),
+                jpeg: image.jpeg.clone(),
+                at,
+                across: to(image.at + image.across) - at,
+                down: to(image.at + image.down) - at,
+                region: u.crop.map(|_| shown.into_iter().map(to).collect()),
+                opacity: u.opacity,
+            };
+            let prim = Prim::Picture(Box::new(picture));
+            d.items
+                .push(item(&layer.name, Pen::new(HAIRLINE), prim, s.clip));
+        }
+    }
+}
+
 /// The drawing in its stack (see [`drift_edit::stack`]), as the canvas draws it: layer by layer,
-/// each fill drawn with its outline over what is beneath it, and each layer's text and
-/// copies of blocks at its top. (Underlays' pictures never print.)
+/// each fill drawn with its outline over what is beneath it, its placed pictures where they
+/// are among them, and each layer's text and copies of blocks at its top.
 fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) {
     use drift_edit::stack::FillRef;
     let stack = ed.stack();
@@ -768,7 +939,7 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
     for (k, g) in stack.groups.iter().enumerate() {
         match g.fill {
             Some(FillRef::Fill(id)) => {
-                if s.only.is_none_or(|o| o.fills.contains(&id))
+                if s.only.is_none_or(|o| o.fill(id))
                     && let (Some(f), Some(shape)) = (ed.doc.fill(id), shapes.get(&id))
                 {
                     own_fill(ed, patterns, s, (id, f), &shape.region, d);
@@ -784,10 +955,15 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
                 {
                     let c = &copy_fills[at];
                     let look = s.thing(|l| l.copies.get(&instance));
+                    let from = d.items.len();
                     fill(ed, patterns, s, (&c.fill, look), &c.region, d);
+                    s.together(d, from, |g| g.copies.get(&instance));
                 }
             }
             None => {}
+        }
+        if g.layer.is_some() {
+            pictures(ed, s, g.pictures.iter().copied(), d);
         }
         under_curves(ed, s, g.under.iter().copied(), d);
         for id in &g.curves {
@@ -897,7 +1073,7 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
     // fills between the two.
     for id in order
         .iter()
-        .filter(|id| s.only.is_none_or(|o| o.fills.contains(id)))
+        .filter(|id| s.only.is_none_or(|o| o.fill(**id)))
     {
         if let (Some(f), Some(shape)) = (ed.doc.fill(*id), shapes.get(id)) {
             own_fill(ed, patterns, s, (*id, f), &shape.region, d);
@@ -911,7 +1087,9 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
             .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
         {
             let look = s.thing(|l| l.copies.get(&c.instance));
+            let from = d.items.len();
             fill(ed, patterns, s, (&c.fill, look), &c.region, d);
+            s.together(d, from, |g| g.copies.get(&c.instance));
         }
     };
     // (Those under the curves under copies' fills beneath those curves.)
@@ -937,16 +1115,15 @@ fn own_fill(
         return;
     }
     let look = s.thing(|l| l.fills.get(&id));
-    let left = s.out.cuts(id).then(|| {
+    // (Of joined walls picked in part, what isn't picked is as good as hidden.)
+    let cut = s.only.is_some_and(|o| o.cut.contains(&id));
+    let hides = |e| s.out.hides(e) || (cut && s.only.is_some_and(|o| !o.entities.contains(&e)));
+    let left = (cut || s.out.cuts(id)).then(|| {
         let (outer, holes) = ed.doc.poche_outline(id)?;
         let faces = drift_geom::walls::regen::faces(&ed.doc);
-        drift_geom::walls::regen::poche_without(
-            &ed.doc,
-            (outer, &holes),
-            region,
-            &|e| s.out.hides(e),
-            &|e| faces.get(&e).copied(),
-        )
+        drift_geom::walls::regen::poche_without(&ed.doc, (outer, &holes), region, &hides, &|e| {
+            faces.get(&e).copied()
+        })
     });
     let from = d.items.len();
     match left.flatten() {
@@ -963,6 +1140,7 @@ fn own_fill(
             it.layer = on.to_owned();
         }
     }
+    s.together(d, from, |g| g.fills.get(&id));
 }
 
 /// A fill or hatch as printed, with how the view has it look.
@@ -1015,6 +1193,25 @@ fn fill(
 /// grey for a solid, the ink for a hatch), as it prints on `layer`. A hatch is drawn within
 /// `window` alone.
 fn paint_area(
+    patterns: &PatternLibrary,
+    style: &drift_core::FillStyle,
+    region: &drift_geom::regions::Region,
+    space: (&Space, Option<Bounds>),
+    layer: &str,
+    d: &mut Drawing,
+) {
+    let from = d.items.len();
+    paint_area_items(patterns, style, region, space, layer, d);
+    // What a hatch is drawn with is marked as its hatching.
+    if matches!(style.kind, FillKind::Hatch(_)) {
+        for it in d.items.iter_mut().skip(from) {
+            it.hatch = true;
+        }
+    }
+}
+
+/// [`paint_area`]'s items.
+fn paint_area_items(
     patterns: &PatternLibrary,
     style: &drift_core::FillStyle,
     region: &drift_geom::regions::Region,
@@ -1655,6 +1852,7 @@ fn paper_space(out: &LeftOut, k: f64) -> Space<'_> {
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -1937,9 +2135,18 @@ fn view(
 
 /// The drawing itself, without its annotations.
 fn linework(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) {
+    // (With inserts, copies are in blocks, and CAD's groups aren't written.)
+    let groups = (!s.inserts).then(|| Groups::of(ed));
+    let s = &Space {
+        groups: groups.as_ref(),
+        ..*s
+    };
     if ed.doc.rules().stacked_fills {
         stacked(ed, patterns, s, d);
     } else {
+        // (Without a stack the canvas draws every picture under the fills.)
+        let placed: Vec<_> = ed.doc.underlays().map(|(id, _)| id).collect();
+        pictures(ed, s, placed, d);
         fills(ed, patterns, s, d);
         geometry(ed, patterns, s, d);
     }
@@ -2003,6 +2210,70 @@ fn sheet_with(
     // The drawing's own font, for everything measured and written from here on.
     d.font = ed.drawing_font();
     drift_draft::font::set_drawing_font(d.font.clone());
+    views_onto(ed, sheet, views, draw, &mut d);
+    let views_end = d.items.len();
+    let imperial = !ed.doc.units().length.is_metric();
+    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
+    // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
+    let logo = Some(ed.doc.logo())
+        .filter(|svg| !svg.is_empty())
+        .and_then(|svg| drift_draft::logo::parse(svg).ok());
+    let scale = drift_core::sheets::scale_text(views.iter().map(|v| v.scale), imperial);
+    let shown = ed.doc.with_shown_revisions(sheet);
+    drift_draft::sheet::draw_frame(
+        &shown,
+        ed.doc.project(),
+        &scale,
+        number,
+        logo.as_ref(),
+        &mut d,
+    );
+    let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
+    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, &[]);
+    sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
+    // The rest in the sheet's colours: what the preview shows is what prints.
+    d.set_colours_after(views_end, sheet.colours);
+    d.fade_halftones();
+    d
+}
+
+/// Views of a sheet by themselves, as the sheet has them and where it has them (paper mm):
+/// each cropped to its frame, with its callouts, in its colours; without its title or border,
+/// the sheet's frame and title block, or the sheet's own annotations. For a picture of a view.
+pub fn views_drawing(
+    ed: &mut Editor,
+    patterns: &PatternLibrary,
+    painter: &egui::Painter,
+    sheet: &Sheet,
+    views: &[PlacedView],
+) -> Drawing {
+    let mut d = Drawing::new(sheet.size());
+    d.font = ed.drawing_font();
+    drift_draft::font::set_drawing_font(d.font.clone());
+    let draw: &mut DrawView = &mut |ed, s, _, d| view(ed, patterns, painter, s, d);
+    views_onto(ed, sheet, views, draw, &mut d);
+    // (The first view's own paper has nothing under it to cover: without it the page is
+    // measured by what the view draws, not by its frame.)
+    let paper = |i: &Item| {
+        i.layer == drift_draft::sheet::FRAME_LAYER
+            && matches!(i.prim, Prim::Fill { mask: true, .. })
+    };
+    if d.items.first().is_some_and(paper) {
+        d.items.remove(0);
+    }
+    d.fade_halftones();
+    d.crop_to_windows();
+    d
+}
+
+/// Each of `views` onto a sheet's page, as `draw` draws it (see [`sheet_with`]).
+fn views_onto(
+    ed: &mut Editor,
+    sheet: &Sheet,
+    views: &[PlacedView],
+    draw: &mut DrawView,
+    d: &mut Drawing,
+) {
     for (i, v) in views.iter().enumerate() {
         let frame = v.frame.bounds();
         let first = d.items.len();
@@ -2050,6 +2321,7 @@ fn sheet_with(
             no_layer: false,
             round: v.is_round(),
             grids: None,
+            groups: None,
             looks: looks.as_ref(),
             fills: v.fills,
             texts: v.texts,
@@ -2063,7 +2335,7 @@ fn sheet_with(
             grids: Some(&cut),
             ..space
         };
-        draw(ed, &space, (i, papered), &mut d);
+        draw(ed, &space, (i, papered), d);
         if v.is_round() {
             d.push(
                 drift_draft::sheet::FRAME_LAYER,
@@ -2072,7 +2344,7 @@ fn sheet_with(
             );
         }
         let callouts = ed.doc.detail_callouts(sheet, v);
-        drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
+        drift_draft::sheet::draw_callouts(v, &callouts, d);
         // In its own colours, or the sheet's; and all of it in halftone, if it is.
         let its = d.items.get_mut(first..).unwrap_or_default();
         drift_draft::page::recolour(its, v.colours.unwrap_or(sheet.colours));
@@ -2080,30 +2352,6 @@ fn sheet_with(
             item.pen.halftone = true;
         }
     }
-    let views_end = d.items.len();
-    let imperial = !ed.doc.units().length.is_metric();
-    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
-    // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
-    let logo = Some(ed.doc.logo())
-        .filter(|svg| !svg.is_empty())
-        .and_then(|svg| drift_draft::logo::parse(svg).ok());
-    let scale = drift_core::sheets::scale_text(views.iter().map(|v| v.scale), imperial);
-    let shown = ed.doc.with_shown_revisions(sheet);
-    drift_draft::sheet::draw_frame(
-        &shown,
-        ed.doc.project(),
-        &scale,
-        number,
-        logo.as_ref(),
-        &mut d,
-    );
-    let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
-    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, &[]);
-    sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
-    // The rest in the sheet's colours: what the preview shows is what prints.
-    d.set_colours_after(views_end, sheet.colours);
-    d.fade_halftones();
-    d
 }
 
 /// Run `f` (something that prints or exports the drawing) on the drawing as if a block
@@ -2196,6 +2444,7 @@ fn model_space<'a>(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2392,6 +2641,7 @@ fn model_page_for(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2443,6 +2693,7 @@ pub fn view_drawing(
         no_layer: false,
         round: false,
         grids: None,
+        groups: None,
         looks: None,
         fills: true,
         texts: true,
@@ -2624,6 +2875,97 @@ pub fn place_frame(sheet: &Sheet, placed: &[PlacedView], size: DVec2) -> DVec2 {
 // ---------------------------------------------------------------------------------------------
 // Painting a drawing on screen (the sheet preview)
 
+/// The textures of pictures drawn with egui (a sheet's views), by where their pixels are
+/// kept: made once, and let go when the pixels are.
+#[derive(Clone, Default)]
+struct PictureTextures(std::sync::Arc<egui::mutex::Mutex<TexturesByPixels>>);
+
+/// A texture and the pixels it was made from, by where those are kept.
+type TexturesByPixels =
+    std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, egui::TextureHandle)>;
+
+/// A picture's texture, at most as big as the GPU takes (cut down by whole steps).
+fn picture_texture(
+    ctx: &egui::Context,
+    picture: &drift_draft::page::PicturePrim,
+) -> Option<egui::TextureHandle> {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if w == 0 || h == 0 || picture.rgba.len() != w * h * 4 {
+        return None;
+    }
+    let cache = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<PictureTextures>(egui::Id::NULL)
+            .clone()
+    });
+    let mut cache = cache.0.lock();
+    cache.retain(|_, (pixels, _)| pixels.strong_count() > 0);
+    let key = std::sync::Arc::as_ptr(&picture.rgba) as usize;
+    if let Some((_, texture)) = cache.get(&key) {
+        return Some(texture.clone());
+    }
+    let most = ctx.input(|i| i.max_texture_side).max(1);
+    let step = w.max(h).div_ceil(most).max(1);
+    let image = if step == 1 {
+        egui::ColorImage::from_rgba_unmultiplied([w, h], &picture.rgba)
+    } else {
+        let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+        let mut small = Vec::with_capacity(sw * sh * 4);
+        for y in 0..sh {
+            for x in 0..sw {
+                let at = ((y * step) * w + x * step) * 4;
+                small.extend_from_slice(&picture.rgba[at..at + 4]);
+            }
+        }
+        egui::ColorImage::from_rgba_unmultiplied([sw, sh], &small)
+    };
+    let texture = ctx.load_texture(
+        format!("drift_picture_{key:x}"),
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    cache.insert(
+        key,
+        (std::sync::Arc::downgrade(&picture.rgba), texture.clone()),
+    );
+    Some(texture)
+}
+
+/// A picture, drawn with egui: what shows of it as a fan of triangles, each corner taking
+/// the pixel it lies on.
+fn paint_picture(
+    p: &egui::Painter,
+    picture: &drift_draft::page::PicturePrim,
+    to_screen: &impl Fn(DVec2) -> Pos2,
+) {
+    let det = picture.across.perp_dot(picture.down);
+    if det.abs() < 1e-12 || picture.opacity <= 0.0 {
+        return;
+    }
+    let Some(texture) = picture_texture(p.ctx(), picture) else {
+        return;
+    };
+    let alpha = (picture.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let outline = picture.outline();
+    for q in &outline {
+        let r = *q - picture.at;
+        let uv = egui::pos2(
+            (r.perp_dot(picture.down) / det) as f32,
+            (picture.across.perp_dot(r) / det) as f32,
+        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: to_screen(*q),
+            uv,
+            color: tint,
+        });
+    }
+    for k in 1..outline.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, k, k + 1);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// Draw `d` with egui: `to_screen` maps page mm to screen points, `px` is points per mm.
 pub fn paint_drawing(
     painter: &egui::Painter,
@@ -2713,6 +3055,7 @@ pub(crate) fn paint_drawing_on(
             .collect()
         };
         match &it.prim {
+            Prim::Picture(picture) => paint_picture(p, picture, &to_screen),
             Prim::Line(a, b) => line(vec![to_screen(*a), to_screen(*b)], false),
             Prim::Polyline { points, closed } => {
                 let mut pts: Vec<Pos2> = points.iter().map(|q| to_screen(*q)).collect();
@@ -5167,6 +5510,131 @@ mod tests {
         (doc, walls, door)
     }
 
+    #[cfg(feature = "dwg")]
+    #[test]
+    fn heights_and_sills_change_nothing_exported() {
+        let (doc, walls, door) = corner();
+        let mut high = doc.clone();
+        high.set_wall_height(Some(2700.0.into())).unwrap();
+        let mut wall = high.wall(walls[1]).unwrap().clone();
+        wall.height = Some(1100.0.into());
+        high.set_wall(walls[1], wall).unwrap();
+        let mut o = high.opening(door).unwrap().clone();
+        o.sill = Some(900.0.into());
+        high.set_opening(door, o).unwrap();
+        assert_ne!(high, doc);
+        let (mut was, mut now) = (Editor::new(doc), Editor::new(high));
+        let patterns = PatternLibrary::default();
+        for format in [CadFormat::Dwg, CadFormat::Dxf, CadFormat::DxfR12] {
+            let write = |ed| cad_file(ed, &patterns, &painter(), format).unwrap();
+            assert!(write(&mut was) == write(&mut now), "{format:?}");
+        }
+    }
+
+    /// The area (mm²) of what is filled on a model page.
+    fn filled_area(d: &Drawing) -> f64 {
+        let tri = |t: &[DVec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() * 0.5;
+        let of = |i: &Item| match &i.prim {
+            Prim::Fill {
+                triangles,
+                mask: false,
+                ..
+            } => triangles.iter().map(tri).sum(),
+            _ => 0.0,
+        };
+        d.items.iter().map(of).sum()
+    }
+
+    #[test]
+    fn a_picked_wall_is_exported_with_its_faces_its_door_and_its_fill() {
+        let (doc, walls, _) = corner();
+        let centre = |ed: &Editor, w| ed.wall_curves(w);
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let painter = painter();
+        let page = |ed: &mut Editor| {
+            let only = Scope::of_selection(ed, None);
+            model_page(ed, &patterns, &painter, only.as_ref(), false)
+        };
+        let whole = page(&mut ed);
+        let lines = |d: &Drawing| {
+            let is = |i: &&Item| !matches!(i.prim, Prim::Fill { .. });
+            d.items.iter().filter(is).count()
+        };
+        assert!(lines(&whole) > 0 && filled_area(&whole) > 0.0);
+        // Both walls picked (by their centrelines, which don't print): all of it.
+        ed.selection = walls.iter().flat_map(|w| centre(&ed, *w)).collect();
+        let both = page(&mut ed);
+        assert_eq!(lines(&both), lines(&whole));
+        assert!((filled_area(&both) - filled_area(&whole)).abs() < 1.0);
+        assert_eq!(both.size, whole.size);
+        // The one without the door: its faces, and its part of the fill they share, square
+        // to the mitre.
+        ed.selection = centre(&ed, walls[1]).into_iter().collect();
+        let one = page(&mut ed);
+        assert!(
+            lines(&one) > 0 && lines(&one) < lines(&whole),
+            "{}",
+            lines(&one)
+        );
+        let left = filled_area(&one);
+        assert!((left - 200.0 * 3000.0).abs() < 1.0, "{left}");
+        assert!(one.size.x < 1000.0 && one.size.y > 2900.0, "{}", one.size);
+        // The one with it: the door's symbol comes along.
+        ed.selection = centre(&ed, walls[0]).into_iter().collect();
+        let other = page(&mut ed);
+        assert!(
+            lines(&other) > lines(&one),
+            "{} {}",
+            lines(&other),
+            lines(&one)
+        );
+        assert!(other.size.x > 3900.0, "{}", other.size);
+    }
+
+    #[test]
+    fn views_by_themselves_are_as_their_sheet_has_them_without_the_sheet() {
+        let (doc, ..) = corner();
+        let crop = Bounds {
+            min: DVec2::new(-500.0, -1500.0),
+            max: DVec2::new(4500.0, 3500.0),
+        };
+        let mut doc = doc;
+        let mut sheet = Sheet::new("A-101");
+        for x in [100.0, 260.0] {
+            let id = doc.add_view(View::new("Plan", crop, crop.size().x / 120.0));
+            sheet
+                .viewports
+                .push(Viewport::new(id, DVec2::new(x, 150.0)));
+        }
+        doc.add_sheet(sheet.clone());
+        let views = doc.placed_views(&sheet);
+        let frames = [0, 1].map(|k| views[k].frame.bounds());
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let whole = sheet_drawing(&mut ed, &patterns, &painter(), &sheet, &views, (1, 1));
+        let one = views_drawing(&mut ed, &patterns, &painter(), &sheet, &views[1..]);
+        // Everything of the second view, where the sheet has it, and nothing else: no title,
+        // no title block, nothing of the first.
+        assert_eq!(through(&one, frames[1]), through(&whole, frames[1]));
+        assert!(through(&one, frames[1]) > 0);
+        assert_eq!(through(&one, frames[0]), 0);
+        assert!(
+            !one.items
+                .iter()
+                .any(|i| matches!(i.prim, Prim::Text { .. }))
+        );
+        assert!(
+            whole
+                .items
+                .iter()
+                .any(|i| matches!(i.prim, Prim::Text { .. }))
+        );
+        let b = one.bounds();
+        let (f, near) = (frames[1], DVec2::splat(0.2));
+        assert!((f.min - near).cmple(b.min).all() && (f.max + near).cmpge(b.max).all());
+    }
+
     #[test]
     fn a_hidden_wall_takes_its_door_and_its_part_of_the_fill() {
         use drift_core::ViewThing;
@@ -5269,5 +5737,244 @@ mod tests {
         widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
         widths.dedup();
         assert_eq!(widths, [(-12, HAIRLINE), (17, 0.5), (27, THIN)]);
+    }
+
+    /// A 2 × 2 picture: red, green; blue, half-clear grey.
+    const FOUR: [u8; 16] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 90, 90, 90, 128,
+    ];
+    const TINY_JPEG: &[u8] = include_bytes!("../../drift-io/tests/fixtures/tiny.jpg");
+
+    /// A drawing with a PNG 40 square at (10, 10) and a JPEG 30 × 15 at (60, 10), turned a
+    /// quarter about its corner and cut to its first pixel, at 60% strength.
+    fn with_pictures() -> Editor {
+        let mut ed = Editor::new(Document::new());
+        let png = drift_io::picture::png_file(2, 2, &FOUR, None);
+        let png = drift_io::picture::read_picture(&png).unwrap();
+        ed.place_picture("four.png", png, DVec2::new(10.0, 10.0), 40.0)
+            .unwrap();
+        let jpeg = drift_io::picture::read_picture(TINY_JPEG).unwrap();
+        let id = ed
+            .place_picture("photo.jpg", jpeg, DVec2::new(60.0, 10.0), 30.0)
+            .unwrap();
+        ed.update_underlay(id, "test", |u| {
+            u.angle = 90.0;
+            u.opacity = 0.6;
+        });
+        // (Turned, its first pixel runs from the corner up 15 and left 15.)
+        ed.crop_underlay(id, Some((DVec2::new(60.0, 10.0), DVec2::new(45.0, 25.0))))
+            .unwrap();
+        ed
+    }
+
+    fn pictures_of(d: &Drawing) -> Vec<&drift_draft::page::PicturePrim> {
+        d.items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Picture(p) => Some(&**p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An Illustrator file leaves pictures out, and has the rest of the page.
+    #[test]
+    fn an_illustrator_file_has_all_but_the_pictures() {
+        let mut ed = with_pictures();
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::new(10.0, 10.0));
+        let b = ed.doc.add_point(DVec2::new(50.0, 10.0));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        assert_eq!(pictures_of(&d).len(), 2);
+        let art = drift_io::ai::read(&drift_io::ai::write(&d).unwrap().0, "page").unwrap();
+        let import = drift_io::vector::to_import(&art, &Default::default());
+        assert_eq!(import.entities.len(), 1);
+    }
+
+    /// #755: placed pictures are on the page where they are in the drawing, cut to their
+    /// crop, in the order they stack.
+    #[test]
+    fn placed_pictures_are_on_the_exported_page_where_they_are() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        // The page fits what shows: x 10 to 60, y 10 to 50, and the margin round it.
+        let m = MODEL_MARGIN;
+        assert!(
+            d.size.distance(DVec2::new(50.0 + 2.0 * m, 40.0 + 2.0 * m)) < 1e-9,
+            "{:?}",
+            d.size
+        );
+        let shift = DVec2::splat(m - 10.0);
+        let pictures = pictures_of(&d);
+        assert_eq!(pictures.len(), 2);
+        let (png, jpeg) = (pictures[0], pictures[1]);
+        assert!(
+            png.at.distance(DVec2::new(10.0, 50.0) + shift) < 1e-9,
+            "{:?}",
+            png.at
+        );
+        assert!(png.across.distance(DVec2::new(40.0, 0.0)) < 1e-9);
+        assert!(png.down.distance(DVec2::new(0.0, -40.0)) < 1e-9);
+        assert!(png.region.is_none() && png.jpeg.is_none());
+        assert_eq!(png.opacity, 1.0);
+        // The JPEG, turned: its top-left pixel's corner is left of its corner, its rows run
+        // up and its columns right.
+        assert!(
+            jpeg.at.distance(DVec2::new(45.0, 10.0) + shift) < 1e-9,
+            "{:?}",
+            jpeg.at
+        );
+        assert!(
+            jpeg.across.distance(DVec2::new(0.0, 30.0)) < 1e-9,
+            "{:?}",
+            jpeg.across
+        );
+        assert!(
+            jpeg.down.distance(DVec2::new(15.0, 0.0)) < 1e-9,
+            "{:?}",
+            jpeg.down
+        );
+        assert_eq!(jpeg.opacity, 0.6);
+        let region = jpeg.region.as_ref().expect("cropped");
+        let mut b = Bounds::EMPTY;
+        region.iter().for_each(|p| b.include(*p));
+        assert!(
+            b.min.distance(DVec2::new(45.0, 10.0) + shift) < 1e-9,
+            "{b:?}"
+        );
+        assert!(
+            b.max.distance(DVec2::new(60.0, 25.0) + shift) < 1e-9,
+            "{b:?}"
+        );
+
+        // Hidden, on a layer that doesn't print, or beneath the drawing: not on the page.
+        let ids: Vec<_> = ed.doc.underlays().map(|(id, _)| id).collect();
+        ed.update_underlay(ids[0], "test", |u| u.visible = false);
+        ed.update_underlay(ids[1], "test", |u| u.layer = None);
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        assert!(pictures_of(&d).is_empty());
+    }
+
+    /// #755: a PDF holds each picture once, a JPEG as the file it is and a PNG's clear parts
+    /// as a soft mask, and draws them in place: clipped to the crop, at their strength.
+    #[test]
+    fn placed_pictures_export_to_pdf() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let pdf = drift_io::pdf::write(&[d.clone(), d], "Pictures");
+        let parsed = lopdf::Document::load_mem(&pdf).expect("a PDF that reads");
+        let images: Vec<&lopdf::Stream> = parsed
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| {
+                s.dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(&b"Image"[..])
+            })
+            .collect();
+        // Two pictures and the PNG's mask, though they are on two pages.
+        assert_eq!(images.len(), 3);
+        let filter = |s: &lopdf::Stream| {
+            s.dict
+                .get(b"Filter")
+                .and_then(|o| o.as_name())
+                .ok()
+                .map(<[u8]>::to_vec)
+        };
+        let jpeg = images
+            .iter()
+            .find(|s| filter(s).as_deref() == Some(b"DCTDecode"))
+            .expect("the JPEG as it is");
+        assert_eq!(jpeg.content, TINY_JPEG);
+        let png = images
+            .iter()
+            .find(|s| s.dict.has(b"SMask"))
+            .expect("the PNG with its mask");
+        assert_eq!(
+            png.decompressed_content().unwrap(),
+            [255, 0, 0, 0, 255, 0, 0, 0, 255, 90, 90, 90]
+        );
+        let mask = images
+            .iter()
+            .find(|s| !s.dict.has(b"SMask") && filter(s).as_deref() == Some(b"FlateDecode"))
+            .expect("the mask");
+        assert_eq!(mask.decompressed_content().unwrap(), [255, 255, 255, 128]);
+        for page in parsed.page_iter() {
+            let content = parsed.get_page_content(page);
+            let content = String::from_utf8_lossy(&content);
+            // 40 mm is 113.386 points: the PNG's square, its rows down from the top.
+            let m = MODEL_MARGIN;
+            let at = |x: f64, y: f64| {
+                let pt = |v: f64| {
+                    let s = format!("{:.3}", v * 72.0 / 25.4);
+                    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                };
+                format!("{} {}", pt(x - 10.0 + m), pt(y - 10.0 + m))
+            };
+            let whole = format!("q\n113.386 0 0 113.386 {} cm\n/Im0 Do\nQ", at(10.0, 10.0));
+            assert!(content.contains(&whole), "{content}");
+            // The JPEG: clipped, at 60% (153 of 255), turned.
+            assert!(
+                content.contains("h W n\n/Ga153 gs\n0 85.039 -42.52 0 "),
+                "{content}"
+            );
+            assert!(content.contains("/Im1 Do"), "{content}");
+        }
+    }
+
+    /// #755: an SVG holds the pictures in itself, a JPEG as its file, placed by a matrix and
+    /// a cropped one in a clip path.
+    #[test]
+    fn placed_pictures_export_to_svg() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let svg = drift_io::svg::write(&d);
+        let m = MODEL_MARGIN;
+        // The PNG: 2 pixels over 40 mm, its top-left corner at the top of the page's margin.
+        let png = format!(
+            r#"<g><image width="2" height="2" preserveAspectRatio="none" transform="matrix(20 0 0 20 {m} {m})" href="data:image/png;base64,"#
+        );
+        assert!(svg.contains(&png), "{svg}");
+        assert!(
+            svg.contains(r#"href="data:image/jpeg;base64,/9j/"#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"<clipPath id="crop"#) && svg.contains(r##" clip-path="url(#crop"##)
+        );
+        assert!(svg.contains(r#" opacity="0.6">"#), "{svg}");
+        // It reads back as XML, pictures and all.
+        assert!(roxmltree::Document::parse(&svg).is_ok());
+    }
+
+    /// #755: a PNG of the drawing shows the pictures' pixels where they are, and nothing of
+    /// what a crop hides.
+    #[test]
+    fn placed_pictures_export_to_png() {
+        let mut ed = with_pictures();
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        let size = crate::agent::raster::PngSize::Width(600);
+        let ground = crate::agent::raster::Ground::White;
+        let (pixmap, _) = crate::agent::raster::model_picture(&d, 1.0, size, ground, None).unwrap();
+        let k = f64::from(pixmap.width()) / d.size.x;
+        let m = MODEL_MARGIN;
+        let at = |x: f64, y: f64| {
+            let (px, py) = ((x - 10.0 + m) * k, (d.size.y - (y - 10.0 + m)) * k);
+            let c = pixmap.pixel(px as u32, py as u32).unwrap();
+            [c.red(), c.green(), c.blue()]
+        };
+        // The PNG's four pixels, each in the middle of its quarter (the last half-clear grey
+        // on white).
+        assert_eq!(at(15.0, 45.0), [255, 0, 0]);
+        assert_eq!(at(45.0, 45.0), [0, 255, 0]);
+        assert_eq!(at(15.0, 15.0), [0, 0, 255]);
+        let grey = at(45.0, 15.0);
+        assert!(grey.iter().all(|v| (170..=176).contains(v)), "{grey:?}");
+        // The JPEG's first pixel, red at 60% on white; above its crop, white paper.
+        // (Clear of the PNG, which it overlaps from 45 to 50.)
+        let red = at(56.0, 17.0);
+        assert!(red[0] > 240 && (90..125).contains(&red[1]), "{red:?}");
+        assert_eq!(at(56.0, 32.0), [255, 255, 255]);
     }
 }

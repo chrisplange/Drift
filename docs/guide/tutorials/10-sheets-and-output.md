@@ -222,7 +222,8 @@ Crops and their names are for working on the canvas. They never print or export.
 
 The **Views** section of the Sheets panel lists every view in the drawing, with its scale
 and the sheets it's on (or **not placed**). Each sheet in the list above also shows the
-views on it, under its name.
+views on it, under its name. With many sheets, click the **Sheets** heading to fold that list
+and bring the views up.
 
 - **Filter views** narrows the list to the names containing what you type (any case; the
   **×** or Esc clears it). **Not placed** lists only the views on no sheet yet.
@@ -642,9 +643,9 @@ from **Insert field**, which lists what that thing has:
 
 | Points at | Fields |
 |---|---|
-| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}` |
+| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}`, `{sill}`, `{head}` |
 | A block | `{type}`, `{block}` |
-| A wall | `{thickness}` |
+| A wall | `{thickness}`, `{height}` |
 | A fill or hatch | `{area}` |
 | A [room](15-openings.md#rooms) | `{room}`, `{room_number}`, `{area}` |
 
@@ -798,7 +799,9 @@ and the tool is put down.
 - **View list:** each view placed on a sheet, by its number.
 - **Opening schedule:** the doors, windows and openings, a row for each type and size, with their
   marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
-  and **A row for each** gives every opening its own.
+  and **A row for each** gives every opening its own. Tick **Sill** and **Head** among its columns
+  for how high each starts and ends; openings of one size at different heights then have a row
+  each. A cell is empty where the drawing doesn't say.
 - **Block schedule:** how many copies there are of each block and type.
 - **Area schedule:** the [rooms](15-openings.md#rooms), by number, with their areas and the total.
 - **Keynotes:** the keys and texts of the [keynotes](#keynotes) on this sheet.

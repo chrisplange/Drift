@@ -21,12 +21,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use drift_core::{
-    CornerKey, DVec2, Dir, Document, EndKey, EntityId, FaceKey, FillId, FillKind, FillStyle, Hatch,
-    Justify, LineWeight, LoopKey, Made, Part, PathId, PropertyDim, PropertyDimId, PropertyRef, Rgb,
-    Station, Turn, Wall, WallEnd, WallId,
+    Amount, CornerKey, DVec2, Dir, Document, EndKey, EntityId, FaceKey, FillId, FillKind,
+    FillStyle, Hatch, Justify, LineWeight, LoopKey, Made, Part, PathId, PropertyDim, PropertyDimId,
+    PropertyRef, Rgb, Station, Turn, Wall, WallEnd, WallId,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::arrays::{AmountRecord, amount, read_amount};
 use crate::preds::{is_true, yes};
 use crate::{LoadError, Maker, parse_layer_id, parse_prefixed, take_made};
 
@@ -97,6 +98,9 @@ pub(crate) struct WallRecord {
     thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expr: Option<String>,
+    /// How high it is (54.24). Absent: as the drawing's walls are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<AmountRecord>,
     #[serde(default = "centre", skip_serializing_if = "is_centre")]
     justify: String,
     /// None: faces only.
@@ -387,6 +391,7 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
         centre: w.centre.to_string(),
         thickness: w.thickness,
         expr: w.thickness_expr.clone(),
+        height: w.height.as_ref().and_then(amount),
         justify: match w.justify {
             Justify::Centre => "centre",
             Justify::Left => "left",
@@ -502,6 +507,10 @@ pub(crate) fn insert_walls(
         if !(r.thickness > 0.0 && r.thickness.is_finite()) {
             return Err(LoadError::NonFinite(r.id));
         }
+        let height = r.height.map(read_amount);
+        if !height.as_ref().is_none_or(Amount::is_height) {
+            return Err(LoadError::NonFinite(r.id));
+        }
         let centre = PathId(parse_prefixed(&r.centre, 'p')?);
         // (One an older build deleted from under it has been seen to: `lost_layers`.)
         let layer = parse_layer_id(&r.layer)?;
@@ -563,6 +572,7 @@ pub(crate) fn insert_walls(
             centre,
             thickness: r.thickness,
             thickness_expr: r.expr,
+            height,
             justify,
             poche,
             layer,

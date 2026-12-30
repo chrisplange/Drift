@@ -80,6 +80,11 @@ impl Face {
         FontRef::from_index(&self.data, self.index).ok()
     }
 
+    /// The name other programs look the face up by (`Arial-BoldMT`), if it has one.
+    pub fn postscript_name(&self) -> Option<String> {
+        postscript_name(&self.data, self.index)
+    }
+
     /// Cap height per em: text `height` (its capitals' height) over this is the font size.
     pub fn cap_ratio(&self) -> f64 {
         self.cap
@@ -125,6 +130,16 @@ impl Face {
     }
 }
 
+/// The PostScript name of the face at `index` of a font file.
+pub fn postscript_name(data: &[u8], index: u32) -> Option<String> {
+    FontRef::from_index(data, index)
+        .ok()?
+        .localized_strings(StringId::POSTSCRIPT_NAME)
+        .english_or_first()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// The drawing's font: a regular face, and a bold one where the family has one (otherwise
 /// bold is set in the regular face).
 #[derive(Clone, Debug, PartialEq)]
@@ -160,23 +175,66 @@ pub fn drawing_font() -> Option<Rc<DrawingFont>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
-/// The standard look's font: Liberation Sans (SIL Open Font License 1.1), bundled with the
+/// The standard look's font: Liberation Sans (SIL Open Font License 1.1), which comes with the
 /// app. It is metric-compatible with Arial and Helvetica, so labels keep the widths they
 /// always had. Its licence text is in `assets/fonts/`.
+///
+/// It is compiled into the desktop app. The browser build fetches it before the app starts and
+/// hands it over with [`set_standard_font`].
 pub const STANDARD_FAMILY: &str = "Liberation Sans";
+
+/// The browser's copy of the standard font.
+#[cfg(any(target_arch = "wasm32", test))]
+static FETCHED: std::sync::OnceLock<[Face; 2]> = std::sync::OnceLock::new();
+
+/// Hand over the standard font's files (regular and bold), before any text is measured. False
+/// if they aren't it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn set_standard_font(files: [Vec<u8>; 2]) -> bool {
+    let [regular, bold] = files.map(|data| Face::new(Arc::new(data), 0));
+    match (regular, bold) {
+        (Some(r), Some(b))
+            if [&r, &b].iter().all(|f| f.family == STANDARD_FAMILY) && !r.bold && b.bold =>
+        {
+            FETCHED.set([r, b]).is_ok()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn standard_faces() -> [Face; 2] {
+    #[expect(
+        clippy::expect_used,
+        reason = "the bundled fonts are fixed bytes compiled in, and the tests load them"
+    )]
+    let face = |bytes: &'static [u8]| {
+        Face::new(Arc::new(bytes.to_vec()), 0).expect("the bundled font is a font")
+    };
+    [
+        face(include_bytes!("../assets/fonts/LiberationSans-Regular.ttf")),
+        face(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf")),
+    ]
+}
+
+#[cfg(target_arch = "wasm32")]
+fn standard_faces() -> [Face; 2] {
+    #[expect(
+        clippy::expect_used,
+        reason = "the browser build doesn't start the app without it (drift_app::load_fonts)"
+    )]
+    FETCHED
+        .get()
+        .cloned()
+        .expect("the standard font is fetched before the app starts")
+}
 
 thread_local! {
     static STANDARD: Rc<DrawingFont> = {
-        #[expect(
-            clippy::expect_used,
-            reason = "the bundled fonts are fixed bytes compiled in, and the tests load them"
-        )]
-        let face = |bytes: &'static [u8]| {
-            Face::new(Arc::new(bytes.to_vec()), 0).expect("the bundled font is a font")
-        };
+        let [regular, bold] = standard_faces();
         Rc::new(DrawingFont {
-            regular: face(include_bytes!("../assets/fonts/LiberationSans-Regular.ttf")),
-            bold: Some(face(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
+            regular,
+            bold: Some(bold),
         })
     };
 }
@@ -194,6 +252,40 @@ pub fn cap_ratio() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_gives_its_postscript_name() {
+        let f = standard_font();
+        // (Not "LiberationSans-Regular", which no program finds.)
+        assert_eq!(
+            f.face(false).postscript_name().as_deref(),
+            Some("LiberationSans")
+        );
+        assert_eq!(
+            f.face(true).postscript_name().as_deref(),
+            Some("LiberationSans-Bold")
+        );
+        assert_eq!(postscript_name(b"not a font", 0), None);
+    }
+
+    /// What the browser build does with the files it fetched.
+    #[test]
+    fn only_the_standard_fonts_files_are_taken_for_it() {
+        let f = standard_font();
+        let file = |bold| f.face(bold).data.to_vec();
+        let page = b"<!doctype html><p>There is no such file".to_vec();
+        assert!(!set_standard_font([page, file(true)]));
+        assert!(!set_standard_font([
+            epaint_default_fonts::UBUNTU_LIGHT.to_vec(),
+            file(true)
+        ]));
+        assert!(!set_standard_font([file(true), file(false)]), "swapped");
+        assert!(set_standard_font([file(false), file(true)]));
+        assert_eq!(
+            FETCHED.get().map(|[r, b]| (r, Some(b))),
+            Some((&f.regular, f.bold.as_ref()))
+        );
+    }
 
     fn sans() -> Face {
         Face::new(Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec()), 0).expect("a font")

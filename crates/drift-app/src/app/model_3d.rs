@@ -229,6 +229,15 @@ impl Model3d {
     }
 }
 
+impl Model3d {
+    /// Show other parts of the same model, from where it is looked at now.
+    pub(super) fn show_parts(&mut self, solid: Solid) {
+        self.solid = solid.within(&self.solid);
+        self.lit.clear();
+        self.drawn = None;
+    }
+}
+
 /// What the pointer is doing to the model.
 #[derive(Default)]
 pub(super) struct Pointed {

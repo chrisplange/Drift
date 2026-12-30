@@ -31,7 +31,7 @@ fn escape(s: &str) -> String {
 }
 
 /// Whether a pen draws dashes (or dots).
-fn dashed(pen: &Pen) -> bool {
+pub(crate) fn dashed(pen: &Pen) -> bool {
     !dash_pattern(pen.line_type).is_empty()
 }
 
@@ -168,7 +168,7 @@ pub fn write(d: &Drawing) -> String {
 }
 
 /// A layer and its items, in the order they are drawn: one group.
-type LayerItems<'a> = (&'a str, Vec<&'a Item>);
+pub(crate) type LayerItems<'a> = (&'a str, Vec<&'a Item>);
 
 /// How many boxes are compared before a stretch is ended whatever they say: starting the
 /// layers again never puts anything out of order, so this only bounds the time.
@@ -179,7 +179,7 @@ const COMPARED: usize = 20_000_000;
 /// groups after it, though it is drawn later. On a sheet, a new stretch starts at an item that
 /// would so be hidden by, or fail to hide, something it shouldn't ([`Held::misplaces`]). The
 /// model is always one stretch: a group for each layer.
-fn stretches(d: &Drawing) -> Vec<Vec<LayerItems<'_>>> {
+pub(crate) fn stretches(d: &Drawing) -> Vec<Vec<LayerItems<'_>>> {
     let mut out: Vec<Vec<LayerItems>> = Vec::new();
     let mut layers: Vec<LayerItems> = Vec::new();
     let mut layer_at: HashMap<&str, usize> = HashMap::new();
@@ -250,29 +250,36 @@ struct Seen<'a> {
     covers: Covers,
 }
 
+/// The box round what shows of an item: its text as wide as it is set, and only what is
+/// inside the window it is seen through.
+pub(crate) fn seen_bounds(item: &Item) -> Bounds {
+    let bounds = match &item.prim {
+        Prim::Text {
+            at,
+            height,
+            angle,
+            align,
+            text,
+            style,
+            font,
+        } => {
+            let width = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
+            drift_draft::crop::text_box(*at, *height, *angle, *align, width)
+        }
+        _ => item.bounds(),
+    };
+    match item.clip {
+        Some(c) => Bounds {
+            min: bounds.min.max(c.min),
+            max: bounds.max.min(c.max),
+        },
+        None => bounds,
+    }
+}
+
 impl<'a> Seen<'a> {
     fn of(item: &'a Item) -> Self {
-        let mut bounds = match &item.prim {
-            Prim::Text {
-                at,
-                height,
-                angle,
-                align,
-                text,
-                style,
-                font,
-            } => {
-                let width = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
-                drift_draft::crop::text_box(*at, *height, *angle, *align, width)
-            }
-            _ => item.bounds(),
-        };
-        if let Some(c) = item.clip {
-            bounds = Bounds {
-                min: bounds.min.max(c.min),
-                max: bounds.max.min(c.max),
-            };
-        }
+        let bounds = seen_bounds(item);
         let covers = match &item.prim {
             Prim::Fill { mask: true, .. } => Covers::Paper,
             Prim::Hatch(h) if h.paper => Covers::Paper,
@@ -366,9 +373,9 @@ impl<'a> Held<'a> {
     }
 }
 
-/// A layer's name as an XML id, escaped as Illustrator escapes them: spaces as `_`, other
-/// characters (and a leading digit) as `_xHH_`.
-fn layer_id(name: &str) -> String {
+/// A layer's name (or, in an Illustrator file, a group's) as an XML id, escaped as
+/// Illustrator escapes them: spaces as `_`, other characters (and a leading digit) as `_xHH_`.
+pub(crate) fn layer_id(name: &str) -> String {
     let mut out = String::new();
     for (i, c) in name.chars().enumerate() {
         match c {
@@ -386,7 +393,7 @@ fn layer_id(name: &str) -> String {
 
 /// A piece of a stroked path, from where the one before it ended (page mm, y up).
 #[derive(Clone, Copy, Debug)]
-enum Piece {
+pub(crate) enum Piece {
     Line(DVec2),
     /// A circular arc: radius, sweep (anticlockwise positive) and end.
     Arc(f64, f64, DVec2),
@@ -396,7 +403,7 @@ enum Piece {
 }
 
 impl Piece {
-    fn end(&self) -> DVec2 {
+    pub(crate) fn end(&self) -> DVec2 {
         match *self {
             Piece::Line(p) | Piece::Arc(_, _, p) | Piece::Ellipse(_, _, _, _, p) => p,
             Piece::Cubic(_, _, p) => p,
@@ -406,7 +413,7 @@ impl Piece {
 
 /// An open stroke as the pieces of a path: its start, and pieces. `None` for what is drawn
 /// on its own (closed shapes, fills, text).
-fn pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
+pub(crate) fn pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
     Some(match prim {
         Prim::Line(a, b) => (*a, vec![Piece::Line(*b)]),
         Prim::Polyline {
@@ -478,6 +485,14 @@ fn reversed(start: DVec2, run: &[Piece]) -> (DVec2, Vec<Piece>) {
 /// Strokes of one pen as few paths as they join into: each path follows curves that meet
 /// end to end, whichever way round they were drawn.
 fn write_chains(out: &mut String, run: &[(DVec2, Vec<Piece>)], pen: &Pen, h: f64, lts: f64) {
+    for (start, path) in chains(run) {
+        write_path(out, start, &path, pen, h, lts);
+    }
+}
+
+/// [`write_chains`]'s paths: each a start and the pieces on from it.
+pub(crate) fn chains(run: &[(DVec2, Vec<Piece>)]) -> Vec<(DVec2, Vec<Piece>)> {
+    let mut out = Vec::new();
     let key = |p: DVec2| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
     let end_of = |k: usize| run[k].1.last().map_or(run[k].0, Piece::end);
     // Where each stroke starts and ends.
@@ -533,8 +548,9 @@ fn write_chains(out: &mut String, run: &[(DVec2, Vec<Piece>)], pen: &Pen, h: f64
             path = before;
             start = from;
         }
-        write_path(out, start, &path, pen, h, lts);
+        out.push((start, path));
     }
+    out
 }
 
 fn write_path(out: &mut String, start: DVec2, path: &[Piece], pen: &Pen, h: f64, lts: f64) {
@@ -605,6 +621,10 @@ fn item_svg(
 ) {
     let y = |v: f64| h - v;
     let pen = &item.pen;
+    if let Prim::Picture(p) = &item.prim {
+        picture_svg(out, p, h);
+        return;
+    }
     match &item.prim {
         Prim::Line(a, b) => {
             let _ = writeln!(
@@ -823,13 +843,84 @@ fn item_svg(
                 escape(text)
             );
         }
-        Prim::Insert { .. } => {}
+        // (A picture is written before this.)
+        Prim::Insert { .. } | Prim::Picture(_) => {}
         Prim::Hatch(hatch) => {
             for part in item.hatch_parts(hatch) {
                 item_svg(out, &part, h, lts, font);
             }
         }
     }
+}
+
+/// A picture, kept in the file itself: a JPEG as the file it is (unless a camera's turn is
+/// written in it, which a viewer would apply a second time), anything else as a PNG. Its
+/// pixels are put where it lies by a matrix; a cropped one is seen through a clip path of
+/// its own, named by where it is.
+fn picture_svg(out: &mut String, p: &drift_draft::page::PicturePrim, h: f64) {
+    if p.width == 0 || p.height == 0 || p.opacity <= 0.0 {
+        return;
+    }
+    let flip = |q: DVec2| DVec2::new(q.x, h - q.y);
+    let dir = |q: DVec2| DVec2::new(q.x, -q.y);
+    let (across, down) = (
+        dir(p.across) / f64::from(p.width),
+        dir(p.down) / f64::from(p.height),
+    );
+    let at = flip(p.at);
+    let as_file = p
+        .jpeg
+        .as_ref()
+        .filter(|file| crate::picture::jpeg_orientation(file) == 1);
+    let (kind, data) = match as_file {
+        Some(file) => ("jpeg", crate::fonts::base64(file)),
+        None => (
+            "png",
+            crate::fonts::base64(&crate::picture::png_file(p.width, p.height, &p.rgba, None)),
+        ),
+    };
+    let mut clip = String::new();
+    if let Some(region) = &p.region {
+        let points: Vec<String> = region
+            .iter()
+            .map(|q| format!("{},{}", num(q.x), num(h - q.y)))
+            .collect();
+        let points = points.join(" ");
+        // (FNV-1a of where it is: the same drawing writes the same file.)
+        let id = points.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let _ = writeln!(
+            out,
+            r#"<clipPath id="crop{id:016x}"><polygon points="{points}"/></clipPath>"#
+        );
+        clip = format!(r#" clip-path="url(#crop{id:016x})""#);
+    }
+    let opacity = if p.opacity < 1.0 {
+        format!(r#" opacity="{}""#, num(p.opacity))
+    } else {
+        String::new()
+    };
+    // (The clip is the group's, in the page's coordinates: the image has its own.)
+    let _ = writeln!(
+        out,
+        r#"<g{clip}{opacity}><image width="{}" height="{}" preserveAspectRatio="none" transform="matrix({} {} {} {} {} {})" href="data:image/{kind};base64,{data}"/></g>"#,
+        p.width,
+        p.height,
+        num6(across.x),
+        num6(across.y),
+        num6(down.x),
+        num6(down.y),
+        num(at.x),
+        num(at.y)
+    );
+}
+
+/// A matrix entry: finer than a coordinate, for a pixel can be a small part of a millimetre.
+fn num6(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
 }
 
 #[cfg(test)]
@@ -910,6 +1001,8 @@ pub(crate) mod tests {
                 sweep: std::f64::consts::PI * 1.5,
             },
             clip: window,
+            hatch: false,
+            group: None,
         });
         d.text(
             "notes",

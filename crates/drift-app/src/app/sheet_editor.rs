@@ -166,6 +166,9 @@ pub(crate) fn sheet_menu(
     if ui.button("Export SVG…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Svg));
     }
+    if ui.button("Export Illustrator…").clicked() {
+        chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Ai));
+    }
     if ui.button("Print…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Print));
     }
@@ -382,15 +385,13 @@ impl DriftApp {
             blocks.sort();
             if !blocks.is_empty() {
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for (name, id) in blocks {
-                            if ui.button(name).clicked() {
-                                pick = Some(SymbolPick::Block(id));
-                            }
+                theme::scroll(ui, egui::ScrollArea::vertical().max_height(260.0), |ui| {
+                    for (name, id) in blocks {
+                        if ui.button(name).clicked() {
+                            pick = Some(SymbolPick::Block(id));
                         }
-                    });
+                    }
+                });
             }
         });
         if let Some(pick) = pick {
@@ -1244,7 +1245,7 @@ impl DriftApp {
         if std::mem::take(&mut self.drawing.add_view_back_to_sheet) {
             self.show_sheet(Some(sheet));
             self.drawing.picked_view = Some(view);
-            self.show_panel(crate::dock::Panel::Sheets);
+            self.show_views_list();
         }
         true
     }

@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "acadrust"
-version = "0.6.9"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0dcab7f550953dff02252a0b941a47918142097d50071311135253f0c5fd84f"
+checksum = "1026488fb50e8c08052784dcfd193729d1321b894bd36ce5e90d7492d0ae2a9e"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -1233,6 +1233,7 @@ dependencies = [
  "drift-io",
  "drift-platform",
  "drift-solver",
+ "drift-trace",
  "glam",
  "log",
  "proptest",
@@ -1266,6 +1267,7 @@ dependencies = [
  "proptest",
  "roxmltree 0.21.1",
  "rstar",
+ "ruzstd",
  "serde",
  "serde_json",
  "skrifa",
@@ -1317,6 +1319,13 @@ version = "0.1.0-beta.2.0.8"
 dependencies = [
  "drift-core",
  "proptest",
+]
+
+[[package]]
+name = "drift-trace"
+version = "0.1.0-beta.2.0.8"
+dependencies = [
+ "drift-core",
 ]
 
 [[package]]
@@ -4070,6 +4079,12 @@ dependencies = [
  "tempfile",
  "wait-timeout",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"

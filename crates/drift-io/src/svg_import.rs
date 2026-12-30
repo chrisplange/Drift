@@ -6,7 +6,8 @@
 //! its points as SVG units (72 to the inch, where SVG has 96), so a file it made is read at
 //! that size. Styles come from presentation attributes, simple `<style>` rules (by element,
 //! class and id) and `style` attributes, inherited through groups. What can't be carried
-//! over (images, clipping, gradients, patterns) is counted or noted.
+//! over (linked images, clipping, gradients, patterns) is counted or noted. A picture kept in
+//! the file itself comes in (#755).
 // Reads files from anywhere: bad input is an error or is skipped, never a panic
 // (tests/import_robustness.rs). Tests may unwrap.
 #![cfg_attr(
@@ -22,7 +23,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use std::rc::Rc;
 
-use crate::clip::{Clip, clip_paint};
+use crate::clip::{Clip, FillRule, clip_painted};
 use crate::vector::{Artwork, Painted, Seg, Stroke, Subpath, Text};
 
 /// `<use>` copies and nested documents go at most this deep.
@@ -138,6 +139,7 @@ pub fn read(text: &str, name: &str) -> Result<Artwork, String> {
         rules: Vec::new(),
         ids: HashMap::new(),
         loose: name.to_owned(),
+        clips: HashMap::new(),
     };
     for node in doc.descendants() {
         if let Some(id) = node.attribute("id") {
@@ -382,10 +384,20 @@ fn paint(s: &str) -> Option<Paint> {
     })
 }
 
+/// What `fill-rule` or `clip-rule` is set to.
+fn fill_rule(s: &str) -> Option<FillRule> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "nonzero" => Some(FillRule::Winding),
+        "evenodd" => Some(FillRule::EvenOdd),
+        _ => None,
+    }
+}
+
 /// The inherited style of an element.
 #[derive(Clone, Debug)]
 struct Style {
     fill: Paint,
+    fill_rule: FillRule,
     stroke: Paint,
     stroke_width: f64,
     dashes: Vec<f64>,
@@ -401,6 +413,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             fill: Paint::Color(Rgb([0, 0, 0])),
+            fill_rule: FillRule::Winding,
             stroke: Paint::None,
             stroke_width: 1.0,
             dashes: Vec::new(),
@@ -590,6 +603,8 @@ struct Reader<'a, 'input> {
     ids: HashMap<String, Node<'a, 'input>>,
     /// The layer for what isn't in one.
     loose: String,
+    /// The clips and masks used so far, by id, each as it was last made: where, and what it is.
+    clips: HashMap<String, (Affine, Option<Rc<Clip>>)>,
 }
 
 impl<'a, 'input> Reader<'a, 'input> {
@@ -600,6 +615,7 @@ impl<'a, 'input> Reader<'a, 'input> {
         let mut decls: Declarations = Vec::new();
         for name in [
             "fill",
+            "fill-rule",
             "stroke",
             "stroke-width",
             "stroke-dasharray",
@@ -633,6 +649,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         s.fill = p;
                     }
                 }
+                "fill-rule" => s.fill_rule = fill_rule(v).unwrap_or(s.fill_rule),
                 "stroke" => {
                     if let Some(p) = paint(v) {
                         s.stroke = p;
@@ -684,10 +701,37 @@ impl<'a, 'input> Reader<'a, 'input> {
         s
     }
 
-    /// The region a `<clipPath>` or `<mask>` makes in the user space `ctm` maps from: its
-    /// shapes (or the shapes of what it uses). `None` for one sized to the clipped element
-    /// (`objectBoundingBox` units), or with nothing in it.
-    fn clip_of(&mut self, id: &str, ctm: Affine) -> Option<Clip> {
+    /// The rule an element sets by this property (`fill-rule` or `clip-rule`), or `inherited`:
+    /// its attribute, then matching rules, then its `style` attribute.
+    fn rule_of(&self, node: Node, property: &str, inherited: FillRule) -> FillRule {
+        let styles = node.attribute("style").map(declarations);
+        let css = self.rules.iter().filter(|(s, _)| s.matches(node));
+        let mut declared = css.flat_map(|(_, d)| d).chain(styles.iter().flatten());
+        let mut rule = node.attribute(property).and_then(fill_rule);
+        for (k, v) in &mut declared {
+            if k == property {
+                rule = fill_rule(v).or(rule);
+            }
+        }
+        rule.unwrap_or(inherited)
+    }
+
+    /// The region a `<clipPath>` or `<mask>` makes in the user space `ctm` maps from: what is
+    /// in any of a clip's shapes (or the shapes of what it uses), each by its `clip-rule`; for
+    /// a mask of one shape, that by its `fill-rule`. `None` for one sized to the clipped
+    /// element (`objectBoundingBox` units), or with nothing in it.
+    fn clip_of(&mut self, id: &str, ctm: Affine) -> Option<Rc<Clip>> {
+        if let Some((at, clip)) = self.clips.get(id)
+            && *at == ctm
+        {
+            return clip.clone();
+        }
+        let clip = self.new_clip(id, ctm).map(Rc::new);
+        self.clips.insert(id.to_owned(), (ctm, clip.clone()));
+        clip
+    }
+
+    fn new_clip(&self, id: &str, ctm: Affine) -> Option<Clip> {
         let node = *self.ids.get(id)?;
         let units = node
             .attribute("clipPathUnits")
@@ -699,22 +743,29 @@ impl<'a, 'input> Reader<'a, 'input> {
             * node
                 .attribute("transform")
                 .map_or(Affine::IDENTITY, transform);
-        let mut subpaths_in: Vec<Subpath> = Vec::new();
-        let mut stack: Vec<(Node, Affine, usize)> = node
+        let mask = node.has_tag_name("mask");
+        let property = if mask { "fill-rule" } else { "clip-rule" };
+        // What it inherits, from the elements round it (not from what it clips).
+        let mut round: Vec<Node> = node.ancestors().filter(Node::is_element).collect();
+        round.reverse();
+        let rule = (round.into_iter()).fold(FillRule::Winding, |r, n| self.rule_of(n, property, r));
+        let mut shapes: Vec<(Vec<Subpath>, FillRule)> = Vec::new();
+        let mut stack: Vec<(Node, Affine, FillRule, usize)> = node
             .children()
             .filter(Node::is_element)
-            .map(|c| (c, ctm, 0))
+            .map(|c| (c, ctm, rule, 0))
             .collect();
-        while let Some((n, m, depth)) = stack.pop() {
+        while let Some((n, m, rule, depth)) = stack.pop() {
             if depth > MAX_DEPTH {
                 continue;
             }
+            let rule = self.rule_of(n, property, rule);
             let m = m * n.attribute("transform").map_or(Affine::IDENTITY, transform);
             match n.tag_name().name() {
                 "g" => stack.extend(
                     n.children()
                         .filter(Node::is_element)
-                        .map(|c| (c, m, depth + 1)),
+                        .map(|c| (c, m, rule, depth + 1)),
                 ),
                 "use" => {
                     let href = n
@@ -727,7 +778,8 @@ impl<'a, 'input> Reader<'a, 'input> {
                                 .and_then(|v| user_length(v, 16.0))
                                 .unwrap_or(0.0)
                         };
-                        stack.push((target, m * Affine::translate((at("x"), at("y"))), depth + 1));
+                        let m = m * Affine::translate((at("x"), at("y")));
+                        stack.push((target, m, rule, depth + 1));
                     }
                 }
                 _ => {
@@ -738,12 +790,20 @@ impl<'a, 'input> Reader<'a, 'input> {
                         for p in &mut parts {
                             p.closed = true;
                         }
-                        subpaths_in.extend(parts);
+                        shapes.push((parts, rule));
                     }
                 }
             }
         }
-        Clip::from_subpaths(&subpaths_in)
+        // (A mask can have black shapes cut out of white ones, so several are taken together.)
+        if mask && shapes.len() > 1 {
+            let all: Vec<Subpath> = shapes.into_iter().flat_map(|(s, _)| s).collect();
+            return Clip::from_subpaths(&all);
+        }
+        let parts = shapes
+            .iter()
+            .filter_map(|(s, rule)| Clip::by_rule(s, *rule));
+        Clip::any_of(parts.collect())
     }
 
     /// The colour a paint comes to: a gradient's first stop, with a note.
@@ -848,7 +908,7 @@ impl<'a, 'input> Reader<'a, 'input> {
             };
             match self.clip_of(&id, ctm) {
                 Some(clip) => {
-                    clips.push(Rc::new(clip));
+                    clips.push(clip);
                     if mask {
                         self.art.note(
                             "Masks are used as clips by their shapes: their fades are left out",
@@ -910,7 +970,16 @@ impl<'a, 'input> Reader<'a, 'input> {
                     self.node(target, ctm, &style, layer, &clips, depth + 1);
                 }
             }
-            "image" => self.art.skip("image"),
+            // A picture kept in the file comes in (#755); one that is a link to another
+            // file, or in a form Drift can't read, is counted as left out.
+            "image" => {
+                if !style.visible {
+                    return;
+                }
+                if !self.image(node, ctm, &style) {
+                    self.art.skip("image");
+                }
+            }
             "text" => {
                 if style.visible {
                     self.text(node, ctm, &style, layer, &clips);
@@ -937,8 +1006,6 @@ impl<'a, 'input> Reader<'a, 'input> {
                 if subpaths.is_empty() {
                     return;
                 }
-                let (stroke_parts, fill_parts, clipped) = clip_paint(&subpaths, &clips);
-                self.art.clipping.add(clipped);
                 let scale = ctm.determinant().abs().sqrt();
                 let stroke = self
                     .color_of(&style.stroke.clone(), &style, style.stroke_opacity)
@@ -953,6 +1020,13 @@ impl<'a, 'input> Reader<'a, 'input> {
                 } else {
                     self.color_of(&style.fill.clone(), &style, 1.0)
                 };
+                let (stroke_parts, fill_parts, clipped) = clip_painted(
+                    &subpaths,
+                    &clips,
+                    stroke.is_some() || fill.is_none(),
+                    Some(style.fill_rule),
+                );
+                self.art.clipping.add_painted(clipped, fill.is_some());
                 let fill_opacity = style.fill_opacity.min(1.0);
                 if stroke.is_none() && fill.is_none() {
                     return;
@@ -965,6 +1039,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                             subpaths: stroke_parts,
                             stroke,
                             fill,
+                            fill_rule: style.fill_rule,
                             fill_opacity,
                         });
                     }
@@ -977,6 +1052,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: stroke_parts,
                         stroke,
                         fill: None,
+                        fill_rule: style.fill_rule,
                         fill_opacity: 1.0,
                     });
                 }
@@ -986,6 +1062,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: fill_parts,
                         stroke: None,
                         fill,
+                        fill_rule: style.fill_rule,
                         fill_opacity,
                     });
                 }
@@ -994,6 +1071,72 @@ impl<'a, 'input> Reader<'a, 'input> {
     }
 
     /// A `<text>` element: a line per run that sets its own position.
+    /// An `<image>` whose picture is in the file itself (a `data:` link holding a PNG or a
+    /// JPEG in base64), put where it is drawn: in its box, keeping its shape in the middle
+    /// of it unless `preserveAspectRatio` is `none`, and the way up its camera says. Returns
+    /// whether it came in. (Clip paths aren't applied to pictures.)
+    fn image(&mut self, node: Node<'a, 'input>, ctm: Affine, style: &Style) -> bool {
+        let href = node
+            .attribute((XLINK, "href"))
+            .or_else(|| node.attribute("href"));
+        let Some((kind, data)) = href
+            .and_then(|h| h.trim().strip_prefix("data:"))
+            .and_then(|d| d.split_once(','))
+        else {
+            return false;
+        };
+        if !kind.ends_with(";base64") {
+            return false;
+        }
+        let Some(picture) = crate::fonts::unbase64(data)
+            .and_then(|bytes| crate::picture::read_picture(&bytes).ok())
+        else {
+            return false;
+        };
+        let at = |k: &str| {
+            node.attribute(k)
+                .and_then(|v| user_length(v, style.font_size))
+        };
+        let (x, y) = (at("x").unwrap_or(0.0), at("y").unwrap_or(0.0));
+        let aspect = picture.aspect();
+        let (pw, ph) = picture.upright_pixels();
+        // (A side that isn't given follows the other; neither, the picture's own pixels.)
+        let (w, h) = match (at("width"), at("height")) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w / aspect),
+            (None, Some(h)) => (h * aspect, h),
+            (None, None) => (f64::from(pw), f64::from(ph)),
+        };
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return false;
+        }
+        let stretched = node
+            .attribute("preserveAspectRatio")
+            .is_some_and(|p| p.trim() == "none");
+        let (x, y, w, h) = if stretched {
+            (x, y, w, h)
+        } else {
+            let fitted = w.min(h * aspect);
+            let (fw, fh) = (fitted, fitted / aspect);
+            (x + (w - fw) / 2.0, y + (h - fh) / 2.0, fw, fh)
+        };
+        // Upright in a box 1 wide (y up), then onto its box in the file (y down) and through
+        // the transforms round it.
+        let unit = picture.image(1.0);
+        let to = |p: DVec2| {
+            let q = ctm * Point::new(x + p.x * w, y + h - p.y * aspect * h);
+            DVec2::new(q.x, q.y)
+        };
+        let corner = to(unit.at);
+        self.art.images.push(drift_core::UnderlayImage {
+            at: corner,
+            across: to(unit.at + unit.across) - corner,
+            down: to(unit.at + unit.down) - corner,
+            ..unit
+        });
+        true
+    }
+
     fn text(
         &mut self,
         node: Node<'a, 'input>,
@@ -1437,5 +1580,305 @@ mod tests {
         assert_eq!(art.paths.len(), 3);
         assert_eq!(art.clipping.hidden, 2);
         assert!(art.notes.iter().any(|n| n.contains("Clipping is applied")));
+    }
+
+    #[test]
+    fn only_a_filled_path_is_said_to_cross_a_clip_whole() {
+        // An L-shaped clip, which fills can't be cut to, and a shape painted across it.
+        let whole = |paint: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <defs><clipPath id="l"><path d="M0 0 H50 V20 H20 V50 H0 Z"/></clipPath></defs>
+  <path clip-path="url(#l)" d="M10 10 H40 V40" {paint}/>
+</svg>"#
+            );
+            let art = read(&svg, "plan").unwrap();
+            // (A fill that comes in whole isn't trimmed.)
+            let stroked = paint.contains("stroke");
+            assert_eq!(art.clipping.trimmed, usize::from(stroked), "{paint}");
+            let noted = art.notes.iter().any(|n| n.contains("too intricate"));
+            assert_eq!(noted, art.clipping.whole > 0, "{paint}");
+            art.clipping.whole
+        };
+        assert_eq!(whole(r#"stroke="black" fill="none""#), 0);
+        assert_eq!(whole(r#"fill="red""#), 1);
+        assert_eq!(whole(r#"stroke="black" fill="red""#), 1);
+    }
+
+    /// A 100 mm square drawing of this, with this among its styles.
+    fn drawing(css: &str, body: &str) -> Artwork {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><style>{css}</style>{body}</svg>"#
+        );
+        read(&svg, "plan").unwrap()
+    }
+
+    /// Whether what is filled covers a point (as the file has it, y down).
+    fn covers(art: &Artwork, x: f64, y: f64) -> bool {
+        let p = v(x, 100.0 - y);
+        let import = to_import(art, &ImportOptions::default());
+        import.hatches.iter().any(|h| {
+            let within = |l: &&Vec<Shape>| {
+                let corner = |s: &Shape| match s {
+                    Shape::Line { a, .. } => *a,
+                    other => panic!("{other:?}"),
+                };
+                drift_core::polygon::contains(&l.iter().map(corner).collect::<Vec<_>>(), p)
+            };
+            h.loops.iter().filter(within).count() % 2 == 1
+        })
+    }
+
+    /// Two boxes the same way round, the second in the first; and against each other.
+    const SAME: &str = "M10 10H90V90H10Z M40 40H60V60H40Z";
+    const AGAINST: &str = "M10 10H90V90H10Z M40 40V60H60V40Z";
+
+    #[test]
+    fn which_rings_of_a_fill_are_holes_goes_by_its_fill_rule() {
+        let css = ".even{fill-rule:evenodd} .round{fill-rule:nonzero}";
+        for (what, body, inner) in [
+            ("no rule", format!(r#"<path d="{SAME}"/>"#), true),
+            (
+                "no rule, against",
+                format!(r#"<path d="{AGAINST}"/>"#),
+                false,
+            ),
+            (
+                "an attribute",
+                format!(r#"<path fill-rule="evenodd" d="{SAME}"/>"#),
+                false,
+            ),
+            (
+                "a style",
+                format!(r#"<path style="fill-rule: EvenOdd" d="{SAME}"/>"#),
+                false,
+            ),
+            (
+                "a class",
+                format!(r#"<path class="even" d="{SAME}"/>"#),
+                false,
+            ),
+            (
+                "its group's",
+                format!(r#"<g fill-rule="evenodd"><path d="{SAME}"/></g>"#),
+                false,
+            ),
+            (
+                "its own over its group's",
+                format!(r#"<g class="even"><path class="round" d="{SAME}"/></g>"#),
+                true,
+            ),
+            (
+                "no such rule",
+                format!(r#"<path fill-rule="odd" d="{SAME}"/>"#),
+                true,
+            ),
+            (
+                "turned over",
+                format!(r#"<path transform="matrix(-1 0 0 1 100 0)" d="{AGAINST}"/>"#),
+                false,
+            ),
+            // Clipped, so that its outline and its fill come in apart.
+            (
+                "clipped",
+                format!(
+                    r##"<clipPath id="c"><path d="M0 0H100V70H70V100H0Z"/></clipPath>
+                    <path clip-path="url(#c)" stroke="red" d="{SAME}"/>"##
+                ),
+                true,
+            ),
+        ] {
+            let art = drawing(css, &body);
+            assert_eq!(covers(&art, 50.0, 50.0), inner, "{what}");
+            assert!(covers(&art, 20.0, 50.0), "{what}");
+        }
+    }
+
+    /// What of a level line at `y` shows through a clip: the runs of x.
+    fn runs(css: &str, defs: &str, y: f64, attributes: &str) -> Vec<(f64, f64)> {
+        let body = format!(
+            r##"<defs>{defs}</defs><line x1="0" y1="{y}" x2="100" y2="{y}" stroke="black" {attributes}/>"##
+        );
+        let art = drawing(css, &body);
+        let near = |x: f64| (x * 1e6).round() / 1e6;
+        let parts = art.paths.iter().flat_map(|p| &p.subpaths);
+        parts
+            .map(|s| (near(s.start.x), near(s.segs.last().unwrap().end().x)))
+            .collect()
+    }
+
+    #[test]
+    fn which_rings_of_a_clip_are_holes_goes_by_its_clip_rule() {
+        let css = ".even{clip-rule:evenodd}";
+        let all = vec![(10.0, 90.0)];
+        let holed = vec![(10.0, 40.0), (60.0, 90.0)];
+        let clip = |inside: &str| format!(r#"<clipPath id="c">{inside}</clipPath>"#);
+        let through = r##"clip-path="url(#c)""##;
+        for (what, defs, wanted) in [
+            ("no rule", clip(&format!(r#"<path d="{SAME}"/>"#)), &all),
+            (
+                "against",
+                clip(&format!(r#"<path d="{AGAINST}"/>"#)),
+                &holed,
+            ),
+            (
+                "an attribute",
+                clip(&format!(r#"<path clip-rule="evenodd" d="{SAME}"/>"#)),
+                &holed,
+            ),
+            (
+                "a class",
+                clip(&format!(r#"<path class="even" d="{SAME}"/>"#)),
+                &holed,
+            ),
+            (
+                "the clip's",
+                format!(r#"<clipPath id="c" clip-rule="evenodd"><path d="{SAME}"/></clipPath>"#),
+                &holed,
+            ),
+            (
+                "from round it",
+                format!(
+                    r#"<g style="clip-rule:evenodd">{}</g>"#,
+                    clip(&format!(r#"<path d="{SAME}"/>"#))
+                ),
+                &holed,
+            ),
+            // (A clip's shapes aren't filled.)
+            (
+                "a fill rule",
+                clip(&format!(r#"<path fill-rule="evenodd" d="{SAME}"/>"#)),
+                &all,
+            ),
+            (
+                "through a use",
+                format!(
+                    r##"<path id="p" d="{SAME}"/>{}"##,
+                    clip(r##"<use href="#p" clip-rule="evenodd"/>"##)
+                ),
+                &holed,
+            ),
+        ] {
+            assert_eq!(&runs(css, &defs, 50.0, through), wanted, "{what}");
+        }
+        // Not by the rule of what is clipped.
+        let plain = clip(&format!(r#"<path d="{SAME}"/>"#));
+        let own = format!(r#"{through} clip-rule="evenodd""#);
+        assert_eq!(runs(css, &plain, 50.0, &own), all);
+    }
+
+    #[test]
+    fn a_clip_of_several_shapes_shows_what_is_in_any_of_them() {
+        let through = r##"clip-path="url(#c)""##;
+        let clip = |inside: &str| format!(r#"<clipPath id="c">{inside}</clipPath>"#);
+        // Two that overlap, whichever ways they run.
+        let left = r#"<path d="M10 40H60V60H10Z"/>"#;
+        for right in ["M40 40H90V60H40Z", "M40 40V60H90V40Z"] {
+            let defs = clip(&format!(r#"{left}<path d="{right}"/>"#));
+            assert_eq!(runs("", &defs, 50.0, through), [(10.0, 90.0)], "{right}");
+        }
+        // One with a hole, by each rule, and one that fills half of it.
+        for ring in [
+            format!(r#"<path d="{AGAINST}"/>"#),
+            format!(r#"<path clip-rule="evenodd" d="{SAME}"/>"#),
+        ] {
+            for half in ["M50 40H60V60H50Z", "M50 40V60H60V40Z"] {
+                let defs = clip(&format!(r#"{ring}<path d="{half}"/>"#));
+                assert_eq!(
+                    runs("", &defs, 50.0, through),
+                    [(10.0, 40.0), (50.0, 90.0)],
+                    "{ring} {half}"
+                );
+            }
+        }
+        // By even-odd a ring drawn twice is nothing.
+        let twice = r#"<path clip-rule="evenodd" d="M70 40H90V60H70Z M70 40H90V60H70Z"/>"#;
+        let defs = clip(&format!("{left}{twice}"));
+        assert_eq!(runs("", &defs, 50.0, through), [(10.0, 60.0)]);
+    }
+
+    #[test]
+    fn a_mask_goes_by_its_shapes_fill_rule() {
+        let through = r##"mask="url(#c)""##;
+        let mask = |inside: &str| format!(r#"<mask id="c">{inside}</mask>"#);
+        let holed = [(10.0, 40.0), (60.0, 90.0)];
+        let one = mask(&format!(r#"<path fill="white" d="{SAME}"/>"#));
+        assert_eq!(runs("", &one, 50.0, through), [(10.0, 90.0)]);
+        let even = mask(&format!(
+            r#"<path fill="white" fill-rule="evenodd" d="{SAME}"/>"#
+        ));
+        assert_eq!(runs("", &even, 50.0, through), holed);
+        // A black shape on a white one is a hole, as it was.
+        let black = r#"<rect x="10" y="10" width="80" height="80" fill="white"/>
+            <rect x="40" y="40" width="20" height="20"/>"#;
+        assert_eq!(runs("", &mask(black), 50.0, through), holed);
+    }
+
+    /// #755: a picture kept in the file comes in where it is drawn, keeping its shape in
+    /// its box; one Drift wrote comes back as it was, a JPEG still its file.
+    #[test]
+    fn pictures_kept_in_the_file_come_in_where_they_are() {
+        // Two pixels wide, one high, in a box 40 square at (10, 20) on a 100 mm page.
+        let png = crate::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <image x="10" y="20" width="40" height="40" href="data:image/png;base64,{}"/>
+  <g transform="translate(50 0)"><image x="10" y="20" width="40" height="40" preserveAspectRatio="none" href="data:image/png;base64,{}"/></g>
+  <image width="10" height="10" href="data:image/png;base64,not a picture"/>
+</svg>"#,
+            crate::fonts::base64(&png),
+            crate::fonts::base64(&png)
+        );
+        let art = read(&svg, "pictures").unwrap();
+        assert_eq!(art.images.len(), 2);
+        assert_eq!(art.skipped.get("image"), Some(&1));
+        // Fitted: 40 wide, so 20 high, in the middle of its box (30 to 50 down the page).
+        let fitted = &art.images[0];
+        assert_eq!((fitted.width, fitted.height), (2, 1));
+        assert!(fitted.at.distance(v(10.0, 70.0)) < 1e-9, "{}", fitted.at);
+        assert!(fitted.across.distance(v(40.0, 0.0)) < 1e-9);
+        assert!(fitted.down.distance(v(0.0, -20.0)) < 1e-9);
+        // Stretched to its box, and moved with its group.
+        let stretched = &art.images[1];
+        assert!(
+            stretched.at.distance(v(60.0, 80.0)) < 1e-9,
+            "{}",
+            stretched.at
+        );
+        assert!(stretched.across.distance(v(40.0, 0.0)) < 1e-9);
+        assert!(stretched.down.distance(v(0.0, -40.0)) < 1e-9);
+
+        // What Drift writes, it reads back: a turned JPEG, where it was.
+        let jpeg = include_bytes!("../tests/fixtures/tiny.jpg");
+        let picture = crate::picture::read_picture(jpeg).unwrap();
+        let mut d = drift_draft::page::Drawing::new(v(100.0, 100.0));
+        let placed = drift_draft::page::PicturePrim {
+            width: picture.width,
+            height: picture.height,
+            rgba: std::sync::Arc::new(picture.rgba.clone()),
+            jpeg: Some(std::sync::Arc::new(jpeg.to_vec())),
+            at: v(30.0, 60.0),
+            across: v(0.0, 30.0),
+            down: v(15.0, 0.0),
+            region: None,
+            opacity: 1.0,
+        };
+        d.push(
+            "0",
+            drift_draft::page::Pen::new(0.1),
+            drift_draft::page::Prim::Picture(Box::new(placed.clone())),
+        );
+        let art = read(&crate::svg::write(&d), "written").unwrap();
+        assert_eq!(art.images.len(), 1);
+        let back = &art.images[0];
+        assert!(back.at.distance(placed.at) < 1e-3, "{}", back.at);
+        assert!(
+            back.across.distance(placed.across) < 1e-3,
+            "{}",
+            back.across
+        );
+        assert!(back.down.distance(placed.down) < 1e-3, "{}", back.down);
+        assert_eq!(back.jpeg.as_deref().map(Vec::as_slice), Some(&jpeg[..]));
+        assert_eq!(*back.rgba, picture.rgba);
     }
 }

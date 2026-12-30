@@ -62,6 +62,7 @@ impl DriftApp {
             ViewFlag::SheetGuides => &mut self.show_sheet_guides,
             ViewFlag::Centrelines => &mut self.show_wall_centrelines,
             ViewFlag::AutoRelations => &mut self.drawing.editor.prefs.auto_relations,
+            ViewFlag::PickChains => &mut self.drawing.editor.prefs.pick_chains,
             ViewFlag::AutoMerge => &mut self.drawing.editor.prefs.auto_merge,
         }
     }
@@ -254,6 +255,9 @@ impl DriftApp {
                 let state = if self.object_snaps() { "on" } else { "off" };
                 self.set_status(format!("Object snaps {state}"), false, now);
             }
+            Command::Toggle(ViewFlag::PickChains) => {
+                self.set_pick_chains(!self.drawing.editor.prefs.pick_chains, now);
+            }
             Command::Toggle(f) => {
                 let v = self.flag(f);
                 *v = !*v;
@@ -314,10 +318,16 @@ impl DriftApp {
             Command::Import => self.pick_import_file(false),
             Command::ExportPdf => self.export_pdf(&painter),
             Command::ExportSvg => self.export_svg(&painter),
+            Command::ExportAi => self.export_ai(&painter),
             Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
             Command::BlenderLink => self.toggle_blender_link(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::OpenInBlender => self.open_in_blender(),
+            #[cfg(target_arch = "wasm32")]
+            Command::OpenInBlender => {}
             Command::ExportModelSvg => self.export_model(&painter, false),
+            Command::ExportModelAi => self.export_model_ai(&painter),
             Command::ExportModelPdf => self.export_model(&painter, true),
             Command::ExportPng => self.export_png(&painter),
             Command::CopyPng => self.copy_png(ctx, &painter, false),
@@ -333,6 +343,7 @@ impl DriftApp {
             Command::SelectOverlapping => self.select_overlapping(now),
             Command::Simplify => self.simplify(now),
             Command::SimplifyOriginal => self.toggle_simplify_original(now),
+            Command::ReduceToOutline => self.reduce_to_outline(now),
             Command::SelectSimilar => self.select_similar(now),
             Command::FindReplace => self.open_find_replace(ctx),
             Command::MatchProperties => self.start_match_properties(now),
@@ -353,7 +364,9 @@ impl DriftApp {
             Command::OtherAngle => self.dimension_other_angle(now),
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
+            Command::EvenCurvature => self.even_curvature(now),
             Command::GridSystem => self.open_grid_system(),
+            Command::MakeGridLines => self.make_picked_grid_lines(now),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),
             Command::HideAnnotations => {
@@ -427,7 +440,15 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::InsertPicture => self.pick_picture(),
+            Command::PinPicture | Command::UnpinPicture => {
+                let ed = &mut self.drawing.editor;
+                if let Some(id) = ed.selected_underlay.filter(|id| ed.is_placed_picture(*id)) {
+                    ed.pin_picture(id, command == Command::PinPicture);
+                }
+            }
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
+            Command::UpdateModelViews => self.start_model_update(),
             Command::LinkedFiles => {
                 self.show_linked_files = true;
                 self.drawing.links.look_soon();
@@ -500,10 +521,10 @@ impl DriftApp {
             Command::Scale => self.start_transform(ToolKey::Scale, now),
             Command::Array(circular) => {
                 self.arrays.open(circular);
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
             }
             Command::PathArray => {
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
                 self.start_path_array(now);
             }
             Command::SaveOption(whole) => {
@@ -511,7 +532,7 @@ impl DriftApp {
                 self.drawing
                     .editor
                     .save_option(&format!("Option {n}"), whole);
-                self.show_panel(Panel::Parameters);
+                self.open_panel(Panel::Parameters);
             }
             Command::ApplyOption(id) => {
                 if let Err(e) = self.drawing.editor.apply_variant(id) {
@@ -625,10 +646,8 @@ impl DriftApp {
             ToolKey::Scale => self.drawing.view.pointer,
             _ => self.drawing.view.pointer.or(self.drawing.view.last_pointer),
         };
-        if !self
-            .tool
-            .key(key, pointer.as_ref(), &mut self.drawing.editor)
-        {
+        // (As the keys do, so that a move follows the coordinate base.)
+        if !self.tool_modal_key_at(key, pointer) {
             let text = match key {
                 ToolKey::G => "Move: point at the canvas and press G".to_owned(),
                 ToolKey::Scale => {

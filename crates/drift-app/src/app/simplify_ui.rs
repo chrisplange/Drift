@@ -65,6 +65,9 @@ pub(crate) struct Review {
     /// the panel while it would do more than the Simplify in the drawing has. None where
     /// it wasn't worked out (a drawing too big to try twice).
     repair_gain: Option<(usize, usize)>,
+    /// The curves of [`only`](Self::only) as the Simplify in the drawing left them: those
+    /// still there and those it made. None with `only` none.
+    result: Option<BTreeSet<EntityId>>,
     /// How many points on their own the Simplify in the drawing removed.
     pub(crate) strays: usize,
     /// The slider's value while it is dragged (the drawing follows when it is let go).
@@ -78,6 +81,51 @@ pub(crate) struct Review {
     /// The group or block that was open for editing: Simplify is of what is in it, so with
     /// another open (or none) the panel's switches would simplify something else.
     scope: Option<drift_core::GroupId>,
+}
+
+/// The Reduce to outline panel's state.
+pub(crate) struct OutlineReview {
+    /// The curves it is of (none: the whole drawing), as they were before it.
+    only: Option<BTreeSet<EntityId>>,
+    /// The part of the whole area below which a closed area is small, as the drawing now
+    /// is reduced with.
+    pub(crate) detail: f64,
+    /// The slider's value while it is dragged (the drawing follows when it is let go).
+    sliding: f64,
+    /// What the Reduce to outline now in the drawing did.
+    pub(crate) done: Option<drift_edit::outline::Outlined>,
+    /// Whether that made an undo step.
+    applied: bool,
+    /// The history as it left it (see [`Mark`]).
+    mark: Mark,
+    /// The group or block that was open for editing.
+    scope: Option<drift_core::GroupId>,
+}
+
+/// The detail slider runs from a two-hundredth of the whole (most stays) to a fifth (only
+/// the largest parts), evenly by ratio.
+const DETAIL: std::ops::RangeInclusive<f64> = 0.005..=0.2;
+
+/// Where on the slider (0 at the left, where least stays, to 1) `detail` is.
+fn detail_place(detail: f64) -> f64 {
+    let (least, most) = (DETAIL.start().ln(), DETAIL.end().ln());
+    let detail = detail.clamp(*DETAIL.start(), *DETAIL.end());
+    (most - detail.ln()) / (most - least)
+}
+
+/// The detail at `place` on the slider.
+fn detail_at(place: f64) -> f64 {
+    let (least, most) = (DETAIL.start().ln(), DETAIL.end().ln());
+    (most - place.clamp(0.0, 1.0) * (most - least)).exp()
+}
+
+/// The detail as the panel says it: the smallest area that keeps its own outline.
+fn detail_text(detail: f64) -> String {
+    let percent = detail * 100.0;
+    match percent < 1.0 {
+        true => format!("areas over {percent:.1}%"),
+        false => format!("areas over {percent:.0}%"),
+    }
 }
 
 /// Where the undo history stands: how many steps have been recorded, and the names of the
@@ -100,6 +148,7 @@ fn pass_label(pass: Pass) -> &'static str {
         Pass::Join => "Pieces end to end",
         Pass::Arcs => "Arcs from segments",
         Pass::Curves => "Smooth curves from segments",
+        Pass::Smooth => "Joints nearly smooth",
         Pass::Gaps => "Ends that miss",
     }
 }
@@ -112,6 +161,7 @@ fn pass_on(options: &mut Options, pass: Pass) -> &mut bool {
         Pass::Join => &mut options.join,
         Pass::Arcs => &mut options.arcs,
         Pass::Curves => &mut options.curves,
+        Pass::Smooth => &mut options.smooth,
         Pass::Gaps => &mut options.gaps,
     }
 }
@@ -122,6 +172,7 @@ fn pass_count(plan: &Plan, pass: Pass) -> String {
     match pass {
         _ if made == 0 => "none".into(),
         Pass::Arcs | Pass::Curves => format!("{made} from {}", removed + made),
+        Pass::Smooth => made.to_string(),
         _ => removed.to_string(),
     }
 }
@@ -171,6 +222,228 @@ impl DriftApp {
             .collect();
         let only = (!picked.is_empty()).then_some(picked);
         self.simplify_these(only, false, now);
+    }
+
+    /// Reduce the picked curves, or everything if no curve is picked, to their outline
+    /// ([`Editor::reduce_to_outline`]) and say what went. A Simplify under review is kept
+    /// first: this goes by the closed areas it made.
+    pub(crate) fn reduce_to_outline(&mut self, now: f64) {
+        self.abort_operation();
+        let ed = &self.drawing.editor;
+        let picked: BTreeSet<EntityId> = ed
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+            .collect();
+        let only = (!picked.is_empty()).then_some(picked);
+        self.reduce_these_to_outline(only, now);
+    }
+
+    /// [`reduce_to_outline`](Self::reduce_to_outline), of the curves of `only` (all, if
+    /// none): done with the usual detail, and its panel opened.
+    fn reduce_these_to_outline(&mut self, only: Option<BTreeSet<EntityId>>, now: f64) {
+        self.drawing.simplify_review = None;
+        self.drawing.simplified_from = None;
+        self.drawing.outline_review = Some(OutlineReview {
+            only,
+            detail: drift_edit::outline::DETAIL,
+            sliding: drift_edit::outline::DETAIL,
+            done: None,
+            applied: false,
+            mark: self.history_mark(),
+            scope: self.drawing.editor.edit_group(),
+        });
+        self.reduce_again(drift_edit::outline::DETAIL, now);
+    }
+
+    /// Whether the drawing is still as the Reduce to outline panel left it.
+    fn outline_holds(&self) -> bool {
+        self.drawing.outline_review.as_ref().is_some_and(|r| {
+            r.mark == self.history_mark() && r.scope == self.drawing.editor.edit_group()
+        })
+    }
+
+    /// The Reduce to outline panel's state, while the drawing is as it left it.
+    #[cfg(test)]
+    pub(crate) fn outline_review(&self) -> Option<&OutlineReview> {
+        let review = self.drawing.outline_review.as_ref();
+        review.filter(|_| self.outline_holds())
+    }
+
+    /// Reduce to outline again with `detail`, in place of the one the panel made: that one
+    /// is undone first, so the drawing is the original reduced once.
+    pub(crate) fn reduce_again(&mut self, detail: f64, now: f64) {
+        if !self.outline_holds() {
+            self.drawing.outline_review = None;
+            return;
+        }
+        let Some(mut review) = self.drawing.outline_review.take() else {
+            return;
+        };
+        if review.applied {
+            self.take_back_simplify();
+            review.applied = false;
+        } else {
+            self.abort_operation();
+        }
+        review.detail = detail;
+        review.sliding = detail;
+        let ed = &mut self.drawing.editor;
+        let done = ed.reduce_to_outline(review.only.as_ref(), detail);
+        let plural = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        match done {
+            Ok(done) if done.removed + done.cut == 0 => {
+                review.done = Some(done);
+                let text = "Nothing to reduce: every line here is between two large areas, \
+                            or on the outline";
+                self.set_status(text.into(), false, now);
+            }
+            Ok(done) => {
+                review.applied = true;
+                review.done = Some(done);
+                let mut text = format!(
+                    "Reduced to outline: {} removed",
+                    plural(done.removed, "curve", "curves")
+                );
+                if done.cut > 0 {
+                    text += &format!(", {} cut back", plural(done.cut, "curve", "curves"));
+                }
+                text += &format!(
+                    "; {} made {}. Undo brings the detail back.",
+                    plural(done.areas, "closed area", "closed areas"),
+                    done.kept_areas
+                );
+                self.set_status(text, false, now);
+            }
+            Err(why) => {
+                // (Nothing to go by: no panel.)
+                self.set_status(format!("Reduce to outline: {why}"), true, now);
+                return;
+            }
+        }
+        review.mark = self.history_mark();
+        self.drawing.outline_review = Some(review);
+    }
+
+    /// The Reduce to outline panel, at the canvas's top right while the drawing is as it
+    /// left it: how much detail stays, what went, and Keep or Use as drawn.
+    pub(crate) fn outline_review_window(&mut self, ctx: &egui::Context) {
+        if self.drawing.outline_review.is_none() {
+            return;
+        }
+        if !self.outline_holds() {
+            self.drawing.outline_review = None;
+            return;
+        }
+        let Some(review) = self.drawing.outline_review.as_ref() else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let dark = ctx.global_style().visuals.dark_mode;
+        let rect = self.drawing.view.canvas_rect;
+        let (detail, done, applied) = (review.detail, review.done, review.applied);
+        let mut sliding = review.sliding;
+        let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        egui::Area::new(egui::Id::new("outline_review"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(rect.right_top() + egui::vec2(-12.0, 12.0))
+            .constrain_to(rect)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::neutrals(dark).raised)
+                    .stroke(egui::Stroke::new(1.0, theme::neutrals(dark).border))
+                    .corner_radius(theme::radius::MENU)
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(250.0);
+                        keep = theme::dialog_title(ui, "Reduce to outline", true);
+                        ui.horizontal(|ui| {
+                            ui.label("Detail");
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let reset = ui
+                                        .add_enabled(
+                                            sliding != drift_edit::outline::DETAIL,
+                                            egui::Button::new("Reset").small(),
+                                        )
+                                        .on_hover_text("The usual: a fiftieth of the whole");
+                                    if reset.clicked() {
+                                        sliding = drift_edit::outline::DETAIL;
+                                        slid = true;
+                                    }
+                                    theme::hint(ui, &detail_text(sliding));
+                                },
+                            );
+                        });
+                        ui.spacing_mut().slider_width = ui.available_width();
+                        // (Drawn the way round it reads: to the right, more stays.)
+                        let mut place = detail_place(sliding);
+                        let slider = ui
+                            .add(egui::Slider::new(&mut place, 0.0..=1.0).show_value(false))
+                            .on_hover_text(
+                                "How small a closed area may be and keep its own outline, as \
+                                 a part of the whole. To the right more detail stays; to the \
+                                 left, only the largest parts",
+                            );
+                        if slider.changed() {
+                            sliding = detail_at(place);
+                        }
+                        // (The drawing follows when the slider is let go.)
+                        slid |= slider.drag_stopped() || (slider.changed() && !slider.dragged());
+                        ui.add_space(4.0);
+                        match done {
+                            Some(done) if applied => {
+                                let curves = match done.removed + done.cut {
+                                    1 => "1 curve removed or cut back".to_owned(),
+                                    n => format!("{n} curves removed or cut back"),
+                                };
+                                theme::hint(ui, &format!("{curves}."));
+                                theme::hint(
+                                    ui,
+                                    &format!(
+                                        "{} closed areas made {}.",
+                                        done.areas, done.kept_areas
+                                    ),
+                                );
+                            }
+                            _ => {
+                                theme::hint(ui, "Nothing to reduce with this much detail kept.");
+                            }
+                        }
+                        theme::dialog_buttons(ui, |ui| {
+                            keep |= ui.button("Keep").clicked();
+                            as_drawn = ui
+                                .button("Use as drawn")
+                                .on_hover_text("Undo the Reduce to outline and close")
+                                .clicked();
+                        });
+                    });
+            });
+        if as_drawn {
+            if let Some(review) = self.drawing.outline_review.take()
+                && review.applied
+            {
+                self.take_back_simplify();
+            }
+            self.set_status("As drawn: nothing reduced".into(), false, now);
+            return;
+        }
+        if keep {
+            self.drawing.outline_review = None;
+            return;
+        }
+        if let Some(review) = self.drawing.outline_review.as_mut() {
+            review.sliding = sliding;
+        }
+        if slid && sliding != detail {
+            self.reduce_again(sliding, now);
+        }
     }
 
     /// Simplify what an import just brought in (`entities`), as a step of its own after the
@@ -290,6 +563,7 @@ impl DriftApp {
             default_tolerance: tolerance,
             repair_tolerance,
             repair_gain,
+            result: None,
             strays: 0,
             sliding: tolerance,
             plan: Plan::default(),
@@ -344,10 +618,20 @@ impl DriftApp {
             .is_some_and(|s| s.hidden);
         self.drawing.simplified_from = None;
         let ed = &mut self.drawing.editor;
+        let curves_of = |ed: &Editor| -> BTreeSet<EntityId> {
+            let all = ed.doc.iter().filter(|(_, e)| !e.kind.is_point());
+            all.map(|(id, _)| id).collect()
+        };
+        let were = review.only.as_ref().map(|_| curves_of(ed));
         let done = match (&review.only, review.alone) {
             (Some(only), true) => ed.simplify_alone(only, &options),
             (only, _) => ed.simplify(only.as_ref(), &options),
         };
+        review.result = review.only.as_ref().zip(were).map(|(only, were)| {
+            let now = curves_of(ed);
+            let made = now.difference(&were);
+            only.intersection(&now).chain(made).copied().collect()
+        });
         match done {
             Ok(done) => {
                 review.applied = !done.plan.is_empty() || done.strays > 0;
@@ -481,6 +765,7 @@ impl DriftApp {
         let original = self.simplified_from().map(|s| !s.hidden);
         let mut show_original = original.unwrap_or(false);
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        let mut outline = false;
         egui::Area::new(egui::Id::new("simplify_review"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -622,6 +907,14 @@ impl DriftApp {
                                  view is close enough to hold a few thousand of its curves.",
                             );
                         }
+                        outline = ui
+                            .add(egui::Button::new("Reduce to outline").small())
+                            .on_hover_text(
+                                "Keep this, then leave only the silhouette and the lines \
+                                 between the large parts: for a thing drawn in more detail \
+                                 than a block wants. Its own undo step",
+                            )
+                            .clicked();
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui
@@ -633,6 +926,12 @@ impl DriftApp {
             });
         if as_drawn {
             self.simplify_use_as_drawn(now);
+            return;
+        }
+        if outline {
+            // (Of what was simplified, as that left it.)
+            let only = self.drawing.simplify_review.take().and_then(|r| r.result);
+            self.reduce_these_to_outline(only, now);
             return;
         }
         if keep {

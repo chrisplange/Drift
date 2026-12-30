@@ -23,10 +23,12 @@ pub mod drafting;
 pub mod expr;
 pub mod fonts;
 pub mod groups;
+pub mod id_map;
 pub mod keynotes;
 pub mod layers;
 pub mod legends;
 pub mod links;
+pub mod models;
 pub mod named_styles;
 pub mod note_runs;
 pub mod offsets;
@@ -55,8 +57,8 @@ pub mod walls;
 
 pub use affine::Affine2;
 pub use arrays::{
-    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies,
-    MOST_PLACES, PathPlaces, PathSizing, Sizing, Step, Steps,
+    Across, Amount, Array, ArrayBase, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayMade,
+    ArrayTie, ArrayTies, ArrayWas, MOST_PLACES, PathPlaces, PathSizing, Sizing, Step, Steps,
 };
 pub use blocks::{
     Block, BlockId, BlockItem, BlockLayer, BlockLink, Instance, InstanceId, OutOfLimits, Placement,
@@ -79,12 +81,17 @@ pub use drafting::{
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
+pub use id_map::{IdBuild, IdHasher, IdMap, IdSet};
 pub use keynotes::{Keynote, KeynoteError, KeynoteId};
 pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
 pub use legends::{LegendInk, LegendKey, LegendRow, LegendSet, Printed, Swatch};
 pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
+};
+pub use models::{
+    CurveOrigin, MARK_SIDE, MarkCut, ModelCurve, ModelHatch, ModelId, ModelInk, ModelSource,
+    ModelView,
 };
 pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
 pub use note_runs::{NoteRun, RunKind};

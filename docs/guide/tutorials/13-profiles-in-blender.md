@@ -6,7 +6,7 @@ you work.
 
 To bring a whole plan into Blender, walls and all, see [Plans in Blender](16-plans-in-blender.md).
 
-Time: about 15 minutes. You need Blender 4.2 or later.
+Time: about 15 minutes. You need Blender 5.0 or later.
 
 ## How it works
 
@@ -14,7 +14,7 @@ You draw each profile in Drift as a [block](07-blocks.md) and mark it as a **Ble
 profile**. Drift writes the marked blocks' curves to a small file beside the drawing, when you
 save and as you work. For `Trim.drift`, the file is `Trim.drift-profiles.json`.
 
-The **Drift Profiles** add-on reads that file in Blender. Each profile becomes a curve, with
+The **Drift** add-on reads that file in Blender. Each profile becomes a curve, with
 its origin at the block's base point. You then use the curve in one of two ways:
 
 - **Sweep:** as a bevel object, for mouldings, rails and trim.
@@ -68,19 +68,31 @@ file.
 
 ## 3. Install the add-on
 
+Drift brings the add-on with it. Choose **File → Export → Open in Blender** on any saved drawing:
+Blender starts, and asks whether to install Drift's add-on. Click **Install**. From then on Drift
+keeps it up to date: a newer Drift puts its own add-on in place of the older one the next time you
+choose **Open in Blender**, without asking again.
+
+To install it by hand instead (in a Blender that Drift doesn't start, say):
+
 1. Download `drift_profiles-<version>.zip` from the
    [release](https://github.com/chrisplange/drift-releases/releases) that matches your copy
    of Drift. It is attached to every release.
 2. In Blender, open **Edit → Preferences → Get Extensions**. Open the menu at the top
    right, choose **Install from Disk…**, and pick the zip.
 
-The add-on adds **File → Import → Drift**, and a **Drift** tab to the 3D view's
-sidebar (press N).
+The add-on is listed as **Drift**. It adds **File → Import → Drift**, and a **Drift** tab to the
+3D view's sidebar (press N). A drawing dropped on the 3D view is imported too.
+
+- Drift only updates an add-on that is where Blender keeps what is installed from a file. One you
+  put anywhere else is yours to update.
+- An add-on newer than your Drift is left alone.
 
 ## 4. Import
 
-1. Choose **File → Import → Drift (.drift-link.json, .drift-profiles.json)**, and pick
-   `Trim.drift-profiles.json`.
+1. Drop `Trim.drift` on the 3D view, or choose **File → Import → Drift (.drift)** and pick it.
+   The drawing stands for the files Drift keeps beside it. (Picking `Trim.drift-profiles.json`
+   itself does the same.)
 2. A dialog lists the profiles. Untick any you don't want, and choose how each is laid:
    - **XY · sweep:** flat, for a bevel object. This is the default for closed profiles.
    - **XZ · lathe:** standing up, to spin round Z. The profile's x is the radius. This is
@@ -114,19 +126,21 @@ In Drift, edit `Crown` (double-click a copy) and change it: drag a point, or cha
 The moulding in Blender follows within a fraction of a second. The **Drift** tab's status line says
 what was updated, and when.
 
-- **Auto-reload** in the Drift tab does this, for each scene. Importing turns it on; untick it to stop. Without it,
-  click **Reload All**, or select the profile objects and click **Selected**.
+- Blender follows Drift from the moment you import, for each scene. To stop for a while, open the menu at
+  the right of the **Drift** tab's header (the small arrow) and tick **Pause Following**. The tab then says
+  **Paused**, with **Follow Drift** to go on. While paused, **Reload All** in the same menu brings everything
+  up to date once, and **Reload Selected** the selected profiles.
 - Drift writes the profiles file as the drawing changes, undo included, at most ten times a second.
 - The drawing must have been saved once, so the file has a place beside it. The drawing itself isn't
   saved for you. If you close it without saving, Blender goes back to the saved shape.
 - Only profiles that changed are loaded, so the rest of a scene isn't worked out again.
 - A curve open in Edit Mode waits until you leave it. So does everything while a render runs.
-- **Reload All** and **Selected** also undo changes made to a profile's curve in Blender.
+- **Reload All** and **Reload Selected** also undo changes made to a profile's curve in Blender.
 
 ## 8. Sizes of one profile
 
 If the block is [parametric](07-blocks.md) and has types, such as 3″, 4″ and 5″ crowns, they all come
-with it. Select the profile in Blender and pick one from the menu in the **Drift** tab. Each object
+with it. Select the profile in Blender and pick one from the menu under **Profile** in the **Drift** tab. Each object
 keeps its own type. A copy made with Alt+D gets a curve of its own when you give it another type.
 
 A profile is matched by its block, not its name. If you rename a block in Drift, the
@@ -139,10 +153,12 @@ If you delete a block, or unmark it, the Blender object stays. The Drift tab lis
 
 - Arcs, circles and ellipses become Bézier curves, accurate to within a few millionths of
   their size.
-- The add-on never reads the `.drift` file itself, only the profiles file (and the link file).
+- The add-on never reads the `.drift` file itself, only the profiles file (and the link file) beside it.
+  Picking or dropping the drawing only says which files those are.
 - Move or copy the .blend and the drawing together and Blender finds the file again when you open
   the .blend. If you moved only the drawing, select a profile and click the folder beside the
-  file's name in the **Drift** tab to **relink** it, with everything else that follows that file.
+  file's name in the **Drift** tab to **relink** it (pick the drawing where it is now), with everything
+  else that follows that file.
 
 ## Next
 

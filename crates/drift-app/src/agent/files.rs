@@ -308,6 +308,11 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
                 let art = drift_io::svg_import::read(&text(), &stem)?;
                 ed.import_svg_underlay(&name, &art, scale)?
             }
+            // (An Illustrator file from before it saved PDF, or as other programs write it.)
+            "ai" if drift_io::ai::is_postscript(&bytes) => {
+                let art = drift_io::ai::read(&bytes, &stem)?;
+                ed.import_svg_underlay(&name, &art, scale)?
+            }
             "pdf" | "ai" => ed.import_pdf_underlay(&name, &bytes, page, scale, true)?,
             // Read at full size, then drawn at 1 : scale, as the import dialog does it.
             "dxf" => {
@@ -337,6 +342,8 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         "svg" | "pdf" | "ai" => {
             let art = if ext == "svg" {
                 drift_io::svg_import::read(&text(), &stem)?
+            } else if ext == "ai" && drift_io::ai::is_postscript(&bytes) {
+                drift_io::ai::read(&bytes, &stem)?
             } else {
                 drift_io::pdf_import::read_artwork(&bytes, page, &stem)?
             };
@@ -430,15 +437,22 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         .filter(|id| ed.doc.get(**id).is_some_and(|e| !e.kind.is_point()))
         .map(|id| args::id(*id))
         .collect();
-    // A picture of what was mended, the curves that changed as they were over it.
-    if let Some(before) = ghost
-        && args::opt_bool(a, "picture")?.unwrap_or(true)
-    {
-        let region = b.map(|b| {
-            let pad = (b.max - b.min).max_element() * 0.06;
-            [b.min.x - pad, b.min.y - pad, b.max.x + pad, b.max.y + pad]
-        });
-        super::simplify::picture(s, before, region, image);
+    // A picture of what was mended, the curves that changed as they were under it, and
+    // its closed areas numbered.
+    let mut numbered = None;
+    if let Some(before) = ghost {
+        let areas = super::regions::numbered(&super::simplify::outlines(&s.editor));
+        let most = &areas[..areas.len().min(super::simplify::MOST_AREAS)];
+        let units = s.editor.doc.units();
+        numbered = Some(super::regions::listing(most, units, |_| None));
+        if args::opt_bool(a, "picture")?.unwrap_or(true) {
+            let region = b.map(|b| {
+                let pad = (b.max - b.min).max_element() * 0.06;
+                [b.min.x - pad, b.min.y - pad, b.max.x + pad, b.max.y + pad]
+            });
+            let marks = super::regions::marks(most);
+            super::simplify::picture_with(s, before, marks, region, image);
+        }
     }
     Ok(json!({
         "curves": curves,
@@ -448,6 +462,7 @@ pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         "notes": notes,
         "pictures": pictures.map(|id| id.to_string()),
         "simplified": simplified,
+        "regions": numbered,
         "ids": (curves <= MOST_IDS).then_some(made_ids),
     }))
 }
@@ -489,7 +504,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             extension_of(&format)
         ));
     }
-    const FORMATS: [&str; 6] = ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"];
+    const FORMATS: [&str; 7] = ["pdf", "svg", "ai", "dwg", "dxf", "dxf-r12", "png"];
     if !FORMATS.contains(&format.as_str()) {
         return Err(format!("can't export .{format} ({})", FORMATS.join(", ")));
     }
@@ -531,16 +546,27 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             });
             drift_io::pdf::write(&pages, &title)
         }
-        "svg" => {
+        "svg" | "ai" => {
             let pages = crate::output::as_finished(&mut s.editor, |ed| {
-                let fit = crate::output::PdfPlacement::Fit;
-                crate::output::sheet_pages(ed, &mut s.patterns, &painter, &title, fit)
+                // An Illustrator file of a drawing with no sheets is at true size.
+                let placement = if format == "ai" {
+                    crate::output::PdfPlacement::TrueScale
+                } else {
+                    crate::output::PdfPlacement::Fit
+                };
+                crate::output::sheet_pages(ed, &mut s.patterns, &painter, &title, placement)
             });
             let index = args::opt_f64(a, "sheet")?.unwrap_or(1.0).max(1.0) as usize - 1;
             let page = pages
                 .get(index)
                 .ok_or(format!("there are {} sheet(s)", pages.len()))?;
-            drift_io::svg::write(page).into_bytes()
+            if format == "ai" {
+                let (bytes, said) = drift_io::ai::write(page)?;
+                note = said;
+                bytes
+            } else {
+                drift_io::svg::write(page).into_bytes()
+            }
         }
         "dwg" | "dxf" | "dxf-r12" => {
             use crate::output::CadFormat;
@@ -568,7 +594,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
         }
         other => {
             return Err(format!(
-                "can't export .{other} (pdf, svg, dwg, dxf, dxf-r12 or png)"
+                "can't export .{other} (pdf, svg, ai, dwg, dxf, dxf-r12 or png)"
             ));
         }
     };
@@ -750,20 +776,7 @@ fn flatten(ed: &mut drift_edit::editor::Editor) -> Value {
 /// and with `simplify` mended first: everything the file shows as plain curves (the copies
 /// of its blocks exploded), simplified as the `simplify` tool does it, which is then the
 /// file's first block, the whole drawing. With them, what the mending did, and a picture.
-pub(super) fn read_blocks_mended(
-    s: &mut Session,
-    raw: &str,
-    a: &Value,
-    image: &mut Option<Vec<u8>>,
-) -> Result<
-    (
-        PathBuf,
-        u64,
-        drift_edit::block_files::BlockFile,
-        Option<Value>,
-    ),
-    String,
-> {
+pub(super) fn read_blocks_mended(s: &mut Session, raw: &str, a: &Value) -> Result<Mended, String> {
     use drift_edit::block_files::BlockFile;
     let path = resolve(s, raw, true)?;
     let ext = extension(&path);
@@ -779,7 +792,14 @@ pub(super) fn read_blocks_mended(
     let failed = |e: String| format!("{}: {e}", shown(&path));
     let (import, note) = read_cad(&bytes, &ext, units, unit_arg(a)?, 1.0).map_err(failed)?;
     let (mut ed, skipped) = BlockFile::cad_drawing(&import, units).map_err(failed)?;
-    let mut mended = None;
+    let (mut mended, mut changed) = (None, Vec::new());
+    let (mut views, mut view) = (None, None);
+    let mut recentred = false;
+    if !args::opt_bool(a, "simplify")?.unwrap_or(false)
+        && a.get("view").is_some_and(|v| !v.is_null())
+    {
+        return Err("`view` goes with `simplify`".into());
+    }
     if args::opt_bool(a, "simplify")?.unwrap_or(false) {
         // (Copies of copies: until none is left.)
         for _ in 0..8 {
@@ -791,6 +811,42 @@ pub(super) fn read_blocks_mended(
             ed.selection.clear();
             ed.selected_instances = copies;
             ed.explode_selected();
+        }
+        // A sheet of several views (a front, a side, a plan): one of them, if asked for,
+        // about its own middle; and all of them listed, to choose from.
+        let found = views_of(&ed);
+        if found.len() > 1 {
+            views = Some(list_views(&found, units));
+        }
+        match args::opt_f64(a, "view")? {
+            // (One view, drawn far from the origin: a block is placed by its own middle,
+            // not by a point a sheet's width away.)
+            None => {
+                if let [only] = &found[..] {
+                    let b = only.bounds;
+                    let size = (b.max - b.min).max_element();
+                    let far =
+                        b.min.x > size || b.max.x < -size || b.min.y > size || b.max.y < -size;
+                    if far {
+                        keep_view(&mut ed, &found, 0);
+                        recentred = true;
+                    }
+                }
+            }
+            Some(n) => {
+                let k = (n >= 1.0 && n.fract() == 0.0)
+                    .then_some(n as usize)
+                    .filter(|k| *k <= found.len())
+                    .ok_or_else(|| {
+                        format!(
+                            "`view`: {} has {} view(s), numbered from 1",
+                            shown(&path),
+                            found.len()
+                        )
+                    })?;
+                keep_view(&mut ed, &found, k - 1);
+                view = Some(k);
+            }
         }
         // Flattened first, if asked: curves on different layers or with different looks
         // never become one, and a block for placing wants neither.
@@ -804,30 +860,204 @@ pub(super) fn read_blocks_mended(
             None => drift_edit::editor::Editor::repair_tolerance(&curves),
         };
         let before = super::simplify::counts(&mut ed);
+        let mirror = super::simplify::near_mirror(&ed, None, a, true)?;
         let done = ed.simplify(None, &super::simplify::options(tolerance))?;
         let mut v = super::simplify::report(&mut ed, &done, tolerance);
         v["before"] = before;
+        // Nearly the same on both sides of a line: made exactly so, unless told not to.
+        if let Some(made) = super::simplify::symmetric(&mut ed, None, a, mirror, tolerance)? {
+            v["made_symmetric"] = made;
+        }
+        // Reduced to its outline, if asked: after the mending, which is what makes the
+        // closed areas it goes by.
+        if args::opt_bool(a, "outline")?.unwrap_or(false) {
+            let detail = match args::opt_f64(a, "detail")? {
+                None => drift_edit::outline::DETAIL,
+                Some(d) if d > 0.0 && d <= 0.5 => d,
+                Some(_) => {
+                    return Err("`detail` is a part of the whole area: above 0, 0.5 at most".into());
+                }
+            };
+            let done = ed.reduce_to_outline(None, detail).map_err(failed)?;
+            v["outlined"] = json!({
+                "areas": done.areas,
+                "areas_kept": done.kept_areas,
+                "curves_removed": done.removed,
+                "of_them_bounding_nothing": done.open_removed,
+                "curves_cut": done.cut,
+                "detail": args::num(detail),
+            });
+        }
         v["after"] = super::simplify::state(&mut ed);
         if let Some(flattened) = flattened {
             v["flattened"] = flattened;
         }
-        if !done.before.is_empty() && args::opt_bool(a, "picture")?.unwrap_or(true) {
-            // (The picture is of the file's drawing, not of the one it goes into.)
-            std::mem::swap(&mut s.editor, &mut ed);
-            super::simplify::picture(s, done.before, None, image);
-            std::mem::swap(&mut s.editor, &mut ed);
-            v["picture"] = json!(super::simplify::PICTURE);
-        }
+        changed = done.before;
         mended = Some(v);
     }
+    let stem = match view {
+        Some(k) => format!("{stem} (view {k})"),
+        None => stem,
+    };
     let mut file = BlockFile::of_cad_drawing(&ed.doc, &skipped, &stem).map_err(failed)?;
     file.notes.extend(note);
+    if recentred {
+        file.notes
+            .push("it was drawn far from the origin: the block's base point is its middle".into());
+    }
     let b = ed.bounds();
     if !b.is_empty() {
         let d = b.max - b.min;
         file.notes.push(format!("it is {}", size_text(units, d)));
     }
-    Ok((path, sum, file, mended))
+    Ok(Mended {
+        path,
+        sum,
+        file,
+        report: mended,
+        changed,
+        views,
+    })
+}
+
+/// A view of a sheet: curves that are together, apart from the rest.
+struct View {
+    curves: Vec<drift_core::EntityId>,
+    bounds: drift_core::Bounds,
+}
+
+/// Curves are of one view where their boxes are within this part of the sheet's size of
+/// each other; and a view smaller than this part of the largest one is a stray mark, no
+/// view.
+const VIEW_GAP: f64 = 0.02;
+const VIEW_LEAST: f64 = 0.05;
+
+/// The views a drawing holds, in reading order (rows from the top, each from the left).
+fn views_of(ed: &drift_edit::editor::Editor) -> Vec<View> {
+    let doc = &ed.doc;
+    let curves: Vec<(drift_core::EntityId, drift_core::Bounds)> = doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .filter_map(|(id, _)| Some((id, doc.shape(id)?.bounds())))
+        .filter(|(_, b)| b.min.is_finite() && b.max.is_finite())
+        .collect();
+    let mut all = drift_core::Bounds::EMPTY;
+    for (_, b) in &curves {
+        all.include(b.min);
+        all.include(b.max);
+    }
+    if curves.is_empty() {
+        return Vec::new();
+    }
+    let size = (all.max - all.min).max_element();
+    let gap = DVec2::splat(size * VIEW_GAP);
+    let index = drift_geom::BoxIndex::new(curves.iter().map(|c| c.1));
+    // (Each curve's group is the one its group's first curve is in.)
+    let mut of: Vec<usize> = (0..curves.len()).collect();
+    fn root(of: &mut [usize], mut i: usize) -> usize {
+        while of[i] != i {
+            of[i] = of[of[i]];
+            i = of[i];
+        }
+        i
+    }
+    for (i, (_, b)) in curves.iter().enumerate() {
+        let reach = drift_core::Bounds {
+            min: b.min - gap,
+            max: b.max + gap,
+        };
+        for j in index.near(&reach) {
+            let (x, y) = (root(&mut of, i), root(&mut of, j));
+            if x != y {
+                of[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, View> = Default::default();
+    for (i, (id, b)) in curves.iter().enumerate() {
+        let view = groups.entry(root(&mut of, i)).or_insert(View {
+            curves: Vec::new(),
+            bounds: drift_core::Bounds::EMPTY,
+        });
+        view.curves.push(*id);
+        view.bounds.include(b.min);
+        view.bounds.include(b.max);
+    }
+    let extent = |v: &View| (v.bounds.max - v.bounds.min).max_element();
+    let mut views: Vec<View> = groups.into_values().collect();
+    let largest = views.iter().map(extent).fold(0.0, f64::max);
+    views.retain(|v| extent(v) >= largest * VIEW_LEAST);
+    // Rows: a view is in the row of the highest view left that it is beside.
+    views.sort_by(|a, b| b.bounds.max.y.total_cmp(&a.bounds.max.y));
+    let mut rows: Vec<Vec<View>> = Vec::new();
+    for view in views {
+        let middle = view.bounds.center().y;
+        match rows.last_mut() {
+            Some(row) if row.iter().any(|v| middle >= v.bounds.min.y) => row.push(view),
+            _ => rows.push(vec![view]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.bounds.min.x.total_cmp(&b.bounds.min.x));
+    }
+    rows.into_iter().flatten().collect()
+}
+
+/// The views as a tool lists them.
+fn list_views(views: &[View], units: Units) -> Value {
+    let list: Vec<Value> = views
+        .iter()
+        .enumerate()
+        .map(|(k, v)| {
+            let b = v.bounds;
+            json!({
+                "view": k + 1,
+                "curves": v.curves.len(),
+                "size": size_text(units, b.max - b.min),
+                "bounds": [args::num(b.min.x), args::num(b.min.y), args::num(b.max.x), args::num(b.max.y)],
+            })
+        })
+        .collect();
+    json!(list)
+}
+
+/// Leave the drawing with view `keep` of `views` alone, its middle at the origin.
+fn keep_view(ed: &mut drift_edit::editor::Editor, views: &[View], keep: usize) {
+    let kept: std::collections::HashSet<_> = views[keep].curves.iter().copied().collect();
+    let doc = &mut ed.doc;
+    let others: Vec<_> = doc
+        .iter()
+        .filter(|(id, e)| !e.kind.is_point() && !kept.contains(id))
+        .map(|(id, _)| id)
+        .collect();
+    doc.begin();
+    doc.delete(others);
+    let unused: Vec<_> = doc
+        .iter()
+        .filter(|(id, e)| e.kind.is_point() && doc.users_of(*id).next().is_none())
+        .map(|(id, _)| id)
+        .collect();
+    doc.delete(unused);
+    let points: Vec<_> = doc
+        .iter()
+        .filter(|(_, e)| e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    doc.translate(points, -views[keep].bounds.center());
+    ed.commit_import("View");
+}
+
+/// A file's blocks as [`read_blocks_mended`] read them.
+pub(super) struct Mended {
+    pub path: PathBuf,
+    pub sum: u64,
+    pub file: drift_edit::block_files::BlockFile,
+    /// What mending did, where it was asked for.
+    pub report: Option<Value>,
+    /// The curves it changed, as they were: to show under the block.
+    pub changed: Vec<drift_core::Shape>,
+    /// The views the file holds, where it holds several.
+    pub views: Option<Value>,
 }
 
 /// The link of a block read from the file at `path` (which holds `sum`): the file in full,

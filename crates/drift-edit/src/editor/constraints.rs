@@ -166,6 +166,7 @@ impl Editor {
                 }
             }
             self.settle_fillet(c);
+            self.turn_in_line(c, keep);
         }
         self.check_new_constraints(label, &ids, &before, &degenerate_before, keep, typed)?;
         ids.truncate(constraints.len());
@@ -2546,7 +2547,7 @@ impl Editor {
 
     /// The relation like `wanted` that is already on the sketch: the same kind, on the same
     /// geometry.
-    pub(super) fn existing_relation(&self, wanted: &Constraint) -> Option<ConstraintId> {
+    pub(crate) fn existing_relation(&self, wanted: &Constraint) -> Option<ConstraintId> {
         let on = |c: &Constraint| {
             let mut ids: Vec<EntityId> = c.entities().collect();
             ids.sort_unstable();

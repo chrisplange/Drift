@@ -290,8 +290,8 @@ fn import_dxf(h: &mut Harness<'_, DriftApp>, test: &str, text: &str) {
     let path = dir.join("file.dxf");
     std::fs::write(&path, text).unwrap();
     super::import::drop_file(h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    h.get_by_label("Editable geometry").click();
+    h.run();
     h.get_by_label("Import").click();
     // (A frame at a time: while the passes land the canvas keeps repainting.)
     for _ in 0..4 {
@@ -487,4 +487,142 @@ fn repair_is_offered_for_a_file_that_comes_in_in_pieces() {
     // Undo: the file as drawn.
     run(&mut h, Command::Undo);
     assert_eq!(curves(&h), 32);
+}
+
+/// A shade of forty ribs on a body, and a square beside them: 200 wide, the square at
+/// x = 300.
+fn ribbed_shade(h: &mut Harness<'_, DriftApp>) -> Vec<EntityId> {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    fn line(doc: &mut drift_core::Document, a: (f64, f64), b: (f64, f64)) -> EntityId {
+        let (a, b) = (
+            doc.add_point(DVec2::new(a.0, a.1)),
+            doc.add_point(DVec2::new(b.0, b.1)),
+        );
+        doc.add_line(a, b).unwrap()
+    }
+    let mut shade = Vec::new();
+    for (x, y, w, t) in [(0.0, 0.0, 200.0, 100.0), (0.0, -60.0, 200.0, 60.0)] {
+        let c = [(x, y), (x + w, y), (x + w, y + t), (x, y + t)];
+        for k in 0..4 {
+            shade.push(line(&mut ed.doc, c[k], c[(k + 1) % 4]));
+        }
+    }
+    for k in 1..40 {
+        let x = f64::from(k) * 5.0;
+        shade.push(line(&mut ed.doc, (x, 0.0), (x, 100.0)));
+    }
+    // The square beside it, with a cross in it.
+    for (a, b) in [
+        ((300.0, 0.0), (340.0, 0.0)),
+        ((340.0, 0.0), (340.0, 40.0)),
+        ((340.0, 40.0), (300.0, 40.0)),
+        ((300.0, 40.0), (300.0, 0.0)),
+        ((300.0, 0.0), (340.0, 40.0)),
+        ((340.0, 0.0), (300.0, 40.0)),
+    ] {
+        line(&mut ed.doc, a, b);
+    }
+    assert!(ed.commit_import("Import"));
+    shade
+}
+
+#[test]
+fn reduce_to_outline_leaves_the_large_parts_in_one_step() {
+    let Some(mut h) = harness() else { return };
+    let shade = ribbed_shade(&mut h);
+    run(&mut h, Command::ZoomToFit);
+    let all = curves(&h);
+    assert_eq!(all, 8 + 39 + 6);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    // What is picked alone: the shade's ribs go, the square's cross stays.
+    h.state_mut().drawing.editor.selection = shade.iter().copied().collect();
+    run(&mut h, Command::ReduceToOutline);
+    assert_eq!(curves(&h), 5 + 6, "{}", status(&h));
+    assert!(
+        status(&h).contains("41 closed areas made 2"),
+        "{}",
+        status(&h)
+    );
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), all);
+    // Nothing picked: everything. The cross's four small triangles are one square.
+    h.state_mut().drawing.editor.selection.clear();
+    run(&mut h, Command::ReduceToOutline);
+    assert_eq!(curves(&h), 5 + 4, "{}", status(&h));
+    // Again: nothing more to take.
+    run(&mut h, Command::ReduceToOutline);
+    assert!(
+        status(&h).starts_with("Nothing to reduce"),
+        "{}",
+        status(&h)
+    );
+}
+
+#[test]
+fn the_simplify_panel_offers_reduce_to_outline_of_what_it_simplified() {
+    let Some(mut h) = harness() else { return };
+    let shade = ribbed_shade(&mut h);
+    run(&mut h, Command::ZoomToFit);
+    h.state_mut().drawing.editor.selection = shade.iter().copied().collect();
+    // Simplify joins the body's and the shade's sides end to end; the panel's button keeps
+    // that and reduces what it simplified, as a step of its own.
+    run(&mut h, Command::Simplify);
+    assert!(h.state().simplify_review().is_some());
+    let simplified = curves(&h);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    h.get_by_label("Reduce to outline").click();
+    h.run();
+    assert!(h.state().simplify_review().is_none());
+    assert_eq!(curves(&h), 5 + 6, "{}", status(&h));
+    assert!(
+        status(&h).starts_with("Reduced to outline"),
+        "{}",
+        status(&h)
+    );
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), simplified);
+}
+
+#[test]
+fn the_outline_panel_says_how_much_detail_stays() {
+    let Some(mut h) = harness() else { return };
+    ribbed_shade(&mut h);
+    run(&mut h, Command::ZoomToFit);
+    let all = curves(&h);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    run(&mut h, Command::ReduceToOutline);
+    // The usual detail: the cross in the square goes with the ribs.
+    assert_eq!(curves(&h), 5 + 4);
+    let review = h.state().outline_review().expect("the panel is open");
+    assert_eq!(review.detail, drift_edit::outline::DETAIL);
+    assert!(h.query_by_label("45 closed areas made 3.").is_some());
+    assert!(h.query_by_label("areas over 2%").is_some());
+    // More detail kept: the cross's triangles are a hundredth of the whole each and stay;
+    // the ribs are thin, and go whatever the detail. Still one step.
+    let now = h.ctx.input(|i| i.time);
+    h.state_mut().reduce_again(0.005, now);
+    h.run();
+    assert_eq!(curves(&h), 5 + 6);
+    assert_eq!(h.state().outline_review().unwrap().detail, 0.005);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert!(h.query_by_label("areas over 0.5%").is_some());
+    // Reset: the usual again.
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(curves(&h), 5 + 4);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    // As drawn: everything back, no step, the panel closed.
+    h.get_by_label("Use as drawn").click();
+    h.run();
+    assert_eq!(curves(&h), all);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
+    assert!(h.state().outline_review().is_none());
+    // Anything else done to the drawing closes it.
+    run(&mut h, Command::ReduceToOutline);
+    assert!(h.state().outline_review().is_some());
+    run(&mut h, Command::Undo);
+    assert!(h.state().outline_review().is_none());
 }

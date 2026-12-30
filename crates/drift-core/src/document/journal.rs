@@ -40,6 +40,7 @@ pub(super) enum Key {
     SheetMasters,
     Room(crate::RoomId),
     Keynote(crate::KeynoteId),
+    Model(crate::ModelId),
     LegendWords,
     Fonts,
     Sheet(SheetId),
@@ -51,10 +52,12 @@ pub(super) enum Key {
     Underlay(UnderlayId),
     Text(TextId),
     Wall(WallId),
+    WallHeight,
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
     Array(ArrayId),
+    ArrayKinds(ArrayId),
     LinkedView(LinkedViewId),
     Link(LinkId),
 }
@@ -92,6 +95,7 @@ pub(super) enum Record {
     SheetMasters(Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>),
     Room(Box<crate::Room>),
     Keynote(Box<crate::Keynote>),
+    Model(Shared<crate::ModelSource>),
     LegendWords(Shared<Vec<(crate::LegendKey, String)>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
@@ -103,10 +107,12 @@ pub(super) enum Record {
     Underlay(Box<Underlay>),
     Text(Box<SketchText>),
     Wall(Box<Wall>),
+    WallHeight(crate::Amount),
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
     Array(Box<Array>),
+    ArrayKinds(Box<ArrayKinds>),
     LinkedView(Box<LinkedView>),
     Link(Box<crate::Link>),
 }
@@ -154,6 +160,14 @@ impl Record {
                     + std::mem::size_of_val(a.blocks.as_slice())
                     + pairs * size_of::<((u32, EntityId), EntityId)>()
             }
+            Record::ArrayKinds(k) => {
+                let each = size_of::<(crate::ArrayKind, crate::ArrayWas)>();
+                let lists = k.0.values().map(|was| {
+                    std::mem::size_of_val(was.layout.path())
+                        + std::mem::size_of_val(was.dims.as_slice())
+                });
+                k.0.len() * each + lists.sum::<usize>()
+            }
             Record::OnlyIn(views) => set(views),
             Record::View(v) => {
                 let look = size_of::<(crate::LayerId, crate::LayerLook)>();
@@ -168,6 +182,12 @@ impl Record {
             Record::Expression(e) => e.len(),
             Record::Room(r) => r.name.len() + r.number.len(),
             Record::Keynote(k) => k.key.len() + k.text.len() + k.group.len(),
+            // (A step that draws a model's views again keeps the record there was.)
+            Record::Model(m) => m
+                .views
+                .iter()
+                .map(|v| std::mem::size_of_val(v.curves.as_slice()))
+                .sum(),
             Record::LegendWords(all) => all.iter().map(|(k, t)| size_of_val(k) + t.len()).sum(),
             Record::SheetMasters(all) => all
                 .values()
@@ -238,6 +258,7 @@ impl Record {
             Record::Opening(b) => size_of_val(&**b),
             Record::Offset(b) => size_of_val(&**b),
             Record::Array(b) => size_of_val(&**b),
+            Record::ArrayKinds(b) => size_of_val(&**b),
             Record::LinkedView(b) => size_of_val(&**b),
             Record::Link(b) => size_of_val(&**b),
             _ => 0,
@@ -261,7 +282,7 @@ fn change_bytes(before: &Option<Record>, after: &Option<Record>) -> usize {
 pub(super) struct Journal {
     /// Keys first touched since the transaction began (or was reopened), and their
     /// pre-images. None of them is in `lower`.
-    open: HashMap<Key, Option<Record>>,
+    open: HashMap<Key, Option<Record>, crate::IdBuild>,
     /// The step reopened: its changes, sorted by key (before and after).
     lower: Vec<(Key, Option<Record>, Option<Record>)>,
     /// Keys of `lower` touched again since the reopen.
@@ -641,6 +662,29 @@ impl Document {
         ids
     }
 
+    /// Every entity the open transaction touched, in id order, each as it was when the
+    /// transaction began (None: made in it): [`entities_touched_in_transaction`] with
+    /// [`entity_before_transaction`] of each, in one pass (#253: a drag of a big drawing asks
+    /// for all of them every frame).
+    ///
+    /// [`entities_touched_in_transaction`]: Self::entities_touched_in_transaction
+    /// [`entity_before_transaction`]: Self::entity_before_transaction
+    pub fn entities_before_in_transaction(&self) -> Vec<(EntityId, Option<&Entity>)> {
+        let Some(journal) = &self.journal else {
+            return Vec::new();
+        };
+        let mut out: Vec<(EntityId, Option<&Entity>)> = journal
+            .iter()
+            .filter_map(|(k, before)| match (k, before) {
+                (Key::Entity(id), Some(Record::Entity(e))) => Some((*id, Some(e))),
+                (Key::Entity(id), _) => Some((*id, None)),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable_by_key(|(id, _)| *id);
+        out
+    }
+
     /// The walls the open transaction added, changed or removed, and the paths it touched
     /// (sorted).
     pub fn walls_and_paths_touched_in_transaction(&self) -> (Vec<WallId>, Vec<PathId>) {
@@ -806,6 +850,16 @@ impl Document {
             Some(_) => None,
             None => self.entities.get(&id).copied(),
         }
+    }
+
+    /// The shape entity `id` had when the open transaction began (see
+    /// [`entity_before_transaction`](Self::entity_before_transaction)).
+    pub fn shape_before_transaction(&self, id: EntityId) -> Option<Shape> {
+        let before = |id| self.entity_before_transaction(id).map(|e| e.kind);
+        super::shape_by(before(id)?, |p| match before(p)? {
+            EntityKind::Point(at) => Some(at),
+            _ => None,
+        })
     }
 
     /// Fill `id` as it was when the open transaction began (see
@@ -1032,6 +1086,7 @@ impl Document {
             Key::Patterns => Some(Record::Patterns(self.patterns.clone())),
             Key::Logo => Some(Record::Logo(self.logo.clone())),
             Key::Rules => Some(Record::Rules(self.rules)),
+            Key::WallHeight => self.wall_height.clone().map(Record::WallHeight),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
@@ -1039,6 +1094,7 @@ impl Document {
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
             Key::SheetMasters => Some(Record::SheetMasters(self.sheet_masters.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
+            Key::Model(id) => self.models.get(&id).cloned().map(Record::Model),
             Key::Keynote(id) => {
                 let k = self.keynotes.get(&id).cloned();
                 k.map(Box::new).map(Record::Keynote)
@@ -1091,6 +1147,12 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Array),
+            Key::ArrayKinds(id) => self
+                .array_kinds
+                .get(&id)
+                .cloned()
+                .map(Box::new)
+                .map(Record::ArrayKinds),
             Key::LinkedView(id) => self
                 .linked_views
                 .get(&id)
@@ -1287,6 +1349,8 @@ impl Document {
             (Key::Logo, _) => {}
             (Key::Rules, Some(Record::Rules(r))) => self.rules = r,
             (Key::Rules, _) => {}
+            (Key::WallHeight, Some(Record::WallHeight(h))) => self.wall_height = Some(h),
+            (Key::WallHeight, _) => self.wall_height = None,
             (Key::Project, Some(Record::Project(p))) => self.project = *p,
             (Key::Project, _) => {}
             (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
@@ -1310,6 +1374,12 @@ impl Document {
             }
             (Key::Keynote(id), _) => {
                 self.keynotes.remove(&id);
+            }
+            (Key::Model(id), Some(Record::Model(m))) => {
+                self.models.insert(id, m);
+            }
+            (Key::Model(id), _) => {
+                self.models.remove(&id);
             }
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
@@ -1395,6 +1465,12 @@ impl Document {
             (Key::Array(id), _) => {
                 self.arrays.remove(&id);
             }
+            (Key::ArrayKinds(id), Some(Record::ArrayKinds(k))) => {
+                self.array_kinds.insert(id, *k);
+            }
+            (Key::ArrayKinds(id), _) => {
+                self.array_kinds.remove(&id);
+            }
             (Key::LinkedView(id), Some(Record::LinkedView(v))) => {
                 self.linked_views.insert(id, *v);
             }
@@ -1455,6 +1531,9 @@ impl Document {
         keys.push(Key::Patterns);
         keys.push(Key::Logo);
         keys.push(Key::Rules);
+        if self.wall_height.is_some() {
+            keys.push(Key::WallHeight);
+        }
         keys.push(Key::Project);
         keys.push(Key::Issues);
         keys.push(Key::LegendWords);
@@ -1463,6 +1542,7 @@ impl Document {
         keys.push(Key::SheetMasters);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
         keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));
+        keys.extend(self.models.keys().map(|id| Key::Model(*id)));
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));
@@ -1477,6 +1557,7 @@ impl Document {
         keys.extend(self.openings.keys().map(|id| Key::Opening(*id)));
         keys.extend(self.offsets.keys().map(|id| Key::Offset(*id)));
         keys.extend(self.arrays.keys().map(|id| Key::Array(*id)));
+        keys.extend(self.array_kinds.keys().map(|id| Key::ArrayKinds(*id)));
         keys.extend(self.linked_views.keys().map(|id| Key::LinkedView(*id)));
         keys.extend(self.links.ids().map(Key::Link));
         keys

@@ -42,6 +42,9 @@ cd apps\web
 trunk build --release --cargo-profile web-release --public-url /app/ --dist ..\..\website\public\app
 ```
 
+The build packs the app's `.wasm` (`apps/web/pack.mjs`), as Cloudflare Pages takes no file over
+25 MiB, and its page unpacks it.
+
 (In Git Bash, put `MSYS_NO_PATHCONV=1` in front of that command, or `/app/` gets turned into
 a Windows path.)
 

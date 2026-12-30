@@ -26,6 +26,10 @@ pub(crate) const SVG_FILE: FileType = FileType {
     name: "SVG",
     extensions: &["svg"],
 };
+pub(crate) const AI_FILE: FileType = FileType {
+    name: "Adobe Illustrator",
+    extensions: &["ai"],
+};
 pub(crate) const DXF_FILE: FileType = FileType {
     name: "DXF",
     extensions: &["dxf"],
@@ -302,6 +306,8 @@ pub(crate) enum Output {
     Pdf,
     /// A file for each sheet.
     Svg,
+    /// An Illustrator file for each sheet.
+    Ai,
     Print,
 }
 
@@ -699,6 +705,22 @@ pub(crate) struct ViewActions {
 }
 
 /// A view's menu: the actions `a` offers, in the one order. Returns the one chosen.
+/// A picked view's "Export view as PNG…" in a right-click menu: whether it was chosen. It
+/// opens Export PNG on Selected view.
+pub(crate) fn export_view_item(ui: &mut egui::Ui) -> bool {
+    let chosen = ui
+        .button("Export view as PNG…")
+        .on_hover_text(
+            "A picture of this view by itself, as a sheet shows it: its size, background and \
+             look are chosen next",
+        )
+        .clicked();
+    if chosen {
+        ui.close();
+    }
+    chosen
+}
+
 pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAction> {
     let mut chose = None;
     if let Some((sheet, label, here)) = &a.place {
@@ -889,6 +911,8 @@ pub(crate) struct ViewsList {
     pub(crate) anchor: Option<ViewId>,
     /// Deleting the picked ones is waiting for a yes (some are on sheets).
     pub(crate) confirm_delete: bool,
+    /// Open the list, if it is folded, when it is next drawn.
+    pub(crate) reveal: bool,
 }
 
 impl ViewsList {
@@ -1223,6 +1247,52 @@ impl DriftApp {
         self.files.export(&name, SVG_FILE, text.into_bytes());
     }
 
+    /// Export an Illustrator file: with several sheets, first a dialog to choose which, a
+    /// file each; with none, the model at true size.
+    pub(crate) fn export_ai(&mut self, painter: &egui::Painter) {
+        match self.drawing.editor.doc.sheets().take(2).count() {
+            2 => self.open_output_dialog(Output::Ai),
+            0 => self.export_model_ai(painter),
+            _ => {
+                let Some(page) = self.pages(painter).into_iter().next() else {
+                    return;
+                };
+                let name = format!("{}.ai", self.file_stem());
+                if let Some(bytes) = self.ai_bytes(&page) {
+                    self.files.export(&name, AI_FILE, bytes);
+                }
+            }
+        }
+    }
+
+    /// Export the model (or the selection) at 1 : 1 as an Illustrator file, a layer for each
+    /// of the drawing's.
+    pub(crate) fn export_model_ai(&mut self, painter: &egui::Painter) {
+        let Some(d) = self.model_page(painter) else {
+            self.status_next = Some("Nothing to export: no geometry that prints".into());
+            return;
+        };
+        let name = format!("{}.ai", self.file_stem());
+        if let Some(bytes) = self.ai_bytes(&d) {
+            self.files.export(&name, AI_FILE, bytes);
+        }
+    }
+
+    /// A page as an Illustrator file, with what is to be said of it once it is written; or it is
+    /// said why there is none.
+    fn ai_bytes(&mut self, page: &Drawing) -> Option<Vec<u8>> {
+        match drift_io::ai::write(page) {
+            Ok((bytes, note)) => {
+                self.export_note = note;
+                Some(bytes)
+            }
+            Err(e) => {
+                self.status_next = Some(format!("Couldn't export: {e}"));
+                None
+            }
+        }
+    }
+
     /// The model at true size on a page fitted to it: the selection, or (with nothing picked)
     /// everything that prints. `None` when there is nothing to draw.
     pub(crate) fn model_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
@@ -1273,6 +1343,14 @@ impl DriftApp {
         self.png_by_hand.then_some(self.png_sketch_style)
     }
 
+    /// How Export PNG draws the picture's lines: by hand or not, and how heavy.
+    pub(crate) fn png_lines(&self) -> crate::agent::raster::Lines {
+        crate::agent::raster::Lines {
+            sketch: self.png_sketch(),
+            weights: self.png_weights,
+        }
+    }
+
     /// How big Export PNG makes the picture, from its choices.
     pub(crate) fn png_size(&self) -> PngSize {
         match self.png_mode {
@@ -1291,21 +1369,85 @@ impl DriftApp {
         painter: &egui::Painter,
         whole: bool,
     ) -> Option<Result<Vec<u8>, String>> {
-        let d = self.model_page_of(painter, whole)?;
-        let n = self.drawing.editor.doc.draft_style().scale;
+        let (d, n) = self.png_page(painter, whole)?;
         Some(crate::agent::raster::model_png(
             &d,
             n,
             self.png_size(),
             self.png_ground,
-            self.png_sketch(),
+            self.png_lines(),
         ))
+    }
+
+    /// The views picked, by themselves on paper (see [`crate::output::views_drawing`]): those
+    /// picked on the sheet shown, as it has them; or the one whose crop is picked on the model
+    /// canvas (with nothing else picked), as a sheet would have it, at its scale. `None` with
+    /// no view picked, or when they draw nothing.
+    pub(crate) fn picked_views_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
+        let (sheet, views) = if self.drawing.view.sheet_preview {
+            let sheet = self
+                .drawing
+                .editor
+                .doc
+                .sheet(self.current_sheet()?)?
+                .clone();
+            let picked = self.picked_views(&sheet);
+            let views: Vec<PlacedView> = (self.drawing.editor.doc.placed_views(&sheet))
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| picked.contains(i))
+                .map(|(_, v)| v)
+                .collect();
+            (sheet, views)
+        } else {
+            if !crate::commands::When::PickedView.holds(self) {
+                return None;
+            }
+            // A sheet of its own, never kept, with the view on it.
+            let view = self.drawing.picked_view?;
+            let mut sheet = Sheet::new("");
+            let middle = sheet.size() / 2.0;
+            sheet.viewports.push(Viewport::new(view, middle));
+            let views = self.drawing.editor.doc.placed_views(&sheet);
+            (sheet, views)
+        };
+        if views.is_empty() {
+            return None;
+        }
+        self.sync_patterns();
+        let ed = self.drawing.finished_for_preview();
+        let d = crate::output::views_drawing(ed, &self.hatch_patterns, painter, &sheet, &views);
+        let d = d.fitted(crate::output::MODEL_MARGIN);
+        // (Something other than the paper under each view.)
+        let drawn = |i: &drift_draft::page::Item| {
+            !matches!(i.prim, drift_draft::page::Prim::Fill { mask: true, .. })
+        };
+        d.items.iter().any(drawn).then_some(d)
+    }
+
+    /// What Export PNG and Copy as PNG make a picture of, and the scale it is for: the views
+    /// picked on the sheet shown (on its paper, 1 : 1), else the selection, else (or with
+    /// `whole`) everything that prints. `None` when nothing prints.
+    pub(crate) fn png_page(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+    ) -> Option<(Drawing, f64)> {
+        if !whole && let Some(d) = self.picked_views_page(painter) {
+            return Some((d, 1.0));
+        }
+        let d = self.model_page_of(painter, whole)?;
+        Some((d, self.drawing.editor.doc.draft_style().scale))
     }
 
     /// Export PNG: first the dialog with its size and background.
     pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
         let whole = self.model_page_of(painter, true);
-        let selection = if self.model_scope().is_some() {
+        let views = self.picked_views_page(painter);
+        let on_sheet = views.is_some();
+        let selection = if on_sheet {
+            views
+        } else if self.model_scope().is_some() {
             self.model_page_of(painter, false)
         } else {
             None
@@ -1319,6 +1461,12 @@ impl DriftApp {
             whole,
             selection,
             n: self.drawing.editor.doc.draft_style().scale,
+            selection_n: if on_sheet {
+                1.0
+            } else {
+                self.drawing.editor.doc.draft_style().scale
+            },
+            views: on_sheet,
             preview: PngPreview::default(),
         });
     }
@@ -1327,17 +1475,16 @@ impl DriftApp {
     /// PNG's choices. (On Windows it goes as PNG and as a bitmap with alpha, so it pastes
     /// clear into browsers and Canva.)
     pub(crate) fn copy_png(&mut self, ctx: &egui::Context, painter: &egui::Painter, whole: bool) {
-        let Some(d) = self.model_page_of(painter, whole) else {
+        let Some((d, n)) = self.png_page(painter, whole) else {
             self.status_next = Some("Nothing to copy: no geometry that prints".into());
             return;
         };
-        let n = self.drawing.editor.doc.draft_style().scale;
         let picture = crate::agent::raster::model_picture(
             &d,
             n,
             self.png_size(),
             self.png_ground,
-            self.png_sketch(),
+            self.png_lines(),
         );
         match picture {
             Ok((p, _)) => {
@@ -1377,7 +1524,19 @@ impl DriftApp {
     ) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
-                theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
+                let name = if prompt.views {
+                    "Selected view"
+                } else {
+                    "Selection"
+                };
+                theme::radio_value(ui, &mut prompt.whole_drawing, false, name).on_hover_text(
+                    if prompt.views {
+                        "The view picked, as a sheet shows it: at its scale, cropped, with its \
+                         layers and looks"
+                    } else {
+                        "What is picked in the drawing"
+                    },
+                );
             });
             ui.add_enabled_ui(prompt.whole.is_some(), |ui| {
                 theme::radio_value(ui, &mut prompt.whole_drawing, true, "Whole drawing");
@@ -1434,6 +1593,8 @@ impl DriftApp {
             .on_hover_text("No background, all drawn in white: to go on something dark");
         });
         ui.add_space(4.0);
+        self.png_weight_rows(ui);
+        ui.add_space(4.0);
         self.png_style_rows(ui);
         ui.add_space(4.0);
         let size = match plan {
@@ -1451,6 +1612,51 @@ impl DriftApp {
             None => "Nothing to draw".into(),
         };
         ui.label(egui::RichText::new(size).small().weak());
+    }
+
+    /// Export PNG's line weights: all of them heavier or lighter, and thin and thick further
+    /// apart or closer.
+    fn png_weight_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::agent::raster::LineWeights;
+        let percent = |r: std::ops::RangeInclusive<f64>| 100.0 * r.start()..=100.0 * r.end();
+        let rows: [(&str, &str, &mut f64, _, bool); 2] = [
+            (
+                "Line weight",
+                "How heavy every line is, in this picture only: 100 % is as drawn",
+                &mut self.png_weights.weight,
+                percent(LineWeights::WEIGHTS),
+                true,
+            ),
+            (
+                "Contrast",
+                "How far apart thin and thick lines are, in this picture only: 0 makes them \
+                 all alike, 100 % is as drawn",
+                &mut self.png_weights.contrast,
+                percent(LineWeights::CONTRASTS),
+                false,
+            ),
+        ];
+        for (name, hint, value, range, logarithmic) in rows {
+            ui.horizontal(|ui| {
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(72.0, 20.0), left, |ui| {
+                    ui.set_min_width(72.0);
+                    ui.label(name).on_hover_text(hint);
+                });
+                let mut shown = (*value * 100.0).round();
+                if theme::value_slider(ui, &mut shown, range, " %", logarithmic).changed() {
+                    *value = shown / 100.0;
+                }
+            });
+        }
+        if self.png_weights != LineWeights::default()
+            && ui
+                .button("Reset line weights")
+                .on_hover_text("Lines as heavy as the drawing has them")
+                .clicked()
+        {
+            self.png_weights = LineWeights::default();
+        }
     }
 
     /// Export PNG's look: clean, or by hand and how.
@@ -1529,6 +1735,7 @@ impl DriftApp {
                 });
         });
         let mut loose = style.looseness * 100.0;
+        let mut past = (style.overshoot * 100.0).round();
         let row =
             |ui: &mut egui::Ui, name: &str, hint: &str, slider: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.horizontal(|ui| {
@@ -1549,9 +1756,11 @@ impl DriftApp {
         row(
             ui,
             "Overshoot",
-            "How far lines run on past corners, on paper: 0 stops them there",
+            "How far lines run on past corners, for the size of the picture: 0 stops them there",
             &mut |ui| {
-                theme::value_slider(ui, &mut style.overshoot, 0.0..=5.0, " mm", false);
+                if theme::value_slider(ui, &mut past, 0.0..=100.0, " %", false).changed() {
+                    style.overshoot = past / 100.0;
+                }
             },
         );
         theme::checkbox(ui, &mut style.lettering, "Hand lettering")
@@ -1574,12 +1783,8 @@ impl DriftApp {
         let title = "Export PNG";
         let dark = ctx.global_style().visuals.dark_mode;
         let (mut close, mut go, mut copy) = (false, false, false);
-        let page = if prompt.whole_drawing {
-            prompt.whole.as_ref()
-        } else {
-            prompt.selection.as_ref()
-        };
-        let plan = page.and_then(|d| crate::agent::raster::png_plan(d, prompt.n, self.png_size()));
+        let (page, n) = prompt.page();
+        let plan = page.and_then(|d| crate::agent::raster::png_plan(d, n, self.png_size()));
         // The picture beside its choices, where there's room.
         let wide = ctx.content_rect().width() >= 840.0;
         theme::dialog(ctx, title)
@@ -1593,6 +1798,7 @@ impl DriftApp {
                 let look = PngLook {
                     ground: self.png_ground,
                     sketch: self.png_sketch(),
+                    weights: self.png_weights,
                     pen_k: plan.map_or(1.0, |p| p.pen_k),
                     exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
                 };
@@ -1880,7 +2086,7 @@ impl DriftApp {
             (prompt.kind, prompt.page, prompt.fit.clone(), prompt.choice);
         let true_scale = self.true_scale_label(page);
         let (title, action) = match kind {
-            Output::Pdf | Output::Svg => ("Export PDF", "Export…"),
+            Output::Pdf | Output::Svg | Output::Ai => ("Export PDF", "Export…"),
             Output::Print => ("Print", "Print…"),
         };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1957,6 +2163,7 @@ impl DriftApp {
         let title = match kind {
             Output::Pdf => "Export PDF",
             Output::Svg => "Export SVG",
+            Output::Ai => "Export Illustrator",
             Output::Print => "Print",
         };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1981,12 +2188,14 @@ impl DriftApp {
                         );
                     });
                 }
-                if kind == Output::Svg || kind == Output::Pdf && self.export_apart {
+                if matches!(kind, Output::Svg | Output::Ai)
+                    || kind == Output::Pdf && self.export_apart
+                {
                     self.file_names_row(ui, kind);
                 }
                 theme::dialog_buttons(ui, |ui| {
                     let label = match kind {
-                        Output::Pdf | Output::Svg => "Export…",
+                        Output::Pdf | Output::Svg | Output::Ai => "Export…",
                         Output::Print => "Print…",
                     };
                     if ui
@@ -2035,21 +2244,19 @@ impl DriftApp {
                 }
             });
         });
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .show(ui, |ui| {
-                for (id, label) in &sheets {
-                    let mut on = !self.drawing.pdf_left_out.contains(id);
-                    if crate::theme::checkbox(ui, &mut on, label).changed() {
-                        if on {
-                            self.drawing.pdf_left_out.remove(id);
-                        } else {
-                            self.drawing.pdf_left_out.insert(*id);
-                        }
-                        self.drawing.output_once = false;
+        theme::scroll(ui, egui::ScrollArea::vertical().max_height(height), |ui| {
+            for (id, label) in &sheets {
+                let mut on = !self.drawing.pdf_left_out.contains(id);
+                if crate::theme::checkbox(ui, &mut on, label).changed() {
+                    if on {
+                        self.drawing.pdf_left_out.remove(id);
+                    } else {
+                        self.drawing.pdf_left_out.insert(*id);
                     }
+                    self.drawing.output_once = false;
                 }
-            });
+            }
+        });
         let left_out = &self.drawing.pdf_left_out;
         let chosen = sheets.iter().filter(|(id, _)| !left_out.contains(id));
         let chosen = chosen.count();
@@ -2071,7 +2278,11 @@ impl DriftApp {
         let mut pattern = std::mem::take(&mut self.drawing.output_names);
         let custom = &self.drawing.editor.doc.project().custom;
         crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern, custom);
-        let ending = if kind == Output::Svg { "svg" } else { "pdf" };
+        let ending = match kind {
+            Output::Svg => "svg",
+            Output::Ai => "ai",
+            Output::Pdf | Output::Print => "pdf",
+        };
         let names = file_names(&self.drawing.editor.doc, &pattern, &self.chosen_sheets());
         if let Some(first) = names.first() {
             let text = format!("{first}.{ending}");
@@ -2089,7 +2300,7 @@ impl DriftApp {
                 self.export_set(&painter, kind);
             }
             Output::Pdf => self.write_pdf(&painter, placement),
-            Output::Svg => self.export_set(&painter, kind),
+            Output::Svg | Output::Ai => self.export_set(&painter, kind),
             Output::Print => self.open_to_print(&painter, placement),
         }
     }
@@ -2103,6 +2314,7 @@ impl DriftApp {
         match kind {
             Output::Pdf => self.files.export(&name, PDF_FILE, bytes),
             Output::Svg => self.files.export(&name, SVG_FILE, bytes),
+            Output::Ai => self.files.export(&name, AI_FILE, bytes),
             Output::Print => self.files.open_externally(&name, &bytes),
         }
     }
@@ -2328,7 +2540,7 @@ impl DriftApp {
     pub(crate) fn sheets_panel(&mut self, ui: &mut egui::Ui) {
         self.view_drag_label(ui.ctx());
         // New sheet and Add view stay put over the lists, however long those are.
-        ui.horizontal(|ui| {
+        let pinned = ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW_HEIGHT + 4.0);
             if ui.button("New sheet").clicked() {
                 self.new_sheet();
@@ -2345,10 +2557,25 @@ impl DriftApp {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         let output = theme::pane_scroll(ui, area, |ui| self.sheets_contents(ui));
         self.panel_scrolled(ui, crate::dock::Panel::Sheets, &output);
+        // (What the pane holds, for a floating stack's shares: the lists and that row.)
+        let row = pinned.response.rect.height() + ui.spacing().item_spacing.y;
+        self.panel_holds_more(crate::dock::Panel::Sheets, row);
     }
 
+    /// The two lists, sheets then views. Each folds, so a long one can give the other the
+    /// height.
     fn sheets_contents(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Sheets");
+        if theme::fold_header(ui, "sheets_list", "Sheets", true) {
+            self.sheets_section(ui);
+        } else {
+            // (No sheet is picked that isn't listed, as with a folded group's.)
+            self.settle_sheets_list(&[]);
+        }
+        // (Export and Print are in the File menu, as in other drawing apps.)
+        self.model_views_section(ui);
+    }
+
+    fn sheets_section(&mut self, ui: &mut egui::Ui) {
         // (Each sheet's label, as its tab has it, and its number and name apart.)
         let sheets: Vec<(SheetId, String, String, String)> = self
             .drawing
@@ -2554,8 +2781,6 @@ impl DriftApp {
             self.placed_view_rows(ui, *id, shown, &placed, &mut acts);
         }
         self.apply_sheet_list(ui, acts);
-        // (Export and Print are in the File menu, as in other drawing apps.)
-        self.model_views_section(ui);
     }
 
     /// The rows of the views on sheet `id`, nested under its row (`shown`: it is the sheet on
@@ -3786,7 +4011,7 @@ impl DriftApp {
                     ..Default::default()
                 }
             };
-            let mut chose = None;
+            let (mut chose, mut export) = (None, false);
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.thing_menu(ui);
@@ -3810,10 +4035,14 @@ impl DriftApp {
                     );
                 }
                 chose = view_actions(ui, &actions);
+                export = export_view_item(ui);
                 self.hold_menu(ui);
             });
             if let Some(a) = chose {
                 self.run_view_action(picked, Some(id), a);
+            }
+            if export {
+                self.export_png(painter);
             }
         } else if self.picked_sheet_note().is_some() && !self.typing_sheet_note() {
             response.context_menu(|ui| {
@@ -5148,12 +5377,27 @@ impl DriftApp {
         };
     }
 
+    /// Bring the Views list into sight, opening its panel and the list itself if they are
+    /// folded: for a command that makes a view, or that sends the user to the list.
+    pub(crate) fn show_views_list(&mut self) {
+        self.open_panel(crate::dock::Panel::Sheets);
+        self.drawing.views_list.reveal = true;
+    }
+
     /// The Sheets panel's Views section: every view of the model, with the sheets it is on,
     /// narrowed by the filter. Click picks one (its crop shows its grips on the canvas),
     /// Shift/Ctrl-click picks several, double-click zooms to one, and dragging the picked
     /// ones onto a sheet (its row or the paper) places them there.
     fn model_views_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Views");
+        if std::mem::take(&mut self.drawing.views_list.reveal) {
+            theme::open_fold(ui, "views_list");
+        }
+        if !theme::fold_header(ui, "views_list", "Views", true) {
+            // (Several picked are let go of, so Delete never takes views that aren't
+            // listed. The drawing's picked view stays: its crop is on the canvas.)
+            self.drawing.views_list.let_go();
+            return;
+        }
         let doc = &self.drawing.editor.doc;
         let total = doc.views().count();
         let needle = self.drawing.views_list.filter.trim().to_lowercase();

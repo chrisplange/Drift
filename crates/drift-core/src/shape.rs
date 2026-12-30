@@ -72,11 +72,31 @@ pub fn bezier_end_handle(p: &[DVec2; 4], at_end: bool) -> usize {
     } else {
         (p[0], [1, 2, 3])
     };
-    let scale = p.iter().fold(1.0f64, |m, q| m.max(q.abs().max_element()));
+    let least = no_handle(p);
     order
         .into_iter()
-        .find(|&i| p[i].distance(anchor) > 1e-9 * scale)
+        .find(|&i| p[i].distance(anchor) > least)
         .unwrap_or(order[0])
+}
+
+/// The length up to which a cubic Bézier's handle counts as none: rounding, at the size of
+/// its coordinates.
+fn no_handle(p: &[DVec2; 4]) -> f64 {
+    1e-9 * p.iter().fold(1.0f64, |m, q| m.max(q.abs().max_element()))
+}
+
+/// A cubic Bézier with each handle that has no length (to within rounding) put exactly on
+/// its anchor. A hair off it, the curve's direction and curvature at that end are nothing
+/// but rounding.
+pub fn settled_handles(p: &[DVec2; 4]) -> [DVec2; 4] {
+    let (least, [a, mut c1, mut c2, b]) = (no_handle(p), *p);
+    if c1.distance(a) <= least {
+        c1 = a;
+    }
+    if c2.distance(b) <= least {
+        c2 = b;
+    }
+    [a, c1, c2, b]
 }
 
 /// The second derivative of a cubic Bézier at `t`.
@@ -717,4 +737,7 @@ pub struct CanvasImage {
     pub height: u32,
     pub corners: [DVec2; 4],
     pub opacity: f32,
+    /// The part of it to draw, as a convex outline in world coordinates (a cropped
+    /// picture's). `None`: all of it.
+    pub region: Option<Vec<DVec2>>,
 }

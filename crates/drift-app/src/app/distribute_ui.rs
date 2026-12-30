@@ -7,11 +7,14 @@ use crate::commands::{Command, Even};
 use crate::*;
 use drift_core::{EntityId, GroupId, InstanceId, TextId};
 use drift_edit::distribute::{Axis, Distributed, Spacing};
+use drift_edit::picks_at::PicksAt;
 
 /// Whether the picks can be distributed, kept from frame to frame, and the window's state.
 #[derive(Default)]
 pub(crate) struct DistributeUi {
     offered: Option<(Picks, bool)>,
+    /// Where many picks were when it was found.
+    at: Option<PicksAt>,
     /// How many times that was found out (tests).
     pub(crate) made: usize,
     open: bool,
@@ -65,6 +68,11 @@ impl DistributeUi {
         self.open = false;
     }
 
+    /// Let go of where the picks were (the drawing waits in a tab behind).
+    pub(crate) fn rest(&mut self) {
+        self.at = None;
+    }
+
     fn offered(&mut self, ed: &Editor) -> bool {
         // (Too few picks to be three objects: nothing to find out, or to keep.)
         if ed.selection.len() + ed.selected_instances.len() + ed.selected_texts.len() < 3 {
@@ -73,7 +81,16 @@ impl DistributeUi {
         match &self.offered {
             Some((picks, offered)) if picks.are(ed) => *offered,
             _ => {
+                // (Many picks moved as one are as they were to each other, #253.)
+                if let Some((picks, offered)) = &mut self.offered
+                    && picks.open_group == ed.edit_group()
+                    && self.at.as_ref().is_some_and(|at| at.moved(ed).is_some())
+                {
+                    picks.revision = ed.doc.revision();
+                    return *offered;
+                }
                 self.made += 1;
+                self.at = PicksAt::of(ed);
                 let offered = ed.can_distribute();
                 self.offered = Some((Picks::of(ed), offered));
                 offered
@@ -241,5 +258,63 @@ impl DriftApp {
         if close {
             self.drawing.distribute.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use drift_core::{DVec2, Document};
+
+    use super::*;
+
+    /// Many picks moved together, everything or not, aren't asked about again: whether they
+    /// combine, whether they space out, how many curves each layer has. Changed otherwise,
+    /// they are.
+    #[test]
+    fn what_many_picks_offer_is_kept_as_they_move_together() {
+        let mut ed = Editor::new(Document::new());
+        ed.doc.begin();
+        let squares: Vec<EntityId> = (0..200)
+            .flat_map(|k| {
+                let x = f64::from(k) * 30.0;
+                let p = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]
+                    .map(|(a, b)| ed.doc.add_point(DVec2::new(x + a, b)));
+                [0, 1, 2, 3].map(|n| ed.doc.add_line(p[n], p[(n + 1) % 4]).unwrap())
+            })
+            .collect();
+        assert!(ed.commit("Squares"));
+        ed.settle_areas();
+        ed.selection = squares[..400].iter().copied().collect();
+        let mut combine = app::combine_ui::CombineMemo::default();
+        let mut distribute = DistributeUi::default();
+        let mut layers = layers_ui::LayerCounts::default();
+        let mut ask = |ed: &mut Editor| {
+            assert_eq!(combine.of(ed), ed.can_combine());
+            assert_eq!(distribute.offered(ed), ed.can_distribute());
+            layers.update(&ed.doc);
+            let curves = ed.doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
+            assert_eq!(layers.total, curves);
+            (combine.made, distribute.made)
+        };
+        assert_eq!(ask(&mut ed), (1, 1));
+        let shift = |ed: &mut Editor, ids: &[EntityId]| {
+            ed.doc.begin();
+            for p in ed.doc.defining_points(ids.iter().copied()) {
+                let to = ed.doc.point(p).unwrap() + DVec2::new(3.0, 40.0);
+                ed.doc.set_point(p, to).unwrap();
+            }
+            assert!(ed.commit("Move"));
+            ed.settle_areas();
+        };
+        shift(&mut ed, &squares);
+        assert_eq!(ask(&mut ed), (1, 1), "everything moved");
+        shift(&mut ed, &squares[..400]);
+        assert_eq!(ask(&mut ed), (1, 1), "the picks moved");
+        shift(&mut ed, &squares[..4]);
+        assert_eq!(ask(&mut ed), (2, 2), "one of them moved");
+        ed.doc.begin();
+        ed.doc.delete([squares[0]]);
+        assert!(ed.commit("Delete"));
+        assert_eq!(ask(&mut ed), (3, 3), "one of them gone");
     }
 }

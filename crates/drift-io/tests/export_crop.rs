@@ -26,6 +26,8 @@ fn dashed() -> (Drawing, Vec<Box<dyn Fn(DVec2) -> f64>>) {
             pen,
             prim,
             clip: Some(WINDOW),
+            hatch: false,
+            group: None,
         })
     };
     // From x = 0, entering at x = 20.
@@ -192,6 +194,8 @@ fn undashed_pieces_write_no_phase() {
         pen: Pen::new(0.25),
         prim: Prim::Line(DVec2::new(0.0, 40.0), DVec2::new(100.0, 40.0)),
         clip: Some(WINDOW),
+        hatch: false,
+        group: None,
     });
     d.crop_to_windows();
     let pdf = drift_io::pdf::searchable(&drift_io::pdf::write(&[d.clone()], "Plain"));

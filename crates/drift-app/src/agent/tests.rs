@@ -751,6 +751,126 @@ fn files_round_trip_and_stay_in_the_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An Illustrator file is exported with the drawing's layers as its layers and at true size,
+/// and comes back in the same: layers, lines and the circle a circle.
+#[test]
+fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Furniture" }], "current": "Furniture" }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "circle", "center": [1000, 1000], "radius": 400 }] }),
+    );
+    ok(&mut s, "export", json!({ "path": "room.ai" }));
+    let bytes = std::fs::read(dir.join("room.ai")).unwrap();
+    assert!(bytes.starts_with(b"%!PS-Adobe-3.0 \r\n%%Creator: Adobe Illustrator"));
+    let art = drift_io::ai::read(&bytes, "room").unwrap();
+    assert!(
+        art.layers.iter().any(|l| l == "Furniture"),
+        "{:?}",
+        art.layers
+    );
+    assert!(art.layers.len() >= 2, "{:?}", art.layers);
+    // True size: the circle is 800 mm across on the page.
+    let circle = art.paths.iter().find(|p| p.layer == "Furniture").unwrap();
+    match drift_io::vector::shapes_of(&circle.subpaths[0])[..] {
+        [drift_core::Shape::Circle { radius, .. }] => assert!((radius - 400.0).abs() < 0.01),
+        ref other => panic!("{other:?}"),
+    }
+    // And through the import tool, onto layers of the same names.
+    let mut t = Session::new().with_root(dir.clone());
+    let imp = ok(&mut t, "import_file", json!({ "path": "room.ai" }));
+    assert!(imp["curves"].as_u64().unwrap() >= 5, "{imp}");
+    let info = ok(&mut t, "drawing_info", json!({}));
+    assert!(info.to_string().contains("Furniture"), "{info}");
+    // As an underlay too.
+    let under = ok(
+        &mut t,
+        "import_file",
+        json!({ "path": "room.ai", "as": "underlay" }),
+    );
+    assert!(under["curves"].as_u64().unwrap() >= 5, "{under}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In an Illustrator file each copy of a block is a group, and so is each group of the drawing
+/// (at every place of an array of it), with its fill and under its name. What is loose isn't.
+#[test]
+fn block_copies_and_groups_are_groups_in_an_illustrator_file() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-groups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let sides = desk(&mut s);
+    ok(
+        &mut s,
+        "add_fill",
+        json!({ "at": [50, 25], "kind": "solid", "color": "#ccaa88" }),
+    );
+    ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "make", "ids": sides, "name": "Desk 100", "base": [0, 0] }),
+    );
+    let place = |s: &mut Session, at: [i32; 2], angle: i32| {
+        let v = ok(
+            s,
+            "blocks",
+            json!({ "op": "place", "block": "Desk 100", "at": at, "angle": angle }),
+        );
+        str_at(&v, &["copy", "id"]).to_owned()
+    };
+    place(&mut s, [100, 0], 0);
+    place(&mut s, [300, 0], 30);
+    // One desk loose again, as a group, in an array of three; and a loose line.
+    let copy = place(&mut s, [0, 200], 0);
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "explode", "copies": [copy], "to_group": true }),
+    );
+    let members = v["groups"][0]["members"].clone();
+    let group = v["groups"][0]["id"].as_str().unwrap().to_owned();
+    let id = drift_core::GroupId(group.trim_start_matches('g').parse().unwrap());
+    s.editor.doc.rename_group(id, "Bench");
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": members, "count": 3, "by": [150, 0] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 400], "to": [500, 400] }] }),
+    );
+    ok(&mut s, "export", json!({ "path": "desks.ai" }));
+    let bytes = std::fs::read(dir.join("desks.ai")).unwrap();
+    let ai = String::from_utf8(bytes.clone()).unwrap();
+    let named = |name: &str| ai.matches(&format!("({name}) ; (AI10_ArtUID)")).count();
+    assert_eq!((named("Desk_100"), named("Bench")), (3, 3), "{ai}");
+    let groups: Vec<&str> = ai
+        .split("\r\nu\r\n")
+        .skip(1)
+        .filter_map(|g| Some(g.split_once("\r\nU\r\n")?.0))
+        .collect();
+    assert_eq!(groups.len(), 6);
+    for g in &groups {
+        // Its fill, then its outline as one closed path.
+        let ends = |op: &str| g.matches(&format!("\r\n{op}")).count();
+        assert_eq!((ends("f"), ends("s")), (1, 1), "{g}");
+    }
+    let art = drift_io::ai::read(&bytes, "desks").unwrap();
+    assert_eq!(art.paths.len(), 13);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #245: the export tool's `placement` for a PDF with no sheets: `fit` (the default, as before)
 /// fits the drawing to an A3 sheet; `true-scale` prints it at 1 : 1 on a page of its size.
 #[test]
@@ -2386,6 +2506,38 @@ fn walls_and_openings_by_their_tools() {
             .walls()
             .all(|(_, w)| w.thickness == 150.0 && w.poche.is_none())
     );
+    // How high they are, by a formula too; null leaves one to the drawing's.
+    let v2 = ok(
+        &mut s,
+        "add_openings",
+        json!({ "openings": [{ "kind": "window", "wall": "w1", "segment": 3, "width": 900, "sill": "900 mm" }] }),
+    );
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "H", "value": "2700 mm" }] }),
+    );
+    ok(
+        &mut s,
+        "set_walls",
+        json!({ "ids": ["w1", "w2"], "height": "H - 100 mm" }),
+    );
+    ok(
+        &mut s,
+        "set_walls",
+        json!({ "ids": ["w2"], "height": null }),
+    );
+    let info = ok(&mut s, "drawing_info", json!({}));
+    assert_eq!(info["walls"][0]["height_mm"], 2600.0, "{info}");
+    assert!(info["walls"][1].get("height_mm").is_none(), "{info}");
+    assert_eq!(info["openings"][2]["sill_mm"], 900.0, "{info}");
+    let low = json!({ "ids": ["w1"], "height": 0 });
+    assert!(err(&mut s, "set_walls", low).contains("more than 0"));
+    ok(
+        &mut s,
+        "delete",
+        json!({ "ids": [v2["openings"][0]["id"]] }),
+    );
     let door = v["openings"][0]["id"].clone();
     ok(&mut s, "delete", json!({ "ids": [door] }));
     assert_eq!(s.editor.doc.openings().count(), 1);
@@ -3574,7 +3726,10 @@ fn a_faulty_cad_file_becomes_a_clean_block_in_one_call() {
     // A picture of what changed comes with it: a PNG.
     let png = out.image.expect("a picture");
     assert_eq!(&png[1..4], b"PNG");
-    assert!(done["picture"].as_str().unwrap().contains("amber"));
+    assert!(v["picture"].as_str().unwrap().contains("amber"));
+    // Its closed areas come numbered, none filled.
+    assert_eq!(v["regions"].as_array().map(Vec::len), Some(3), "{v}");
+    assert_eq!(v["fills"], 0, "{v}");
     // The drawing itself has only the block, and copies of it are placed as of any other.
     assert_eq!(s.editor.doc.iter().count(), 0);
     let placed = ok(
@@ -3840,5 +3995,580 @@ fn a_file_is_flattened_before_it_is_mended() {
         json!({ "op": "insert_file", "path": "panel.dxf", "flatten": true }),
     );
     assert!(e.contains("goes with `simplify`"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A panel 300 × 200 about the origin, as a DXF: two uprights 50 either side of the
+/// middle, and a rail across between them 50 below the top. Four closed areas, the same
+/// left and right of the middle (and not above and below): the two sides (the largest,
+/// twins), the middle below the rail, the middle above it.
+fn panel_dxf() -> String {
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let c = [
+        (-150.0, -100.0),
+        (150.0, -100.0),
+        (150.0, 100.0),
+        (-150.0, 100.0),
+    ];
+    let mut entities = String::new();
+    for k in 0..4 {
+        entities += &line(c[k], c[(k + 1) % 4]);
+    }
+    entities += &line((-50.0, -100.0), (-50.0, 100.0));
+    entities += &line((50.0, -100.0), (50.0, 100.0));
+    entities += &line((-50.0, 50.0), (50.0, 50.0));
+    format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n")
+}
+
+/// A block's closed areas are numbered, the largest first, and filled by number; an
+/// area's twin across the block's mirror line gets the same fill.
+#[test]
+fn a_blocks_areas_are_numbered_and_filled_by_number() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-fills-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("panel.dxf"), panel_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let steps = s.editor.history.recorded();
+    // In one call with the file: the left side hatched, and so its twin.
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "panel.dxf",
+                 "fills": { "1": { "kind": "hatch", "pattern": "ANSI31" } } }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(s.editor.history.recorded(), steps + 1);
+    assert_eq!(&out.image.expect("a picture")[1..4], b"PNG");
+    let v = out.json;
+    let kind = |v: &Value, n: usize| v["regions"][n - 1]["fill"]["kind"].clone();
+    let areas = v["regions"].as_array().unwrap();
+    assert_eq!(areas.len(), 4, "{v}");
+    let sizes: Vec<f64> = areas
+        .iter()
+        .map(|a| a["area_mm2"].as_f64().unwrap())
+        .collect();
+    assert_eq!(sizes, [20_000.0, 20_000.0, 15_000.0, 5_000.0], "{v}");
+    // The sides are each other's twin (left first); the middle ones lie across the line.
+    assert!(areas[0]["at"][0].as_f64().unwrap() < 0.0, "{v}");
+    assert_eq!(
+        (&areas[0]["twin"], &areas[1]["twin"]),
+        (&json!(2), &json!(1)),
+        "{v}"
+    );
+    assert_eq!(
+        (&areas[2]["twin"], &areas[3]["twin"]),
+        (&json!("itself"), &json!("itself"))
+    );
+    assert_eq!(
+        [kind(&v, 1), kind(&v, 2)],
+        [json!("hatch"), json!("hatch")],
+        "{v}"
+    );
+    assert!(kind(&v, 3).is_null() && kind(&v, 4).is_null(), "{v}");
+    assert_eq!(v["fills"], 2, "{v}");
+    let block = v["block"].as_str().unwrap().to_owned();
+    // A silhouette, but for the middle below the rail: every other area paper, in one step.
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": block, "fill": "silhouette", "fills": { "3": "none" } }),
+    );
+    assert_eq!(s.editor.history.recorded(), steps + 2);
+    let kinds: Vec<Value> = (1..=4).map(|n| kind(&v, n)).collect();
+    assert_eq!(
+        kinds,
+        [json!("paper"), json!("paper"), Value::Null, json!("paper")],
+        "{v}"
+    );
+    assert_eq!(
+        (&v["fills"], &v["areas_changed"]),
+        (&json!(3), &json!(3)),
+        "{v}"
+    );
+    // One side alone, its twin left as it is.
+    let red = json!({ "kind": "solid", "color": "#ff0000", "opacity": 1 });
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": block, "fills": { "1": red }, "twins": false,
+                "picture": false }),
+    );
+    assert_eq!(
+        [kind(&v, 1), kind(&v, 2)],
+        [json!("solid"), json!("paper")],
+        "{v}"
+    );
+    assert_eq!(v["regions"][0]["fill"]["color"], "#ff0000", "{v}");
+    // The areas again, as they are now; and a copy is placed with its fills.
+    let out = s.call("blocks", &json!({ "op": "regions", "block": block }));
+    assert!(!out.is_error && out.image.is_some(), "{}", out.json);
+    assert_eq!(out.json["regions"], v["regions"]);
+    ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": block, "at": [0, 0] }),
+    );
+    let doc = &s.editor.doc;
+    assert_eq!(doc.blocks().next().map(|(_, b)| b.fills.len()), Some(3));
+    // What it can't do says why, and changes nothing.
+    let fill = |s: &mut Session, extra: Value| {
+        let mut a = json!({ "op": "fill", "block": block });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        err(s, "blocks", a)
+    };
+    assert!(fill(&mut s, json!({ "fills": { "9": "paper" } })).contains("areas 1 to 4"));
+    assert!(fill(&mut s, json!({ "fill": "stripes" })).contains("silhouette or none"));
+    assert!(fill(&mut s, json!({})).contains("give `fill`"));
+    assert!(
+        fill(
+            &mut s,
+            json!({ "fills": { "1": { "kind": "hatch", "colour": "#000" } } })
+        )
+        .contains("unknown fill setting `colour`")
+    );
+    assert!(fill(&mut s, json!({ "fills": { "1": "blue" } })).contains("\"paper\", \"none\""));
+    assert_eq!(
+        s.editor.doc.blocks().next().map(|(_, b)| b.fills.len()),
+        Some(3)
+    );
+    // Undo takes the last fill back.
+    ok(&mut s, "undo", json!({}));
+    ok(&mut s, "undo", json!({}));
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "regions", "block": block, "picture": false }),
+    );
+    assert_eq!(
+        [kind(&v, 1), kind(&v, 2)],
+        [json!("paper"), json!("paper")],
+        "{v}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Simplify numbers the closed areas it leaves, each with a point inside it that add_fill
+/// fills at.
+#[test]
+fn simplify_numbers_the_areas_it_leaves() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-areas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("seat.dxf"), faulty_seat_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "import_file",
+        json!({ "path": "seat.dxf", "simplify": true, "picture": false }),
+    );
+    let areas = v["regions"].as_array().unwrap().clone();
+    assert_eq!(areas.len(), 3, "{v}");
+    // The largest first; the hole is inside one of the halves.
+    let size = |k: usize| areas[k]["area_mm2"].as_f64().unwrap();
+    assert!(size(0) >= size(1) && size(1) > size(2), "{v}");
+    assert_eq!(areas[2]["inside"], 1, "{v}");
+    for a in &areas {
+        let filled = ok(
+            &mut s,
+            "add_fill",
+            json!({ "at": a["at"], "kind": "paper" }),
+        );
+        let got = filled["area_mm2"].as_f64().unwrap();
+        let want = a["area_mm2"].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-3 * want, "{filled} {a}");
+        assert!(filled["restyled"].is_null(), "{filled}");
+    }
+    // The simplify tool lists them too.
+    ok(&mut s, "undo", json!({}));
+    ok(&mut s, "undo", json!({}));
+    ok(&mut s, "undo", json!({}));
+    ok(&mut s, "undo", json!({}));
+    let mut raw = Session::new().with_root(dir.clone());
+    ok(&mut raw, "import_file", json!({ "path": "seat.dxf" }));
+    let v = ok(&mut raw, "simplify", json!({ "picture": false }));
+    assert_eq!(v["regions"].as_array().map(Vec::len), Some(3), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hatch hides nothing, so a part that is hatched lets what the block is placed over
+/// show through: `opaque` puts paper under it. The gaps between parts are left open.
+#[test]
+fn a_hatched_part_of_a_block_can_be_opaque() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-opaque-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("panel.dxf"), panel_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "panel.dxf", "picture": false, "fills": {
+            "1": { "kind": "hatch", "pattern": "ANSI31", "opaque": true },
+            "3": { "kind": "hatch", "pattern": "ANSI31" },
+            "4": "none",
+        } }),
+    );
+    let fill = |n: usize| &v["regions"][n - 1]["fill"];
+    // The sides (twins): a hatch over paper each. The middle: a hatch alone. The top: open.
+    assert_eq!(
+        (&fill(1)["kind"], &fill(1)["opaque"]),
+        (&json!("hatch"), &json!(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (&fill(2)["kind"], &fill(2)["opaque"]),
+        (&json!("hatch"), &json!(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (&fill(3)["kind"], &fill(3)["opaque"]),
+        (&json!("hatch"), &Value::Null),
+        "{v}"
+    );
+    assert!(fill(4).is_null(), "{v}");
+    let block = s
+        .editor
+        .doc
+        .blocks()
+        .next()
+        .map(|(_, b)| b.clone())
+        .unwrap();
+    let kinds: Vec<bool> = block
+        .fills
+        .iter()
+        .map(|f| f.kind == drift_core::FillKind::Paper)
+        .collect();
+    // (Bottom first: each side's paper is under its hatch.)
+    assert_eq!(
+        kinds,
+        [true, false, true, false, false],
+        "{:?}",
+        block.fills
+    );
+    // Filled again, an area loses both.
+    let id = v["block"].as_str().unwrap();
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": id, "fills": { "1": "none" }, "picture": false }),
+    );
+    assert_eq!(v["fills"], 1, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A block that was meant to be symmetric and was drawn a little differently on each side
+/// comes in exactly symmetric, unless told to leave it.
+#[test]
+fn a_nearly_symmetric_file_becomes_an_exactly_symmetric_block() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-sym-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // An outline about y = 0: its upper half's left edge in two lines, its lower half's in
+    // three, corners a millimetre or so from their twins; a rail in each half.
+    let upper = [
+        (100.0, 50.0),
+        (60.0, 52.0),
+        (0.0, 51.0),
+        (-6.0, 20.0),
+        (0.0, 0.3),
+    ];
+    let lower = [
+        (100.4, -50.2),
+        (61.0, -52.2),
+        (0.0, -51.2),
+        (-5.0, -21.0),
+        (-6.5, -14.0),
+        (0.0, 0.3),
+    ];
+    let mut entities = String::new();
+    let mut line = |a: (f64, f64), b: (f64, f64)| {
+        entities += &format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        );
+    };
+    for half in [&upper[..], &lower[..]] {
+        for pair in half.windows(2) {
+            line(pair[0], pair[1]);
+        }
+    }
+    line(upper[0], lower[0]);
+    line((20.0, 30.0), (40.0, 30.0));
+    line((20.0, -30.1), (40.6, -30.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("part.dxf"), dxf).unwrap();
+    let insert = |extra: Value| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "op": "insert_file", "path": "part.dxf", "simplify": true,
+                            "picture": false });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = s.call("blocks", &a);
+        let shapes: Vec<drift_core::Shape> = s
+            .editor
+            .doc
+            .blocks()
+            .next()
+            .map(|(_, b)| b.items.iter().map(|i| i.shape).collect())
+            .unwrap_or_default();
+        (out, shapes)
+    };
+    // The same above and below, to the last place: every line's twin is there.
+    let ends = |s: &drift_core::Shape| match *s {
+        drift_core::Shape::Line { a, b } => [a, b],
+        _ => panic!("a line: {s:?}"),
+    };
+    let twinned = |shapes: &[drift_core::Shape]| {
+        shapes.iter().all(|s| {
+            let [a, b] = ends(s).map(|p| drift_core::DVec2::new(p.x, -p.y));
+            shapes.iter().any(|t| {
+                let [c, d] = ends(t);
+                (a.distance(c) < 1e-9 && b.distance(d) < 1e-9)
+                    || (a.distance(d) < 1e-9 && b.distance(c) < 1e-9)
+            })
+        })
+    };
+    let (out, shapes) = insert(json!({}));
+    assert!(!out.is_error, "{}", out.json);
+    let made = &out.json["simplified"]["made_symmetric"];
+    assert_eq!(
+        (&made["about"]["y"], &made["kept"]),
+        (&json!(0.0), &json!("top")),
+        "{made}"
+    );
+    assert!(made["differed"].as_f64().unwrap() > 0.5, "{made}");
+    assert_eq!(shapes.len(), 11, "{shapes:?}");
+    assert!(twinned(&shapes), "{shapes:?}");
+    assert_eq!(out.json["simplified"]["after"]["regions"], 1);
+    // Told which half: the lower one, drawn in more lines.
+    let (out, shapes) = insert(json!({ "keep": "bottom" }));
+    assert_eq!(
+        out.json["simplified"]["made_symmetric"]["kept"], "bottom",
+        "{}",
+        out.json
+    );
+    assert_eq!(shapes.len(), 13);
+    assert!(twinned(&shapes));
+    // Told to leave it: as drawn.
+    let (out, shapes) = insert(json!({ "symmetric": false }));
+    assert!(
+        out.json["simplified"]["made_symmetric"].is_null(),
+        "{}",
+        out.json
+    );
+    assert_eq!(shapes.len(), 12);
+    assert!(!twinned(&shapes));
+    // A half it hasn't.
+    let (out, _) = insert(json!({ "keep": "left" }));
+    assert!(out.is_error, "{}", out.json);
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("top or bottom"),
+        "{}",
+        out.json
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `set_scale` takes what the drawing is drawn by too, and keeps the drawing's own settings.
+#[test]
+fn set_scale_takes_a_style() {
+    use drift_core::Standard;
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "set_scale",
+        json!({ "scale": "1:50", "style": "architectural" }),
+    );
+    let style = s.editor.doc.draft_style();
+    assert_eq!(
+        (style.standard, style.scale),
+        (Standard::Architectural, 50.0)
+    );
+    assert!(!style.brackets);
+    ok(&mut s, "set_scale", json!({ "scale": 100 }));
+    assert_eq!(s.editor.doc.draft_style().standard, Standard::Architectural);
+    ok(&mut s, "set_scale", json!({ "scale": 100, "style": "iso" }));
+    assert!(s.editor.doc.draft_style().brackets);
+    let e = err(&mut s, "set_scale", json!({ "scale": 1, "style": "din" }));
+    assert!(e.contains("architectural"), "{e}");
+}
+
+/// A sheet of several views lists them, and a block is made of the one asked for, about
+/// its own middle.
+#[test]
+fn a_sheet_of_views_gives_a_block_of_the_one_asked_for() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-views-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let side = |k: usize| {
+            let (a, b) = (c[k], c[(k + 1) % 4]);
+            format!(
+                "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+                a.0, a.1, b.0, b.1
+            )
+        };
+        (0..4).map(side).collect::<String>()
+    };
+    // A front (top left), a side (top right, with a rail across it) and a plan (below).
+    let mut entities = rect(1000.0, 500.0, 200.0, 100.0);
+    entities += &rect(1400.0, 500.0, 80.0, 100.0);
+    entities += "0\nLINE\n8\n0\n10\n1400\n20\n550\n11\n1480\n21\n550\n";
+    entities += &rect(1000.0, 200.0, 200.0, 80.0);
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("sheet.dxf"), dxf).unwrap();
+    let insert = |extra: Value| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "op": "insert_file", "path": "sheet.dxf", "picture": false });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = s.call("blocks", &a);
+        let block = s.editor.doc.blocks().next().map(|(_, b)| b.clone());
+        (out, block)
+    };
+    // All of it: one block, and the views it holds, in reading order.
+    let (out, block) = insert(json!({ "simplify": true }));
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(block.unwrap().items.len(), 13);
+    let views = out.json["views"].as_array().unwrap().clone();
+    let curves: Vec<u64> = views
+        .iter()
+        .map(|v| v["curves"].as_u64().unwrap())
+        .collect();
+    assert_eq!(curves, [4, 5, 4], "{views:?}");
+    assert!(
+        views[0]["size"].as_str().unwrap().starts_with("200 × 100"),
+        "{views:?}"
+    );
+    // The side: that view alone, named for it, its middle at the base point.
+    let (out, block) = insert(json!({ "simplify": true, "view": 2 }));
+    assert!(!out.is_error, "{}", out.json);
+    let block = block.unwrap();
+    assert_eq!(
+        (block.name.as_str(), block.items.len()),
+        ("sheet (view 2)", 5)
+    );
+    let mut b = drift_core::Bounds::EMPTY;
+    for item in &block.items {
+        let bounds = item.shape.bounds();
+        b.include(bounds.min);
+        b.include(bounds.max);
+    }
+    assert!((b.min + b.max).length() < 1e-9, "{b:?}");
+    assert!(((b.max - b.min) - drift_core::DVec2::new(80.0, 100.0)).length() < 1e-9);
+    // A view it hasn't, and a view without mending.
+    let (out, _) = insert(json!({ "simplify": true, "view": 4 }));
+    assert!(
+        out.json["error"].as_str().unwrap().contains("3 view(s)"),
+        "{}",
+        out.json
+    );
+    let (out, _) = insert(json!({ "view": 1 }));
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    // One view drawn far from the origin is a block about its own middle too.
+    let far = format!(
+        "0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+        rect(7000.0, 1700.0, 60.0, 30.0)
+    );
+    std::fs::write(dir.join("far.dxf"), far).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "far.dxf", "simplify": true, "picture": false }),
+    );
+    assert!(v["views"].is_null(), "{v}");
+    let notes = v["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("far from the origin")),
+        "{v}"
+    );
+    let block = s.editor.doc.blocks().next().unwrap().1.clone();
+    assert!(
+        block
+            .items
+            .iter()
+            .all(|i| i.shape.bounds().max.length() <= 40.0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `outline` reduces a finely drawn file to its large parts as it comes in as a block.
+#[test]
+fn a_finely_drawn_file_comes_in_as_its_outline() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-outline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        (0..4)
+            .map(|k| line(c[k], c[(k + 1) % 4]))
+            .collect::<String>()
+    };
+    // A shade of forty ribs on a body.
+    let mut entities = rect(0.0, 0.0, 200.0, 100.0) + &rect(0.0, -60.0, 200.0, 60.0);
+    for k in 1..40 {
+        let x = f64::from(k) * 5.0;
+        entities += &line((x, 0.0), (x, 100.0));
+    }
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("shade.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "symmetric": false, "picture": false }),
+    );
+    let done = &v["simplified"];
+    assert_eq!(done["outlined"]["areas"], 41, "{v}");
+    assert_eq!(done["outlined"]["areas_kept"], 2, "{v}");
+    assert_eq!(done["after"]["regions"], 2, "{v}");
+    // (Its four sides and the line between the shade and the body.)
+    assert_eq!(s.editor.doc.blocks().next().unwrap().1.items.len(), 5);
+    // It goes with mending, and `detail` is a part of the whole.
+    let mut s = Session::new().with_root(dir.clone());
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "outline": true }),
+    );
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "detail": 0.9 }),
+    );
+    assert!(
+        out.json["error"].as_str().unwrap().contains("`detail`"),
+        "{}",
+        out.json
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

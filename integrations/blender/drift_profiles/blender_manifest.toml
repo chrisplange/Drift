@@ -3,7 +3,7 @@ schema_version = "1.0.0"
 id = "drift_profiles"
 # Kept in step with Drift's version (Cargo.toml) by scripts/package-blender-addon.py.
 version = "0.1.0-beta.2.0.8"
-name = "Drift Profiles"
+name = "Drift"
 tagline = "Plans and profiles drawn in Drift, in 3D and updated live"
 maintainer = "Christopher Lange"
 type = "add-on"
@@ -11,10 +11,10 @@ website = "https://github.com/chrisplange/drift-releases"
 
 tags = ["Import-Export", "Modeling"]
 
-blender_version_min = "4.2.0"
+blender_version_min = "5.0.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 
-# Reads the profiles and link files Drift writes beside a drawing.
+# Reads the profiles and link files Drift writes beside a drawing, and writes models there for it.
 [permissions]
-files = "Read profiles and plans written by Drift"
+files = "Read plans written by Drift, and write models beside them"

@@ -38,9 +38,8 @@ fn a_model_becomes_a_sheet_of_views_in_one_undo_step() {
     let Some(mut h) = harness() else { return };
     let path = file("sheet", "bracket.stl", BRACKET);
     drop_file(&mut h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    // (The first dialog fades while this one opens.)
-    h.run_steps(8);
+    h.get_by_label("This drawing").click();
+    h.run();
     assert!(h.state().pending_model.is_some(), "the model's own dialog");
     assert!(h.state().pending_import.is_none());
     h.get_by_label("From the right").click();
@@ -2540,4 +2539,319 @@ fn section_marks_are_whole_within_their_views() {
             assert_eq!(h.state().drawing.editor.doc.views().count(), 0, "{what}");
         }
     }
+}
+
+/// The options stay where they are as warnings, sections and the scroll bar come and go.
+#[test]
+fn the_section_fields_stay_put() {
+    const DEPTH: &str = "Depth of the section from the front";
+    for (w, tall) in [(1280.0, 800.0), (1024.0, 600.0), (690.0, 700.0)] {
+        let Some(mut h) = harness_sized(w, tall) else {
+            return;
+        };
+        dialog(&mut h, 1.0);
+        pending_mut(&mut h).options.sides = drift_io::model::Side::ALL.into();
+        h.run();
+        let at = |h: &Harness<'_, DriftApp>| h.get_by_label(DEPTH).rect();
+        // As tall as it gets: with the question about the unit.
+        let unit = pending(&h).options.unit_mm;
+        pending_mut(&mut h).options.unit_mm = unit * 0.001;
+        h.run();
+        assert!(h.query_by_label_contains("Is the file in").is_some());
+        let before = at(&h);
+        let step = |h: &mut Harness<'_, DriftApp>, what: &str| {
+            for frame in 0..6 {
+                h.run_steps(1);
+                assert_eq!(at(h), before, "{w} x {tall}: {what}, frame {frame}");
+            }
+        };
+        // (The question is above the sections in one column, and moves them as it goes.)
+        if w > 700.0 {
+            pending_mut(&mut h).options.unit_mm = unit;
+            step(&mut h, "the question about the unit went");
+            assert!(h.query_by_label_contains("Is the file in").is_none());
+        }
+        pending_mut(&mut h)
+            .options
+            .sides
+            .remove(&drift_io::model::Side::SectionSide);
+        step(&mut h, "a section less");
+        h.get_by_label("Turn clockwise").click();
+        step(&mut h, "the model turned");
+    }
+}
+
+/// A shorter window scrolls the dialog: the bar takes no width from the options, whose columns
+/// are the same on every frame.
+#[test]
+fn the_dialogs_scroll_bar_moves_nothing_sideways() {
+    for w in [1280.0, 690.0] {
+        let Some(mut h) = harness_sized(w, 1300.0) else {
+            return;
+        };
+        dialog(&mut h, 1.0);
+        let bars = |h: &Harness<'_, DriftApp>| {
+            let cancel = h.get_by_label("Cancel").rect();
+            h.query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ScrollBar))
+                .filter(|n| (n.rect().right() - cancel.right()).abs() < 12.0)
+                .count()
+        };
+        let at = |h: &Harness<'_, DriftApp>| h.get_by_label("Hidden lines").rect().x_range();
+        let (before, none) = (at(&h), bars(&h));
+        assert_eq!(none, 0, "all of it shows at {w} wide");
+        h.set_size(egui::vec2(w, 520.0));
+        for frame in 0..12 {
+            h.run_steps(1);
+            assert_eq!(at(&h), before, "{w} wide, frame {frame}");
+        }
+        assert!(bars(&h) > 0, "it scrolls");
+    }
+}
+
+/// A warning that comes as a cut is dragged leaves the options where they were, the first time
+/// too: it is under them.
+#[test]
+fn a_warning_about_a_cut_moves_nothing() {
+    use drift_io::model::Side;
+    const DEPTH: &str = "Depth of the section from the front";
+    let Some(mut h) = harness_sized(1920.0, 1080.0) else {
+        return;
+    };
+    // The bracket without a facet that only a cut toward its back goes through.
+    let mut stl = BRACKET.to_vec();
+    let facets = (stl.len() - 84) / 50;
+    let facet = 84 + 56 * 50;
+    stl.drain(facet..facet + 50);
+    stl[80..84].copy_from_slice(&u32::try_from(facets - 1).unwrap().to_le_bytes());
+    h.state_mut().begin_model("bracket.stl", &stl, None, 0.0);
+    h.run();
+    pending_mut(&mut h).options.sides = [Side::Front, Side::SectionFront].into();
+    h.run();
+    let gaps = |h: &Harness<'_, DriftApp>| h.query_by_label_contains("has gaps").is_some();
+    assert!(!gaps(&h), "none where it cuts to begin with");
+    let mut seen = Vec::new();
+    let before = h.get_by_label(DEPTH).rect();
+    for k in 0..=20 {
+        pending_mut(&mut h)
+            .options
+            .cuts
+            .insert(Side::SectionFront, f64::from(k) / 20.0);
+        for frame in 0..3 {
+            h.run_steps(1);
+            assert_eq!(h.get_by_label(DEPTH).rect(), before, "{k}, frame {frame}");
+        }
+        seen.push(gaps(&h));
+    }
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+}
+
+/// A house of four objects in three materials, 120 × 50 × 50: a slab, two walls and a roof.
+fn house() -> String {
+    let mut text = String::new();
+    for (i, (name, material, [w, s, foot], [e, n, top])) in [
+        ("Slab", "Concrete", [0, 0, 0], [100, 40, 10]),
+        ("Wall left", "Brick", [5, 0, 10], [15, 40, 40]),
+        ("Wall right", "Brick", [85, 0, 10], [95, 40, 40]),
+        ("Roof", "Tile", [-10, -5, 40], [110, 45, 50]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text.push_str(&format!("o {name}\n"));
+        // (Y is up in an OBJ file.)
+        for z in [foot, top] {
+            for (x, y) in [(w, s), (e, s), (e, n), (w, n)] {
+                text.push_str(&format!("v {x} {z} {}\n", -y));
+            }
+        }
+        text.push_str(&format!("usemtl {material}\n"));
+        for face in [
+            [4, 3, 2, 1],
+            [5, 6, 7, 8],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 4, 8, 7],
+            [4, 1, 5, 8],
+        ] {
+            let [a, b, c, d] = face.map(|k| k + i * 8);
+            text.push_str(&format!("f {a} {b} {c} {d}\n"));
+        }
+    }
+    text
+}
+
+/// The patterns of the drawing's hatches, in order.
+fn hatches(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let doc = &h.state().drawing.editor.doc;
+    let mut names: Vec<String> = doc
+        .fills()
+        .map(|(_, f)| match &f.kind {
+            drift_core::FillKind::Hatch(hatch) => hatch.pattern.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_object_left_out_goes_from_both_pictures_and_shows_what_it_hid() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let obj = house();
+    h.state_mut()
+        .begin_model("house.obj", obj.as_bytes(), None, 0.0);
+    h.run();
+    tick(&mut h, "From the front");
+    save_png("drift_ui_model_objects.png", &mut h);
+    // Near its middle from above, clear of the cut: the roof, over the slab.
+    let top = on_view(&h, Side::Top, egui::vec2(0.0, 0.25));
+    let (size, all) = (pending(&h).view_shown(Side::Top), curve_total(&mut h));
+    let at = drift_core::DVec3::new(50.0, 50.0, -20.0);
+    let roof = pending(&h).pictured(at);
+    assert!(roof.is_some());
+    tick(&mut h, "Roof");
+    save_png("drift_ui_model_objects_no_roof.png", &mut h);
+    assert!(pending(&h).options.left_out.contains("Roof"));
+    assert!(curve_total(&mut h) != all);
+    assert_eq!(pending(&h).pictured(at), roof, "the picture stays put");
+    assert_eq!(
+        pending(&h).view_shown(Side::Top),
+        size,
+        "and so do the views"
+    );
+    assert!(size_said(&h, "120 × 50 × 50"));
+    // What is pointed at there now is the slab, which is lit and can be made the front.
+    h.hover_at(top);
+    h.run();
+    assert!(
+        h.query_by_label("Click to make the top the front")
+            .is_some()
+    );
+    // A cut is caught by what shows: not by the roof's underside, but by the walls' tops.
+    let tops: Vec<f64> = pending_mut(&mut h)
+        .cut_levels(Side::SectionPlan)
+        .iter()
+        .map(|l| (l.offset + 25.0).round())
+        .collect();
+    assert_eq!(tops, [40.0, 10.0, 0.0]);
+    h.get_by_label("Draw views").click();
+    h.run();
+    assert_eq!(hatches(&h), ["ANSI31"; 3]);
+    // Back, it is all there again.
+    h.state_mut()
+        .begin_model("house.obj", obj.as_bytes(), None, 0.0);
+    h.run();
+    assert!(pending(&h).options.left_out.is_empty());
+    tick(&mut h, "From the front");
+    tick(&mut h, "Roof");
+    tick(&mut h, "Roof");
+    assert_eq!(curve_total(&mut h), all);
+    // With none ticked there is nothing to draw.
+    for name in ["Roof", "Slab", "Wall left", "Wall right"] {
+        tick(&mut h, name);
+    }
+    h.get_by_label("Draw views").click();
+    h.run();
+    assert!(h.state().pending_model.is_some(), "the button is off");
+}
+
+/// How many curves the views in the dialog have.
+fn curve_total(h: &mut Harness<'_, DriftApp>) -> usize {
+    pending_mut(h).views().as_ref().unwrap().curve_count()
+}
+
+#[test]
+fn a_materials_hatch_is_chosen_and_offered_again() {
+    let Some(mut h) = harness() else { return };
+    let obj = house();
+    let open = |h: &mut Harness<'_, DriftApp>| {
+        h.state_mut()
+            .begin_model("house.obj", obj.as_bytes(), None, 0.0);
+        h.run();
+    };
+    open(&mut h);
+    assert!(h.query_by_label("Brick").is_none(), "no section, no hatch");
+    tick(&mut h, "From the front");
+    for name in ["Concrete", "Brick", "Tile"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    // Brick's, from the library.
+    h.get_by_label("Hatch of Brick").click();
+    h.run_steps(4);
+    save_png("drift_ui_model_hatch_browser.png", &mut h);
+    h.get_by_label("ANSI32").click();
+    h.run_steps(4);
+    let brick = &pending(&h).options.hatches;
+    assert_eq!(brick["Brick"], drift_core::Hatch::new("ANSI32"));
+    assert_eq!(brick.len(), 1);
+    save_png("drift_ui_model_hatches.png", &mut h);
+    // (And one of a real size.)
+    let mut running = drift_core::Hatch::new("BRICK-RUNNING");
+    running.model = true;
+    let options = &mut pending_mut(&mut h).options;
+    options.hatches.insert("Tile".into(), running);
+    // Cancelled, it isn't kept.
+    let chosen = pending(&h).options.hatches.clone();
+    h.get_by_label("Cancel").click();
+    h.run();
+    open(&mut h);
+    assert!(pending(&h).options.hatches.is_empty());
+    tick(&mut h, "From the front");
+    pending_mut(&mut h).options.hatches = chosen.clone();
+    h.run();
+    h.get_by_label("Draw views").click();
+    h.run();
+    assert_eq!(hatches(&h), ["ANSI31", "ANSI32", "ANSI32", "BRICK-RUNNING"]);
+    save_png("drift_ui_model_hatched_sheet.png", &mut h);
+    // The next model of that material starts with it, also after Drift is started again.
+    let mut storage = MemoryStorage::default();
+    h.state().new_drawing.save(&mut storage);
+    h.state_mut().new_drawing = crate::app::new_drawing::NewDrawing::load(&storage);
+    open(&mut h);
+    assert_eq!(pending(&h).options.hatches, chosen);
+    // Put back to the usual one, that is what is kept.
+    tick(&mut h, "From the front");
+    pending_mut(&mut h).options.hatches.clear();
+    h.run();
+    h.get_by_label("Draw views").click();
+    h.run();
+    open(&mut h);
+    assert!(pending(&h).options.hatches.is_empty());
+}
+
+/// An STL file, and an OBJ of one object without materials, ask nothing about them.
+#[test]
+fn a_model_of_one_part_has_no_list_of_objects_or_materials() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From the front");
+    assert!(h.query_by_label("Objects").is_none());
+    assert!(h.query_by_label("Hatch by material").is_none());
+    assert!(h.query_by_label("OBJECTS").is_none());
+}
+
+/// A file of very many objects still opens, and its list scrolls in a room of its own.
+#[test]
+fn a_long_list_of_objects_scrolls() {
+    let Some(mut h) = harness() else { return };
+    let mut obj = String::from("v 0 0 0\nv 90 0 0\nv 0 90 0\nv 0 0 90\n");
+    for i in 0..3000 {
+        obj.push_str(&format!(
+            "o Part {i:04}\nusemtl Stuff {i:04}\nf 1 2 3\nf 1 3 4\n"
+        ));
+    }
+    h.state_mut()
+        .begin_model("many.obj", obj.as_bytes(), None, 0.0);
+    h.run();
+    tick(&mut h, "From the front");
+    save_png("drift_ui_model_many_objects.png", &mut h);
+    assert!(h.query_by_label("Part 0003").is_some());
+    assert!(h.query_by_label("Part 0900").is_none());
+    h.get_by_label("Draw none").click();
+    h.run();
+    assert_eq!(pending(&h).options.left_out.len(), 3000);
+    h.get_by_label("Draw all").click();
+    h.run();
+    assert!(pending(&h).options.left_out.is_empty());
 }

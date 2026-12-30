@@ -123,13 +123,14 @@ impl DriftApp {
                 );
                 // (All of it without scrolling, where the window has the height.)
                 let room = (ctx.content_rect().height() - 160.0).max(200.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .min_scrolled_height(room)
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .min_scrolled_height(room),
+                    |ui| {
                         // (By sheet, so a field's cursor and undo never carry to another.)
                         ui.push_id(("sheet_setup", id.0), |ui| {
-                            ui.set_max_width(ui.available_width() - 10.0);
                             let groups = self.drawing.editor.doc.sheet_groups();
                             typing |= sheet_section(ui, &mut sheet, &groups, &mut group, alike);
                             paper_section(ui, &mut sheet);
@@ -138,7 +139,8 @@ impl DriftApp {
                             let shown = self.drawing.editor.doc.revision_rows(&sheet);
                             typing |= revisions_section(ui, &mut sheet, issues, shown, &mut typed);
                         });
-                    });
+                    },
+                );
             });
         // (A revision of the drawing's first: the sheet, which reads the same by then, makes no
         // step of its own, and a run of typing stays one.)

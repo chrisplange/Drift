@@ -10,7 +10,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | In Revit | In Drift |
 |---|---|
 | Temporary dimensions on a picked wall | The same: pick one line or click a wall and dashed dimensions appear. Click a value to type a new one; the lock makes it permanent; drag the far end's square to measure to something else. [Temporary dimensions](tutorials/05-temporary-dimensions.md). |
-| Tab to cycle and pick chains | Tab highlights the chain of connected curves under the pointer; click picks it. Or have every click pick the chain: Preferences → Editing → **Click picks** (then take the one curve, by Tab or a double-click, for its temporary dimensions). |
+| Tab to cycle and pick chains | Tab highlights the chain of connected curves under the pointer; click picks it. Or have every click pick the chain: the **Curve \| Chain** switch on the top bar, or Shift+Alt+C (then take the one curve, by Tab or a double-click, for its temporary dimensions). |
 | Thin lines (TL) | Shift+Alt+W, or the status bar. |
 | Families | Blocks, with a library of US doors, windows, cabinets, fixtures and furniture, named "Family – Type". [Blocks](tutorials/07-blocks.md). No parametric blocks yet: each size is its own block. Doors and windows hosted in walls have their own tool, **Opening** (Shift+O), with US or metric families and types ([Doors and windows](tutorials/15-openings.md)). |
 | Sheets, views, view titles, scales | Views are drawn on the canvas with the **View** tool (a named crop at a scale) and dragged onto sheets from the **Views** list. Reframe a view's crop and every sheet it's on follows. Unlike Revit, a view can go on several sheets. Each placed view has a title and a number. Architectural and engineering scales are there. [Sheets and output](tutorials/10-sheets-and-output.md). |
@@ -28,6 +28,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 
 What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, doors and windows
 ([Walls](tutorials/14-walls.md)), with rooms, and with door, window, block and area schedules and legends on sheets, but there are no levels or wall types.
+Each floor is a drawing of its own; the Blender add-on can [stack them as storeys](tutorials/16-plans-in-blender.md#4-stack-storeys).
 
 ## From AutoCAD
 

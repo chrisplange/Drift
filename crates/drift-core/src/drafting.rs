@@ -1475,6 +1475,9 @@ pub struct DraftStyle {
     pub text_at: DimTextAt,
     /// The background is hidden behind a dimension's text.
     pub text_mask: bool,
+    /// A driven (reference) dimension's value is in brackets, as mechanical standards have it
+    /// and architects' drawings don't. The drawing's alone: no dimension sets its own.
+    pub brackets: bool,
     /// Pad decimals to the display precision (`1.500`).
     pub trailing_zeros: bool,
     /// Write `0.5` rather than `.5`.
@@ -1513,6 +1516,7 @@ impl DraftStyle {
             line_weight: LineWeight::DIMENSION,
             text_at: DimTextAt::Above,
             text_mask: true,
+            brackets: true,
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
@@ -1540,6 +1544,7 @@ impl DraftStyle {
             line_weight: LineWeight::DIMENSION,
             text_at: DimTextAt::Horizontal,
             text_mask: true,
+            brackets: true,
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
@@ -1585,6 +1590,7 @@ impl DraftStyle {
             extension_gap: gap,
             extension_overshoot: past,
             text_at: DimTextAt::Above,
+            brackets: false,
             ..Self::iso()
         }
     }

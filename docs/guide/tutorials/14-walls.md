@@ -55,7 +55,8 @@ While you draw, the next segment's preview shows how it will join: its faces sto
 it runs into, or mitre round the corner.
 
 Each segment you click is one undo step. While drawing, **Backspace** takes the last segment
-back, typing a number gives a length (Tab: an angle), and X / Y lock the segment to an axis.
+back, typing a number gives a length (Tab: an angle), and X / Y lock the segment to an axis
+(or along and square to the [coordinate base](04-editing.md#moving-along-a-slanted-line), with one set).
 
 ## 2. A wall teed into it
 
@@ -138,6 +139,9 @@ The **Inspector** names the segment; its settings are the whole wall's:
 - **Thickness:** type a value, pick a preset, or type a variable's name (for example
   `t_ext`). A thickness from a variable follows it: change the variable in the **Parameters**
   tab and every wall that uses it is re-thickened.
+- **Height:** how high the wall is, a length or an expression of variables as the thickness is
+  (`storey - 300`, say). Left empty, it is as high as the drawing's walls:
+  see [below](#how-high-walls-are).
 - **Justify** and **Fill** (on or off, solid or a hatch).
 - **Joins:** whether it joins walls it crosses, and at each end whether it joins at all.
   With two walls picked, **Join** meets their nearest ends (an L where their centrelines
@@ -165,6 +169,15 @@ between two separate walls, and say why.
 
 Copy and Paste, Shift+D, Mirror and the arrays copy a wall with its room's floor fill. A
 mirrored wall is justified to its other face, so its faces mirror truly.
+
+### How high walls are
+
+A plan doesn't draw heights, but [Blender](16-plans-in-blender.md), schedules and tags use them.
+**File → Drawing settings… → Walls** has the drawing's **Wall height**; a wall that is lower or
+higher has its own **Height** in the Inspector, and clearing that gives it the drawing's again
+(for several that differ, press Enter in the empty field).
+Both take a length or an expression, so one variable can set every height. Openings have a
+[sill](15-openings.md#4-change-an-opening).
 
 ## 7. Dimension to the faces
 

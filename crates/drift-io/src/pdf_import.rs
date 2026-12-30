@@ -19,7 +19,7 @@ use drift_core::tolerance;
 use drift_core::{DVec2, RefPrim, Rgb, UnderlayImage};
 use lopdf::{Dictionary, Document, Object};
 
-use crate::clip::{Clip, ClipCount, clip_paint, uncovered};
+use crate::clip::{Clip, ClipCount, FillRule, clip_painted, shows_text, uncovered};
 use crate::icc::CmykProfile;
 use crate::pdf_text::Font;
 use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
@@ -106,6 +106,11 @@ struct PageDrawing {
     soft_masks: bool,
     /// It has more than the reader takes, and was cut short.
     cut_short: bool,
+    /// An Illustrator file saved without its PDF copy has only a page saying so.
+    stands_in: bool,
+    /// What Illustrator keeps in the file for itself, where the page isn't all there is to
+    /// read: it is a stand-in, or has no layers.
+    own: Option<Result<Vec<u8>, String>>,
 }
 
 /// A run of text, in points on the upright page: where its baseline starts and ends, its
@@ -145,15 +150,19 @@ const MAX_GLYPH_POINTS: usize = 2_000_000;
 /// The layer what opaque fills hide comes in on (hidden).
 const COVERED: &str = "Covered by fills";
 
-/// Illustrator's stand-in page for a file saved without its PDF copy.
-const NO_PDF_CONTENT: &str = "without PDF Content";
+/// Whether text is from Illustrator's stand-in page for a file saved without its PDF copy.
+fn says_no_content(text: &str) -> bool {
+    const SAYS: &str = "without pdf content";
+    text.len() >= SAYS.len() && text.to_ascii_lowercase().contains(SAYS)
+}
 
 /// A painted path, in points on the upright page.
 #[derive(Clone)]
 struct PdfPath {
     subpaths: Vec<Subpath>,
     stroke: Option<Stroke>,
-    fill: Option<Rgb>,
+    /// Its colour, and which of its subpaths are holes in it.
+    fill: Option<(Rgb, FillRule)>,
     /// How opaque the fill is, 0–1 (the graphics state's `ca`).
     fill_opacity: f64,
     /// The optional-content group (layer) it is drawn in.
@@ -166,7 +175,7 @@ impl PdfPath {
     fn new(
         subpaths: Vec<Subpath>,
         stroke: Option<Stroke>,
-        fill: Option<Rgb>,
+        fill: Option<(Rgb, FillRule)>,
         fill_opacity: f64,
         layer: Option<String>,
     ) -> Self {
@@ -196,7 +205,9 @@ impl PdfPath {
 /// Read the curves of page `number` (1-based), as outlines to trace over.
 pub fn read_page(bytes: &[u8], number: u32) -> Result<PdfPage, String> {
     let page = read_drawing(bytes, number, true)?;
-    refuse_stand_in(&page)?;
+    if page.stands_in {
+        return own_page(&page);
+    }
     let mut prims = Vec::new();
     for path in &page.paths {
         // Filled shapes trace as their outlines, which are closed.
@@ -259,22 +270,116 @@ fn glyph_outlines(runs: &[GlyphRun]) -> (Vec<RefPrim>, usize) {
     (out, lost)
 }
 
-/// An Illustrator file saved without its PDF copy has only a page saying so.
-fn refuse_stand_in(page: &PageDrawing) -> Result<(), String> {
-    let stand_in = page.texts.iter().any(|t| {
-        t.text
-            .to_ascii_lowercase()
-            .contains(&NO_PDF_CONTENT.to_ascii_lowercase())
-    });
-    if stand_in {
-        Err(
-            "the Illustrator file was saved without its PDF copy: open it in Illustrator and \
-             save it again with \u{201c}Create PDF Compatible File\u{201d} on"
-                .into(),
-        )
-    } else {
-        Ok(())
+/// What an Illustrator file keeps for itself is read when its page can't be, or has lost its
+/// layers.
+impl PageDrawing {
+    /// The drawing of a file whose page is a stand-in, from Illustrator's own data.
+    fn own_artwork(&self, name: &str) -> Result<Artwork, String> {
+        const AGAIN: &str = "open it in Illustrator and save it again with \u{201c}Create PDF \
+                             Compatible File\u{201d} on";
+        const WITHOUT: &str = "the Illustrator file was saved without its PDF copy";
+        match &self.own {
+            None => Err(format!("{WITHOUT}: {AGAIN}")),
+            Some(own) => own
+                .as_deref()
+                .map_err(String::clone)
+                .and_then(|data| crate::ai::read_private(data, name, self.size))
+                .map_err(|why| {
+                    format!("{WITHOUT}, and what it has instead can't be read ({why}): {AGAIN}")
+                }),
+        }
     }
+
+    /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
+    /// earlier), from Illustrator's own data, if that has them and shows all the page does.
+    /// What a mask made of text hides comes in whole that way, which is easier to put right
+    /// than a drawing with all its layers in one; an image left out isn't.
+    fn layered_artwork(&self, name: &str) -> Option<Artwork> {
+        let data = self.own.as_ref()?.as_ref().ok()?;
+        let mut art = crate::ai::read_private(data, name, self.size).ok()?;
+        let whole = art
+            .skipped
+            .keys()
+            .all(|what| what == crate::ai::MASKS || what == crate::ai::HIDDEN);
+        if art.layers.len() < 2 || !whole {
+            return None;
+        }
+        art.note("Its layers are from Illustrator's own data: the file's PDF copy has none");
+        Some(art)
+    }
+}
+
+/// The page of a file that has only a stand-in for it, as outlines to trace over.
+fn own_page(page: &PageDrawing) -> Result<PdfPage, String> {
+    let mut art = page.own_artwork("Artwork")?;
+    // (As in a PDF, what is on a hidden layer doesn't show.)
+    let flags = std::mem::take(&mut art.layer_flags);
+    let shows = |layer: &str| flags.get(layer).is_none_or(|f| f.visible);
+    art.paths.retain(|p| shows(&p.layer));
+    art.texts.retain(|t| shows(&t.layer));
+    let in_points = |prims: Vec<RefPrim>| {
+        let k = 1.0 / drift_core::underlays::MM_PER_POINT;
+        prims
+            .into_iter()
+            .map(|p| match p {
+                RefPrim::Line(a, b) => RefPrim::Line(a * k, b * k),
+                RefPrim::Polyline(points) => {
+                    RefPrim::Polyline(points.into_iter().map(|p| p * k).collect())
+                }
+                other => other,
+            })
+            .collect()
+    };
+    let skipped = |what: &str| art.skipped.get(what).copied().unwrap_or(0);
+    Ok(PdfPage {
+        number: page.number,
+        pages: page.pages,
+        size: art.size / drift_core::underlays::MM_PER_POINT,
+        prims: in_points(crate::vector::outlines(&art)),
+        images: Vec::new(),
+        glyphs: in_points(crate::vector::text_outlines(&art)),
+        skipped_text: skipped(crate::ai::UNREAD_TEXT),
+        skipped_images: skipped(crate::ai::IMAGES),
+    })
+}
+
+/// What Illustrator keeps in a PDF page for itself: its own form of the drawing, in numbered
+/// pieces that are one file joined. `None`: the page has none.
+fn illustrator_data(doc: &Document, page: lopdf::ObjectId) -> Option<Result<Vec<u8>, String>> {
+    let private = doc
+        .get_dictionary(page)
+        .ok()?
+        .get_deref(b"PieceInfo", doc)
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get_deref(b"Illustrator", doc))
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get_deref(b"Private", doc))
+        .and_then(Object::as_dict)
+        .ok()?;
+    let mut data: Vec<u8> = Vec::new();
+    for k in 1.. {
+        let key = format!("AIPrivateData{k}");
+        let Ok(piece) = private
+            .get_deref(key.as_bytes(), doc)
+            .and_then(Object::as_stream)
+        else {
+            break;
+        };
+        let left = crate::ai::UNPACKED - data.len();
+        match piece.filters().unwrap_or_default()[..] {
+            [] if piece.content.len() <= left => data.extend(&piece.content),
+            [b"FlateDecode"] => {
+                match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&piece.content, left)
+                {
+                    Ok(unpacked) => data.extend(unpacked),
+                    Err(_) => return Some(Err("it can't be unpacked".into())),
+                }
+            }
+            [] => return Some(Err("it is too big".into())),
+            _ => return Some(Err("it is packed in a way Drift doesn't know".into())),
+        }
+    }
+    (!data.is_empty()).then_some(Ok(data))
 }
 
 /// Read page `number` (1-based) as artwork to edit: its paths with their strokes and fills
@@ -282,7 +387,12 @@ fn refuse_stand_in(page: &PageDrawing) -> Result<(), String> {
 /// named `name`.
 pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, String> {
     let page = read_drawing(bytes, number, false)?;
-    refuse_stand_in(&page)?;
+    if page.stands_in {
+        return page.own_artwork(name);
+    }
+    if let Some(art) = page.layered_artwork(name) {
+        return Ok(art);
+    }
     let mm = drift_core::underlays::MM_PER_POINT;
     let mut art = Artwork {
         size: page.size * mm,
@@ -364,7 +474,8 @@ pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, St
                 width: s.width * mm,
                 dashes: s.dashes.iter().map(|d| d * mm).collect(),
             }),
-            fill: path.fill,
+            fill: path.fill.map(|(color, _)| color),
+            fill_rule: path.fill.map_or_else(FillRule::default, |(_, rule)| rule),
             fill_opacity: path.fill_opacity,
         });
     }
@@ -518,6 +629,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         blending: false,
         soft_masks: false,
         cut_short: false,
+        stands_in: false,
     };
     let content = doc.get_page_content(page_id);
     let (resources, inherited_ids) = doc
@@ -546,7 +658,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         clips: vec![Rc::new(Clip::rect(DVec2::ZERO, size))],
     };
     reader.run(&content, state, &res, &mut Vec::new(), 0)?;
-    Ok(PageDrawing {
+    let mut page = PageDrawing {
         number,
         pages: count,
         size,
@@ -567,7 +679,14 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         blending: reader.blending,
         soft_masks: reader.soft_masks,
         cut_short: reader.cut_short,
-    })
+        stands_in: reader.stands_in,
+        own: None,
+    };
+    page.stands_in |= page.texts.iter().any(|t| says_no_content(&t.text));
+    if page.stands_in || (page.layer_order.is_empty() && count == 1) {
+        page.own = illustrator_data(&doc, page_id);
+    }
+    Ok(page)
 }
 
 /// The graphics state that painting uses.
@@ -815,6 +934,8 @@ struct Reader<'a> {
     blending: bool,
     soft_masks: bool,
     cut_short: bool,
+    /// It says the file has no PDF copy of its drawing.
+    stands_in: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -907,6 +1028,7 @@ impl<'a> Reader<'a> {
                     at,
                     across,
                     down,
+                    jpeg: None,
                 });
             }
             Err(why) => *self.unread.entry(why).or_insert(0) += 1,
@@ -916,8 +1038,8 @@ impl<'a> Reader<'a> {
     /// Strokes and text painted before an opaque fill over `region`, under it: put on the
     /// covered layer, strokes cut where the fill's edge crosses them. A stroke along the
     /// fill's edge still shows (half of it does).
-    fn cover(&mut self, region: &[Subpath]) {
-        let Some(cover) = Clip::from_subpaths(region) else {
+    fn cover(&mut self, region: &[Subpath], rule: FillRule) {
+        let Some(cover) = Clip::filled(region, rule) else {
             return;
         };
         let (lo, hi) = cover.bounds();
@@ -1194,6 +1316,8 @@ impl<'a> Reader<'a> {
                 hidden: false,
             });
         }
+        // (Seen or not: a small artboard shows little of the stand-in's text, or none.)
+        self.stands_in |= says_no_content(&text);
         if unreadable && font.unreadable {
             self.skipped_text += 1;
             return;
@@ -1205,16 +1329,19 @@ impl<'a> Reader<'a> {
             self.transparency = true;
         }
         // Text that a clip hides (or that's off the page).
-        if !gs.clips.iter().all(|c| c.contains(start)) {
-            return;
-        }
         let page = tm.then(&gs.ctm);
         let [a, b, c, d, _, _] = page.0;
+        let end = to_page(tm).apply(DVec2::ZERO);
+        let up = DVec2::new(c, d) * t.size * drift_draft::page::CAP_HEIGHT;
+        if !shows_text(&gs.clips, start, end, up) {
+            self.clipping.texts += 1;
+            return;
+        }
         let size = t.size * (c * c + d * d).sqrt();
         self.texts.push(PdfText {
             text,
             start,
-            end: to_page(tm).apply(DVec2::ZERO),
+            end,
             size: size.abs(),
             angle: b.atan2(a),
             color: gs.fill,
@@ -1323,7 +1450,7 @@ impl<'a> Reader<'a> {
         let mut subpaths: Vec<Subpath> = Vec::new();
         let mut current: Option<Subpath> = None;
         let mut at = DVec2::ZERO;
-        let mut clip_next = false;
+        let mut clip_next = None;
         // The text matrix and the start of its line.
         let mut tm = Matrix::IDENTITY;
         let mut tlm = Matrix::IDENTITY;
@@ -1516,7 +1643,8 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "W" | "W*" => clip_next = true,
+                "W" => clip_next = Some(FillRule::Winding),
+                "W*" => clip_next = Some(FillRule::EvenOdd),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
                     let operator = op.operator.as_str();
                     if let Some(mut s) = current.take() {
@@ -1530,26 +1658,32 @@ impl<'a> Reader<'a> {
                     let paths = std::mem::take(&mut subpaths);
                     // A path ending in W clips what is painted after it (it is painted
                     // through the clips before it first, if at all).
-                    let clips_after = std::mem::take(&mut clip_next);
+                    let clips_after = clip_next.take();
                     // (What is painted wholly see-through isn't painted at all.)
                     let strokes = matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*")
                         && gs.stroke_alpha > 0.0;
                     let fills = matches!(operator, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*")
                         && gs.fill_alpha > 0.0;
+                    let rule = if operator.ends_with('*') {
+                        FillRule::EvenOdd
+                    } else {
+                        FillRule::Winding
+                    };
                     if strokes && gs.stroke_alpha < 1.0 {
                         self.transparency = true;
                     }
                     if !paths.is_empty() && (strokes || fills) {
                         self.segments += paths.iter().map(|s| s.segs.len()).sum::<usize>();
-                        let (stroke_parts, fill_parts, clipped) = clip_paint(&paths, &gs.clips);
-                        self.clipping.add(clipped);
+                        let (stroke_parts, fill_parts, clipped) =
+                            clip_painted(&paths, &gs.clips, strokes, Some(rule));
+                        self.clipping.add_painted(clipped, fills);
                         let scale = gs.scale();
                         let stroke = strokes.then(|| Stroke {
                             color: gs.stroke,
                             width: gs.width * scale,
                             dashes: gs.dashes.iter().map(|d| d * scale).collect(),
                         });
-                        let fill = fills.then_some(gs.fill);
+                        let fill = fills.then_some((gs.fill, rule));
                         // An opaque fill hides what was painted before it, under it.
                         if fills
                             && !self.in_glyph
@@ -1558,7 +1692,7 @@ impl<'a> Reader<'a> {
                             && !gs.soft_mask
                             && !fill_parts.is_empty()
                         {
-                            self.cover(&fill_parts);
+                            self.cover(&fill_parts, rule);
                         }
                         let layer = layers.iter().rev().find_map(Clone::clone);
                         if stroke_parts == fill_parts {
@@ -1593,7 +1727,9 @@ impl<'a> Reader<'a> {
                             }
                         }
                     }
-                    if clips_after && let Some(clip) = Clip::from_subpaths(&paths) {
+                    if let Some(rule) = clips_after
+                        && let Some(clip) = Clip::by_rule(&paths, rule)
+                    {
                         gs.clips.push(Rc::new(clip));
                     }
                 }
@@ -2190,6 +2326,23 @@ mod tests {
     }
 
     #[test]
+    fn text_over_a_clips_edge_comes_in_and_what_is_left_out_is_counted() {
+        let content = b"100 100 300 100 re W n BT /F1 24 Tf 1 0 0 1 95 170 Tm (starts left of it) Tj \
+            1 0 0 1 150 140 Tm (inside) Tj 1 0 0 1 420 140 Tm (beside) Tj 1 0 0 1 10 140 Tm (off) Tj ET";
+        use lopdf::dictionary;
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        };
+        let resources = dictionary! { "Font" => dictionary! { "F1" => font } };
+        let art = read_artwork(&one_page(content, resources), 1, "plan").unwrap();
+        let texts: Vec<_> = art.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["starts left of it", "inside"]);
+        assert_eq!(art.clipping.texts, 2);
+        assert!(art.notes.iter().any(|n| n.contains("2 texts left out")));
+    }
+
+    #[test]
     fn a_pdf_page_is_seen_through_its_clips_and_its_edges() {
         use lopdf::{Stream, dictionary};
         let mut doc = Document::with_version("1.6");
@@ -2238,6 +2391,73 @@ mod tests {
         assert!((ends[1].1.x - 612.0).abs() < 1e-6, "{:?}", ends[1]);
         assert_eq!(art.clipping.trimmed, 2);
         assert_eq!(art.clipping.hidden, 1);
+    }
+
+    #[test]
+    fn which_rings_of_a_clip_are_holes_goes_by_its_rule() {
+        let outer = "10 10 m 90 10 l 90 90 l 10 90 l h ";
+        let same = "40 40 m 60 40 l 60 60 l 40 60 l h ";
+        let against = "40 40 m 40 60 l 60 60 l 60 40 l h ";
+        // A star drawn in one go, whose middle it goes round twice.
+        let star = "50 90 m 74 18 l 12 62 l 88 62 l 26 18 l h ";
+        let mm = drift_core::underlays::MM_PER_POINT;
+        let near = |x: f64| (x / mm * 1e6).round() / 1e6;
+        for (what, clip, wanted) in [
+            ("W", format!("{outer}{same}W"), vec![(10.0, 90.0)]),
+            (
+                "W*",
+                format!("{outer}{same}W*"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, against",
+                format!("{outer}{against}W"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, crossing",
+                "10 40 50 20 re 40 45 50 20 re W".to_owned(),
+                vec![(10.0, 90.0)],
+            ),
+        ] {
+            let content = format!("{clip} n 0 50 m 100 50 l S");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let shown: Vec<(f64, f64)> = (art.paths.iter().flat_map(|p| &p.subpaths))
+                .map(|s| (near(s.start.x), near(s.segs.last().unwrap().end().x)))
+                .collect();
+            assert_eq!(shown, wanted, "{what}");
+        }
+        for (rule, pieces) in [("W", 1), ("W*", 2)] {
+            let content = format!("{star}{rule} n 0 50 m 100 50 l S 0 0 100 100 re f");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let lines = art.paths.iter().filter(|p| p.stroke.is_some());
+            assert_eq!(lines.flat_map(|p| &p.subpaths).count(), pieces, "{rule}");
+            // It isn't convex, though it turns one way all round: the fill isn't cut to it.
+            assert_eq!(art.clipping.whole, 1, "{rule}");
+        }
+    }
+
+    #[test]
+    fn only_a_filled_path_is_said_to_cross_a_clip_whole() {
+        // An L-shaped clip, which fills can't be cut to, and a shape painted across it.
+        let whole = |paint: &str| {
+            let content = format!(
+                "0 0 m 100 0 l 100 40 l 40 40 l 40 100 l 0 100 l h W n \
+                 20 20 m 80 20 l 80 80 l {paint}"
+            );
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            // (A fill that comes in whole isn't trimmed.)
+            assert_eq!(art.clipping.trimmed, usize::from(paint != "f"), "{paint}");
+            let noted = art.notes.iter().any(|n| n.contains("too intricate"));
+            assert_eq!(noted, art.clipping.whole > 0, "{paint}");
+            art.clipping.whole
+        };
+        assert_eq!(whole("S"), 0);
+        assert_eq!(whole("f"), 1);
+        assert_eq!(whole("B"), 1);
     }
 
     /// A one-page PDF (612 × 792 points) drawing `content` with `resources`.

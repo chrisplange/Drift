@@ -133,6 +133,8 @@ The window has six parts:
    every tool, is the **Selection filter** (**All**; click it to choose among
    **Points**, **Edges**, **Fills**, **Areas**, **Blocks & groups**, **Text** and
    **Annotations**; see [Selection filter](tutorials/04-editing.md#selection-filter)).
+   Left of it with **Select**, the **Curve | Chain** switch sets whether a click takes one curve
+   or all it is joined to end to end.
    With **Select** and something picked, it shows how many, then the selection's **Layer**, **Stroke**
    (colour, weight, line type), **Fill**, a **Construction** button, an **Actions** menu
    and **Delete**. On the right is the **Search commands** field.

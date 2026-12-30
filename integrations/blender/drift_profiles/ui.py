@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File → Import → Drift, the Drift tab in the 3D view's sidebar, and Auto-reload."""
+"""File → Import → Drift (or a drawing dropped on the 3D view), the Drift tab in the 3D view's
+sidebar, Drift in an object's properties, and following Drift's files as they change."""
 
 import os
+import subprocess
 import time
 
 import bpy
@@ -10,20 +12,24 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
+    IntProperty,
     PointerProperty,
     StringProperty,
 )
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, plan, source
+from . import convert, curves, materials, model, openings, plan, rooms, source, storeys
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
     ("XZ", "XZ · lathe", "Stand the profile up, to spin round Z with a Screw modifier"),
 )
 
-FILTER = "{};{}".format(convert.FILTER_GLOB, convert.LINK_FILTER_GLOB)
+#: What the file browser shows: the drawing, which stands for its files beside it, and those.
+FILTER = "{};{};{}".format(
+    convert.DRAWING_FILTER_GLOB, convert.FILTER_GLOB, convert.LINK_FILTER_GLOB
+)
 
 # How often Auto-reload looks at the files, in seconds: Drift rewrites them as often while the
 # drawing changes, and on every save.
@@ -46,6 +52,20 @@ def set_status(text):
 
 def counted(n, what):
     return "{} {}{}".format(n, what, "" if n == 1 else "s")
+
+
+#: Where a height comes from, beside its field.
+HERE, PLANS, DRIFT, USUAL = "set here", "the plan's", "from Drift", "usual"
+#: And a storey's level.
+GROUND, BELOW = "the ground", "on the one below"
+
+
+def length(metres, root):
+    """A length as Blender's fields say it."""
+    units = source.scene_of(root, bpy.context.scene).unit_settings
+    if units.system == "NONE":
+        return "{:.4g}".format(metres / (root.get(plan.SCALE) or 1.0))
+    return bpy.utils.units.to_string(units.system, "LENGTH", metres, precision=4)
 
 
 def in_object_mode():
@@ -109,10 +129,44 @@ def plan_changed(self, _context):
         plan.raise_all(self.id_data)
 
 
+def set_here(own, changed):
+    """What a height's field does when it is typed in: it is set here from then on (``own``)."""
+
+    def update(self, context):
+        if not plan._quiet:
+            with plan.quietly():
+                setattr(self, own, True)
+            changed(self, context)
+
+    return update
+
+
+def ceilings_changed(self, _context):
+    if plan.is_root(self.id_data):
+        rooms.ceilings_changed(self.id_data, in_object_mode())
+
+
+def building_changed(self, _context):
+    if plan.is_root(self.id_data):
+        storeys.join(self.id_data)
+
+
+def buildings_there(_self, _context, _text):
+    return sorted({name for name, _ in storeys.buildings()})
+
+
+def level_changed(self, _context):
+    if not plan._quiet and plan.is_root(self.id_data):
+        storeys.settle(self.id_data)
+
+
 def walls_changed(self, _context):
     obj = self.id_data
+    # (Looking for the root takes a while: not for each height an update shows.)
+    if plan._quiet or not plan.is_walls(obj):
+        return
     root = plan.root_of(obj)
-    if plan._quiet or root is None or not plan.is_walls(obj):
+    if root is None:
         return
     if isinstance(self, DRIFT_PG_window):
         plan.keep_sill(root, self)
@@ -128,13 +182,39 @@ def may_be_model(_self, collection):
     return plan.PLAN not in collection
 
 
+def may_be_around(_self, collection):
+    # (Another plan's own can be, for a storey.)
+    return plan.PLAN not in collection or collection.get(plan.PART) == "home"
+
+
+def sent_unless_said(self, value, is_set):
+    """Until it is ticked or unticked here, a plan's model goes where Drift draws views from one and
+    the drawing has a section or an elevation mark for it to draw."""
+    if is_set:
+        return value
+    root = self.id_data
+    return bool(root.get(plan.MODEL_WANTED) and root.get(plan.MARKS))
+
+
 class DRIFT_PG_plan(bpy.types.PropertyGroup):
+    own_height: BoolProperty(
+        name="Own Wall Height",
+        description="Set the height of all the plan's walls here. Without, it is as Drift has it",
+        default=False,
+        update=plan_changed,
+    )
     wall_height: FloatProperty(
         name="Wall Height",
         description="How tall the plan's walls are (a run of walls can have a height of its own)",
         subtype="DISTANCE",
         min=0.001,
         default=plan.WALL_HEIGHT,
+        update=set_here("own_height", plan_changed),
+    )
+    own_sill: BoolProperty(
+        name="Own Window Sill",
+        description="Set the sill of all the plan's windows here. Without, each is as Drift has it",
+        default=False,
         update=plan_changed,
     )
     sill_height: FloatProperty(
@@ -143,7 +223,68 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.0,
         default=plan.SILL_HEIGHT,
-        update=plan_changed,
+        update=set_here("own_sill", plan_changed),
+    )
+    ceilings: BoolProperty(
+        name="Ceilings",
+        description="Give each room a ceiling at the plan's wall height",
+        default=False,
+        update=ceilings_changed,
+    )
+    building: StringProperty(
+        name="Building",
+        description="Plans with the same name here are storeys of one building, each on top of the "
+        "one below",
+        update=building_changed,
+        search=buildings_there,
+    )
+    # Where it comes in its building, from the lowest.
+    storey: IntProperty(options={"HIDDEN"})
+    own_level: BoolProperty(
+        name="Own Floor Level",
+        description="Set this storey's level here. Without, it stands on the walls of the one below",
+        default=False,
+        update=level_changed,
+    )
+    level: FloatProperty(
+        name="Floor Level",
+        description="How high this storey's floor is",
+        subtype="DISTANCE",
+        default=0.0,
+        update=set_here("own_level", level_changed),
+    )
+    send_model: BoolProperty(
+        name="Send Model to Drift",
+        description="Each time the .blend is saved, write the plan as it stands here, with what is "
+        "built round it, beside the drawing: Drift draws sections and elevations from it. On by "
+        "itself for a plan opened from a Drift that draws them, once the drawing has a section or an "
+        "elevation mark",
+        default=False,
+        get_transform=sent_unless_said,
+    )
+    around: PointerProperty(
+        name="With",
+        description="Another collection to send with the plan's own: a roof, stairs, the site, or one "
+        "with all the storeys in it",
+        type=bpy.types.Collection,
+        poll=may_be_around,
+    )
+
+
+class DRIFT_PG_send(bpy.types.PropertyGroup):
+    """A scene sent to Drift as it is: nothing in it has to have come from Drift."""
+
+    on: BoolProperty(
+        name="Send Scene to Drift",
+        description="Each time the .blend is saved, write the scene as a model for Drift, beside the "
+        ".blend. Import that in Drift once: from then on Drift says when it has changed, and draws "
+        "its views again in place",
+        default=False,
+    )
+    collection: PointerProperty(
+        name="Only",
+        description="Send only what is in this collection. Empty: all of the scene that is rendered",
+        type=bpy.types.Collection,
     )
 
 
@@ -161,7 +302,7 @@ class DRIFT_PG_window(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.0,
         default=plan.SILL_HEIGHT,
-        update=walls_changed,
+        update=set_here("own_sill", walls_changed),
     )
 
 
@@ -178,7 +319,7 @@ class DRIFT_PG_walls(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.001,
         default=plan.WALL_HEIGHT,
-        update=walls_changed,
+        update=set_here("own_height", walls_changed),
     )
     windows: CollectionProperty(type=DRIFT_PG_window)
 
@@ -190,24 +331,61 @@ class DRIFT_OT_import_profiles(bpy.types.Operator, ImportHelper):
     bl_label = "Import from Drift"
     bl_options = {"REGISTER", "UNDO"}
 
-    filename_ext = ".json"
+    filename_ext = ".drift"
     filter_glob: StringProperty(default=FILTER, options={"HIDDEN"})
+    # (Not kept from one time to the next: a path that is given is a file dropped, or Drift's.)
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+
+    def invoke(self, context, _event):
+        if self.properties.is_property_set("filepath") and self.filepath:
+            return self.execute(context)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        link = profiles = None
         try:
-            if convert.is_link(self.filepath):
-                root = plan.import_plan(context, self.filepath)
+            if convert.is_drawing(self.filepath):
+                link, profiles = convert.beside(self.filepath)
+                if link is None and profiles is None:
+                    raise convert.ProfileError(
+                        "{} isn't linked to Blender yet: in Drift, choose File → Export → Link to "
+                        "Blender".format(os.path.basename(self.filepath))
+                    )
+            elif convert.is_link(self.filepath):
+                link = self.filepath
+            else:
+                profiles = self.filepath
+            if link is not None:
+                root = plan.import_plan(context, link)
                 follow(context, root)
                 select(context, [root])
                 set_status("Imported {}".format(root.name))
                 self.report({"INFO"}, "Imported {}, which follows Drift".format(root.name))
-                return {"FINISHED"}
-            convert.read(self.filepath)
+                # (A drawing's profiles are asked about once, with the plan: not at each import.)
+                if profiles is not None and source.profiles_from(profiles):
+                    profiles = None
+            if profiles is not None:
+                convert.read(profiles)
         except (OSError, convert.ProfileError) as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        bpy.ops.drift.choose_profiles("INVOKE_DEFAULT", filepath=self.filepath)
+        if profiles is not None:
+            bpy.ops.drift.choose_profiles("INVOKE_DEFAULT", filepath=profiles)
         return {"FINISHED"}
+
+
+class DRIFT_FH_drawing(bpy.types.FileHandler):
+    """A drawing dropped on the 3D view is imported"""
+
+    bl_idname = "DRIFT_FH_drawing"
+    bl_label = "Drift"
+    bl_import_operator = "import_curve.drift_profiles"
+    bl_file_extensions = ".drift"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return context.area is not None and context.area.type == "VIEW_3D"
 
 
 class DRIFT_OT_choose_profiles(bpy.types.Operator):
@@ -326,7 +504,7 @@ class DRIFT_OT_relink(bpy.types.Operator, ImportHelper):
     bl_label = "Relink to Drift's File"
     bl_options = {"REGISTER", "UNDO"}
 
-    filename_ext = ".json"
+    filename_ext = ".drift"
     filter_glob: StringProperty(default=FILTER, options={"HIDDEN"})
 
     @classmethod
@@ -335,6 +513,16 @@ class DRIFT_OT_relink(bpy.types.Operator, ImportHelper):
 
     def execute(self, context):
         obj = followed(context.active_object)
+        if convert.is_drawing(self.filepath):
+            # The drawing stands for its file of the same kind.
+            there = convert.beside(self.filepath)[0 if plan.is_root(obj) else 1]
+            if there is None:
+                self.report(
+                    {"ERROR"},
+                    "{} has no file of that kind beside it".format(os.path.basename(self.filepath)),
+                )
+                return {"CANCELLED"}
+            self.filepath = there
         try:
             if convert.is_link(self.filepath) != plan.is_root(obj):
                 kind = "link" if plan.is_root(obj) else "profiles"
@@ -450,26 +638,191 @@ class DRIFT_OT_clear_gone(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class DRIFT_OT_move_storey(bpy.types.Operator):
+    """Move this storey past the next one in its building"""
+
+    bl_idname = "drift.move_storey"
+    bl_label = "Move Storey"
+    bl_options = {"REGISTER", "UNDO"}
+
+    up: BoolProperty(name="Up", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        root = plan.root_of(context.active_object)
+        return root is not None and bool(storeys.building_of(root))
+
+    def execute(self, context):
+        root = plan.root_of(context.active_object)
+        return {"FINISHED"} if storeys.move(root, 1 if self.up else -1) else {"CANCELLED"}
+
+
+class DRIFT_OT_send_model(bpy.types.Operator):
+    """Write the plan's model beside the drawing now, for Drift to draw sections and elevations from"""
+
+    bl_idname = "drift.send_model"
+    bl_label = "Send Model to Drift"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return plan.root_of(context.active_object) is not None
+
+    def execute(self, context):
+        root = plan.root_of(context.active_object)
+        sent, text = model.try_to_send(root)
+        if not sent:
+            text = text or model.unsent(root)
+            set_status(text)
+            self.report({"ERROR"}, text)
+            return {"CANCELLED"}
+        text = text or model.up_to_date(root)
+        set_status(text)
+        self.report({"INFO"}, text)
+        return {"FINISHED"}
+
+
+def send_scene_and_say(operator, scene):
+    """Write the scene's model now. Where it is, or None, with the reason reported."""
+    sent, text = model.try_to_send_scene(scene)
+    if not sent:
+        text = text or model.scene_unsent(scene)
+        set_status(text)
+        operator.report({"ERROR"}, text)
+        return None
+    text = text or "Drift has {}'s model as it is".format(scene.name)
+    set_status(text)
+    operator.report({"INFO"}, text)
+    return model.scene_path(scene)
+
+
+class DRIFT_OT_send_scene(bpy.types.Operator):
+    """Write the scene's model beside the .blend now, for Drift to draw views of"""
+
+    bl_idname = "drift.send_scene"
+    bl_label = "Send Scene to Drift"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        return {"FINISHED"} if send_scene_and_say(self, context.scene) else {"CANCELLED"}
+
+
+class DRIFT_OT_open_in_drift(bpy.types.Operator):
+    """Write the scene's model, and open it in Drift to choose the views to draw"""
+
+    bl_idname = "drift.open_in_drift"
+    bl_label = "Open in Drift"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        path = send_scene_and_say(self, context.scene)
+        if path is None:
+            return {"CANCELLED"}
+        program = source.drift_program()
+        name = os.path.basename(path)
+        if program is None:
+            # Drift says where it is when it opens a drawing here: until then, by hand.
+            self.report(
+                {"WARNING"},
+                "Drop {} on Drift's window, or choose File → Import there (it is beside the "
+                ".blend)".format(name),
+            )
+            return {"FINISHED"}
+        try:
+            # (The program alone, with the file as its one argument: no shell reads either.)
+            subprocess.Popen(
+                [program, path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=os.path.dirname(program) or None,
+            )
+        except OSError as e:
+            self.report({"ERROR"}, "Could not start Drift: {}".format(e.strerror or e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Opening {} in Drift".format(name))
+        return {"FINISHED"}
+
+
 def followed(obj):
     """The object that says which file ``obj`` follows: itself, or its plan's root."""
     return obj if curves.is_profile(obj) else plan.root_of(obj)
 
 
-class DRIFT_PT_profiles(bpy.types.Panel):
+def anything_follows():
+    """Whether anything in the .blend follows Drift."""
+    return bool(curves.profile_objects() or plan.roots())
+
+
+class DRIFT_MT_follow(bpy.types.Menu):
+    """What is seldom needed: following Drift needs none of it"""
+
+    bl_idname = "DRIFT_MT_follow"
     bl_label = "Drift"
-    bl_idname = "DRIFT_PT_profiles"
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = "Drift"
 
     def draw(self, context):
         layout = self.layout
         layout.operator(DRIFT_OT_import_profiles.bl_idname, text="Import…", icon="IMPORT")
-        row = layout.row(align=True)
-        row.operator(DRIFT_OT_reload.bl_idname, text="Reload All", icon="FILE_REFRESH")
-        op = row.operator(DRIFT_OT_reload.bl_idname, text="Selected")
+        layout.separator()
+        layout.prop(
+            context.scene, "drift_auto_reload", text="Pause Following", invert_checkbox=True
+        )
+        layout.operator(DRIFT_OT_reload.bl_idname, text="Reload All", icon="FILE_REFRESH")
+        op = layout.operator(DRIFT_OT_reload.bl_idname, text="Reload Selected")
         op.selected_only = True
-        layout.prop(context.scene, "drift_auto_reload")
+        layout.operator(DRIFT_OT_relink.bl_idname, text="Relink…", icon="FILE_FOLDER")
+        layout.separator()
+        layout.operator(DRIFT_OT_clear_gone.bl_idname, text="Delete What Is Gone from Drift")
+
+
+def draw_file(layout, obj):
+    row = layout.row(align=True)
+    row.label(text=os.path.basename(obj[source.SOURCE]), icon="FILE")
+    row.operator(DRIFT_OT_relink.bl_idname, text="", icon="FILE_FOLDER")
+
+
+def draw_own(layout, of, own, value, text, otherwise):
+    """A height that can be set here, and where the one there is comes from."""
+    row = layout.row(align=True)
+    row.prop(of, own, text="")
+    field = row.row(align=True)
+    # (Dimmed, but it can be typed in: that ticks it.)
+    field.active = getattr(of, own)
+    field.prop(of, value, text=text)
+    field.label(text=HERE if getattr(of, own) else otherwise)
+
+
+def draw_said(layout, heights, root):
+    """What Drift has, where that isn't the whole of what is shown."""
+    texts = [length(h, root) for h in heights]
+    layout.label(text="Drift says {}".format(" to ".join(texts)))
+
+
+class DriftTab:
+    """A panel of the Drift tab, in the 3D view's sidebar: what is about the plan or the profile.
+    What is about one wall, door or block copy is with the object's own properties."""
+
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Drift"
+
+
+class DRIFT_PT_profiles(DriftTab, bpy.types.Panel):
+    bl_label = "Drift"
+    bl_idname = "DRIFT_PT_profiles"
+
+    def draw_header_preset(self, _context):
+        self.layout.menu(DRIFT_MT_follow.bl_idname, text="", icon="DOWNARROW_HLT")
+
+    def draw(self, context):
+        layout = self.layout
+        if not anything_follows():
+            layout.label(text="Nothing from Drift is here yet")
+            layout.operator(DRIFT_OT_import_profiles.bl_idname, text="Import…", icon="IMPORT")
+        elif not context.scene.drift_auto_reload:
+            row = layout.row(align=True)
+            row.label(text="Paused", icon="PAUSE")
+            row.prop(context.scene, "drift_auto_reload", text="Follow Drift", toggle=True)
         status = context.window_manager.drift_status
         if status:
             layout.label(text=status)
@@ -482,72 +835,230 @@ class DRIFT_PT_profiles(bpy.types.Panel):
             for o in missing:
                 box.label(text=o.name)
         obj = context.active_object
-        if curves.is_profile(obj):
-            self.draw_profile(layout.box(), obj)
-        elif plan.root_of(obj) is not None:
-            if plan.is_walls(obj):
-                self.draw_walls(layout.box(), obj)
-            elif plan.is_copy(obj):
-                self.draw_copy(layout.box(), obj)
-            self.draw_plan(layout.box(), plan.root_of(obj))
-        elif obj is not None and obj.library is None and plan.PLAN in obj:
-            layout.box().label(text="Import the drawing again to follow it", icon="INFO")
+        if obj is not None and plan.PLAN in obj and followed(obj) is None:
+            text = "Import the drawing again to follow it"
+            if not source.local([obj]):
+                text = "Linked: it follows Drift in its own .blend"
+            layout.box().label(text=text, icon="INFO")
 
-    def draw_file(self, box, obj):
-        row = box.row(align=True)
-        row.label(text=os.path.basename(obj[source.SOURCE]), icon="FILE")
-        row.operator(DRIFT_OT_relink.bl_idname, text="", icon="FILE_FOLDER")
 
-    def draw_profile(self, box, obj):
-        box.label(text="{} · {}".format(obj.get(curves.NAME, obj.name), obj[curves.PROFILE_ID]))
-        self.draw_file(box, obj)
+class DRIFT_PT_profile(DriftTab, bpy.types.Panel):
+    bl_label = "Profile"
+    bl_idname = "DRIFT_PT_profile"
+    bl_parent_id = DRIFT_PT_profiles.bl_idname
+
+    @classmethod
+    def poll(cls, context):
+        return curves.is_profile(context.active_object)
+
+    def draw(self, context):
+        layout, obj = self.layout, context.active_object
+        layout.label(text="{} · {}".format(obj.get(curves.NAME, obj.name), obj[curves.PROFILE_ID]))
+        draw_file(layout, obj)
         if curves.types_of(obj):
-            box.menu(DRIFT_MT_type.bl_idname, text=curves.type_name(obj), translate=False)
-        box.label(text="Laid in {}".format(curves.orientation_of(obj)))
-        row = box.row(align=True)
+            layout.menu(DRIFT_MT_type.bl_idname, text=curves.type_name(obj), translate=False)
+        layout.label(text="Laid in {}".format(curves.orientation_of(obj)))
+        row = layout.row(align=True)
         row.operator(DRIFT_OT_sweep.bl_idname, text="Sweep")
         row.operator(DRIFT_OT_lathe.bl_idname, text="Lathe")
 
-    def draw_plan(self, box, root):
-        box.label(text=root.name, icon="HOME")
-        self.draw_file(box, root)
-        box.prop(root.drift_plan_settings, "wall_height")
-        box.prop(root.drift_plan_settings, "sill_height")
+
+class PlanPanel(DriftTab):
+    """A panel about the plan that the active object is of."""
+
+    bl_parent_id = DRIFT_PT_profiles.bl_idname
+
+    @classmethod
+    def poll(cls, context):
+        return plan.root_of(context.active_object) is not None
+
+
+class DRIFT_PT_plan(PlanPanel, bpy.types.Panel):
+    bl_label = "Plan"
+    bl_idname = "DRIFT_PT_plan"
+
+    def draw(self, context):
+        layout, root = self.layout, plan.root_of(context.active_object)
+        layout.label(text=root.name, icon="HOME")
+        draw_file(layout, root)
+        settings = root.drift_plan_settings
+        said = root.get(plan.SAID)
+        draw_own(
+            layout, settings, "own_height", "wall_height", "Wall Height", DRIFT if said else USUAL
+        )
+        if said and settings.own_height:
+            draw_said(layout, [said], root)
+        draw_own(layout, settings, "own_sill", "sill_height", "Window Sill", USUAL)
+        layout.prop(settings, "ceilings")
         gone = len(plan.gone(root))
         if gone:
-            box.operator(
+            layout.operator(
                 DRIFT_OT_clear_gone.bl_idname, text="Delete {} Gone from Drift".format(gone)
             )
 
-    def draw_walls(self, box, obj):
+
+class DRIFT_PT_storeys(PlanPanel, bpy.types.Panel):
+    bl_label = "Storeys"
+    bl_idname = "DRIFT_PT_storeys"
+
+    def draw(self, context):
+        layout, root = self.layout, plan.root_of(context.active_object)
+        settings = root.drift_plan_settings
+        layout.prop(settings, "building")
+        there = storeys.storeys_of(root)
+        if not there:
+            return
+        below = GROUND if root == there[0] else BELOW
+        draw_own(layout, settings, "own_level", "level", "Floor Level", below)
+        scale = storeys.scale_of(root)
+        off = storeys.off_level(root) * scale
+        if abs(off) > 1e-4:
+            layout.label(text="Moved {} from its level".format(length(off, root)))
+        # The highest at the top.
+        for storey, level in reversed(storeys.levels(there)):
+            row = layout.row(align=True)
+            row.label(
+                text="{} · {}".format(storey.name, length(level, storey)),
+                icon="RADIOBUT_ON" if storey == root else "RADIOBUT_OFF",
+            )
+            if storey == root and len(there) > 1:
+                row.operator(DRIFT_OT_move_storey.bl_idname, text="", icon="TRIA_UP").up = True
+                row.operator(DRIFT_OT_move_storey.bl_idname, text="", icon="TRIA_DOWN").up = False
+
+
+class DRIFT_PT_send(PlanPanel, bpy.types.Panel):
+    bl_label = "Send Model to Drift"
+    bl_idname = "DRIFT_PT_send"
+
+    def draw_header(self, context):
+        root = plan.root_of(context.active_object)
+        self.layout.prop(root.drift_plan_settings, "send_model", text="")
+
+    def draw(self, context):
+        layout, root = self.layout, plan.root_of(context.active_object)
+        settings = root.drift_plan_settings
+        column = layout.column()
+        column.active = settings.send_model
+        column.label(text="With each save of the .blend")
+        column.prop(settings, "around")
+        layout.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
+
+
+class DRIFT_PT_send_scene(DriftTab, bpy.types.Panel):
+    """A scene with nothing of Drift's in it goes too: all of it, or one collection."""
+
+    bl_label = "Send Scene to Drift"
+    bl_idname = "DRIFT_PT_send_scene"
+    bl_parent_id = DRIFT_PT_profiles.bl_idname
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.drift_send, "on", text="")
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.drift_send
+        column = layout.column()
+        column.active = settings.on
+        column.label(text="With each save of the .blend")
+        layout.prop(settings, "collection")
+        if not bpy.data.filepath:
+            layout.label(text="Save the .blend first: the model goes beside it", icon="INFO")
+        else:
+            name = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+            layout.label(text=name + model.obj.EXTENSION, icon="FILE")
+        row = layout.row(align=True)
+        row.operator(DRIFT_OT_send_scene.bl_idname, text="Send Now", icon="EXPORT")
+        row.operator(DRIFT_OT_open_in_drift.bl_idname, text="Open in Drift")
+
+
+class DRIFT_PT_object(bpy.types.Panel):
+    """Properties → Object: what is set for this one run of walls, door, window or block copy."""
+
+    bl_label = "Drift"
+    bl_idname = "DRIFT_PT_object"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        if obj is None or plan.root_of(obj) is None:
+            return False
+        return plan.is_walls(obj) or plan.is_copy(obj) or openings.is_opening(obj)
+
+    def draw(self, context):
+        obj = context.object
+        if plan.is_walls(obj):
+            self.draw_walls(self.layout, obj)
+        elif plan.is_copy(obj):
+            self.draw_copy(self.layout, obj)
+        else:
+            self.draw_opening(self.layout, obj)
+
+    def draw_walls(self, layout, obj):
         own = obj.drift_walls_settings
-        box.label(text=obj.name, icon="MOD_BUILD")
-        self.draw_own(box, own, "own_height", "height", "Height")
+        root = plan.root_of(obj)
+        settings = root.drift_plan_settings
+        heights, whole, sills = plan.said_of(obj, root)
+        there = PLANS if settings.own_height else DRIFT if heights and whole else USUAL
+        draw_own(layout, own, "own_height", "height", "Height", there)
+        if heights and (own.own_height or settings.own_height or len(heights) > 1 or not whole):
+            draw_said(layout, heights, root)
         for w in own.windows:
-            self.draw_own(box, w, "own_sill", "sill", "{} Sill".format(w.mark))
+            there = PLANS if settings.own_sill else DRIFT if w.name in sills else USUAL
+            draw_own(layout, w, "own_sill", "sill", "{} Sill".format(w.mark), there)
+            if w.name in sills and (w.own_sill or settings.own_sill):
+                draw_said(layout, [sills[w.name]], root)
+        if materials.SLOTS in obj.data:
+            for slot, text in zip(obj.material_slots, materials.WALL_SLOTS):
+                layout.prop(slot, "material", text=text)
 
-    def draw_own(self, box, of, own, value, text):
-        row = box.row(align=True)
-        row.prop(of, own, text="")
-        field = row.row(align=True)
-        field.enabled = getattr(of, own)
-        field.prop(of, value, text=text)
-
-    def draw_copy(self, box, obj):
+    def draw_copy(self, layout, obj):
         symbol = plan.symbol_of(obj)
         if symbol is not None:
-            box.label(text=symbol.name, icon="OUTLINER_OB_GROUP_INSTANCE")
-            box.prop(symbol, "drift_model", text="Model")
+            layout.label(text=symbol.name, icon="OUTLINER_OB_GROUP_INSTANCE")
+            layout.prop(symbol, "drift_model", text="Model")
+
+    def draw_opening(self, layout, obj):
+        for symbol, text in zip(openings.models_for(obj), ("Model", "Model for This Type")):
+            layout.label(text=symbol.name)
+            layout.prop(symbol, "drift_model", text=text)
+
+
+#: Every panel, a parent before what is in it.
+PANELS = (
+    DRIFT_PT_profiles,
+    DRIFT_PT_profile,
+    DRIFT_PT_plan,
+    DRIFT_PT_storeys,
+    DRIFT_PT_send,
+    DRIFT_PT_send_scene,
+    DRIFT_PT_object,
+)
+
+
+def local_plans():
+    """The plans that are this .blend's own."""
+    return source.local(plan.roots())
+
+
+def say_which_blend():
+    """Beside each drawing a plan here follows: that this .blend follows it, and is open."""
+    source.beat(local_plans, now=True)
+    source.remember_blend([source.path_of(r) for r in local_plans()], bpy.data.filepath)
 
 
 def auto_reload():
     """The timer: reload what follows a file that Drift has written since it was loaded."""
     began = time.monotonic()
     looked = None
+    source.beat(local_plans)
     try:
         scene = bpy.context.scene
         # (Changing the scene under a render can crash it: that waits.)
         if scene is not None and not bpy.app.is_job_running("RENDER") and not moving():
+            storeys.stack()
             make = in_object_mode()
             stale = source.followed(curves.changed(), scene) + plan.changed(scene, make)
             looked = time.monotonic()
@@ -569,17 +1080,37 @@ def auto_reload():
 def on_undo(*_):
     curves.after_undo()
     plan.after_undo()
+    storeys.after_undo()
 
 
 @persistent
 def on_load(*_):
     plan.forget()
+    model.forget()
+    for root in plan.roots():
+        plan.adopt(root)
+    say_which_blend()
 
 
 @persistent
 def on_save(*_):
     # Which of two is the duplicate is only sure while the .blend stays open.
     plan.disown_duplicates()
+    plan.before_save()
+
+
+@persistent
+def on_saved(*_):
+    plan.after_save()
+    text = model.send_all()
+    if text:
+        set_status(text)
+    say_which_blend()
+
+
+@persistent
+def on_save_failed(*_):
+    plan.after_save()
 
 
 HANDLERS = (
@@ -587,21 +1118,23 @@ HANDLERS = (
     ("redo_post", on_undo),
     ("load_post", on_load),
     ("save_pre", on_save),
+    ("save_post", on_saved),
+    ("save_post_fail", on_save_failed),
 )
 
 
 def menu_import(self, context):
-    self.layout.operator(
-        DRIFT_OT_import_profiles.bl_idname, text="Drift (.drift-link.json, .drift-profiles.json)"
-    )
+    self.layout.operator(DRIFT_OT_import_profiles.bl_idname, text="Drift (.drift)")
 
 
 classes = (
     DRIFT_PG_choice,
     DRIFT_PG_plan,
+    DRIFT_PG_send,
     DRIFT_PG_window,
     DRIFT_PG_walls,
     DRIFT_OT_import_profiles,
+    DRIFT_FH_drawing,
     DRIFT_OT_choose_profiles,
     DRIFT_OT_reload,
     DRIFT_OT_relink,
@@ -610,7 +1143,12 @@ classes = (
     DRIFT_OT_sweep,
     DRIFT_OT_lathe,
     DRIFT_OT_clear_gone,
-    DRIFT_PT_profiles,
+    DRIFT_OT_move_storey,
+    DRIFT_OT_send_model,
+    DRIFT_OT_send_scene,
+    DRIFT_OT_open_in_drift,
+    DRIFT_MT_follow,
+    *PANELS,
 )
 
 
@@ -618,17 +1156,20 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.drift_auto_reload = BoolProperty(
-        name="Auto-reload",
-        description="Follow Drift as it changes the files: as you draw, and on save",
+        name="Follow Drift",
+        description="Follow Drift as it changes the files: as you draw, and on save. On for whatever "
+        "is imported",
         default=False,
     )
     bpy.types.WindowManager.drift_status = StringProperty(name="Drift status")
+    bpy.types.Scene.drift_send = PointerProperty(type=DRIFT_PG_send)
     bpy.types.Object.drift_plan_settings = PointerProperty(type=DRIFT_PG_plan)
     bpy.types.Object.drift_walls_settings = PointerProperty(type=DRIFT_PG_walls)
     bpy.types.Collection.drift_model = PointerProperty(
         name="Model",
-        description="Shown in place of the block's symbol, on every copy of it in the plan: "
-        "a collection with its origin at the block's base point",
+        description="Shown on every copy in the plan, in place of the symbol or the simple door or "
+        "window: a collection with its origin at the block's base point, or at the hinge jamb's foot "
+        "on the face it swings to",
         type=bpy.types.Collection,
         poll=may_be_model,
         update=model_changed,
@@ -652,6 +1193,7 @@ def unregister():
     del bpy.types.Collection.drift_model
     del bpy.types.Object.drift_walls_settings
     del bpy.types.Object.drift_plan_settings
+    del bpy.types.Scene.drift_send
     del bpy.types.WindowManager.drift_status
     del bpy.types.Scene.drift_auto_reload
     for cls in reversed(classes):

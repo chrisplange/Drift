@@ -56,6 +56,7 @@ impl DriftApp {
             || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()
             || self.pending_model.is_some()
+            || self.model_update.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
             || self.drawing.changed_save.is_some()
@@ -311,6 +312,8 @@ impl DriftApp {
         if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             return;
         }
+        // (It leaves a height being typed as it was, too, and nobody else sees it now.)
+        self.drawing.height_text = None;
         let top = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle));
         let front = WINDOWS
             .iter()
@@ -354,6 +357,7 @@ impl DriftApp {
         self.drop_dialog(ctx);
         self.import_dialog(ctx);
         self.model_dialog(ctx);
+        self.model_update_dialog(ctx);
         self.start_panel(ctx);
         self.about_window(ctx);
         self.report_window(ctx);
@@ -390,8 +394,11 @@ impl DriftApp {
         self.grid_system_window(ctx);
         self.find_replace_window(ctx);
         self.simplify_review_window(ctx);
+        self.outline_review_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.model_notice(ctx);
         self.picker_notice(ctx);
         self.swap_prompt(ctx);
 
@@ -499,9 +506,10 @@ impl DriftApp {
                     ui.data_mut(|d| d.insert_temp(seen, true));
                 }
                 let query = filter.trim().to_lowercase();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    egui::ScrollArea::vertical().auto_shrink([false, false]),
+                    |ui| {
                         let mut any = false;
                         // The command registry's keys, then the keys tools take.
                         let sections =
@@ -551,7 +559,8 @@ impl DriftApp {
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("No shortcut matches").weak());
                         }
-                    });
+                    },
+                );
             });
         self.show_shortcuts = open && !close;
         if !self.show_shortcuts {
@@ -727,15 +736,13 @@ impl DriftApp {
                              and the dimension picked here becomes a reference."
                         ));
                         ui.add_space(6.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for (i, n) in many.iter().enumerate() {
-                                    if theme::radio(ui, prompt.pick == i, n).clicked() {
-                                        prompt.pick = i;
-                                    }
+                        theme::scroll(ui, egui::ScrollArea::vertical().max_height(220.0), |ui| {
+                            for (i, n) in many.iter().enumerate() {
+                                if theme::radio(ui, prompt.pick == i, n).clicked() {
+                                    prompt.pick = i;
                                 }
-                            });
+                            }
+                        });
                     }
                 }
                 theme::dialog_buttons(ui, |ui| {

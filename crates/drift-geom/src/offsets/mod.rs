@@ -27,7 +27,7 @@ pub use regen::{Report, rechain, regenerate, regenerate_some};
 const PARAM_STEP: f64 = 1e-6;
 
 /// How closely fitted curves follow a true offset, relative to the curve's size.
-const OFFSET_FIT: f64 = 1e-4;
+pub(crate) const OFFSET_FIT: f64 = 1e-4;
 
 /// One curve of an offset, in travel order along the chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,12 +57,12 @@ fn tol_for(shape: &Shape) -> f64 {
 /// it costs about five of them; a long chain would go through it for every curve it has.)
 const FEW_JOINTS: usize = 8;
 
-/// Each point and each curve with ends that is on it (an arc's centre too, as
-/// [`Document::users_of`] has it), in order.
+/// Each point and each curve that ends on it, in order.
 fn curves_on_points(doc: &Document) -> Vec<(EntityId, EntityId)> {
-    let curves = doc.iter().filter(|(_, e)| e.kind.ends().is_some());
-    let mut on: Vec<(EntityId, EntityId)> = curves
-        .flat_map(|(id, e)| e.kind.points().map(move |p| (p, id)))
+    let mut on: Vec<(EntityId, EntityId)> = doc
+        .iter()
+        .filter_map(|(id, e)| Some((id, e.kind.ends()?)))
+        .flat_map(|(id, ends)| ends.map(|p| (p, id)))
         .collect();
     on.sort_unstable();
     on.dedup();
@@ -92,7 +92,9 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
             users.clone()
         } else if met.len() < FEW_JOINTS {
             let curves = doc.users_of(point);
-            let users: Vec<EntityId> = curves.filter(|u| ends(*u).is_some()).collect();
+            // (Not one whose centre or handle it is: that joins nothing.)
+            let on_it = |u: &EntityId| ends(*u).is_some_and(|(a, b)| a == point || b == point);
+            let users: Vec<EntityId> = curves.filter(on_it).collect();
             met.push((point, users.clone()));
             users
         } else {
@@ -155,6 +157,18 @@ pub fn pieces(
     chain: &[(EntityId, bool)],
     closed: bool,
     d: f64,
+) -> Result<Vec<OffsetPiece>, OffsetError> {
+    pieces_cut(doc, chain, closed, d, &BTreeSet::new())
+}
+
+/// [`pieces`], with the corners after the curves `cut` (places in the chain) cut straight
+/// across wherever they open, though the pieces would meet.
+pub(crate) fn pieces_cut(
+    doc: &Document,
+    chain: &[(EntityId, bool)],
+    closed: bool,
+    d: f64,
+    cut: &BTreeSet<usize>,
 ) -> Result<Vec<OffsetPiece>, OffsetError> {
     let mut pieces: Vec<OffsetPiece> = Vec::new();
     for (source, &(id, forward)) in chain.iter().enumerate() {
@@ -288,12 +302,29 @@ pub fn pieces(
         let (orig, orig_forward) = chain[pieces[k].source];
         let corner = doc
             .shape(orig)
-            .map(|s| piece_end(&s, orig_forward, true))
+            .map(|s| match s {
+                // (As drawn, not in travel order.)
+                Shape::Line { a, .. } if !orig_forward => a,
+                s => piece_end(&s, orig_forward, true),
+            })
             .unwrap_or(end_i);
-        let hit = intersect_unbounded(&pieces[k].shape, &pieces[j].shape)
-            .into_iter()
-            .min_by(|a, b| a.at.distance(corner).total_cmp(&b.at.distance(corner)));
         let curved = |s: &Shape| matches!(s, Shape::Bezier { .. });
+        // Whether the corner opens on this side, so that neither piece reaches the other. A
+        // fitted curve can't grow to meet its neighbour, and where they cross is then some
+        // other place along it.
+        let opens = d * turn(
+            tangent(&pieces[k].shape, pieces[k].forward, true, true),
+            tangent(&pieces[j].shape, pieces[j].forward, false, true),
+        ) < 0.0;
+        let apart = opens
+            && (cut.contains(&pieces[k].source)
+                || curved(&pieces[k].shape)
+                || curved(&pieces[j].shape));
+        let hit = (!apart)
+            .then(|| intersect_unbounded(&pieces[k].shape, &pieces[j].shape))
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.at.distance(corner).total_cmp(&b.at.distance(corner)));
         match hit {
             Some(h) => {
                 let (fk, fj) = (pieces[k].forward, pieces[j].forward);
@@ -338,7 +369,7 @@ pub fn pieces(
                 }
             }
             // Fitted curves can't be extended to meet: bridge the opened corner.
-            None if curved(&pieces[k].shape) || curved(&pieces[j].shape) => {
+            None if apart || curved(&pieces[k].shape) || curved(&pieces[j].shape) => {
                 pieces.insert(k + 1, bridge(end_i, start_j, pieces[k].source));
                 k += 1;
             }
@@ -457,7 +488,7 @@ pub fn pieces(
 /// Whether curves joined end to end in travel order (each with whether it runs as stored;
 /// the last back to the first when `closed`) cross or touch anywhere but where neighbours
 /// join.
-fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
+pub(crate) fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
     let n = curves.len();
     let line = |i: usize| matches!(curves[i].0, Shape::Line { .. });
     // (Two lines, or three closed, are all neighbours, and neighbouring lines never cross:

@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 use glam::DVec2;
 
-use crate::arrays::{Array, ArrayId};
+use crate::arrays::{Array, ArrayId, ArrayKinds};
 use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
@@ -48,6 +48,7 @@ mod legends;
 mod links;
 #[cfg(test)]
 mod links_tests;
+mod models;
 mod named_styles;
 mod offsets;
 mod rooms;
@@ -129,6 +130,8 @@ pub struct Document {
     sheet_masters: Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
     keynotes: Shared<BTreeMap<crate::KeynoteId, crate::Keynote>>,
+    /// The 3D models it has views of.
+    models: Shared<BTreeMap<crate::ModelId, Shared<crate::ModelSource>>>,
     /// What its legends say of what they list, where words were typed for it.
     legend_words: Shared<Vec<(crate::LegendKey, String)>>,
     draft: DraftStyle,
@@ -158,6 +161,8 @@ pub struct Document {
     texts: Shared<BTreeMap<TextId, SketchText>>,
     /// Runs of wall, and the entities, paths and fills they made.
     walls: Shared<BTreeMap<WallId, Wall>>,
+    /// How high walls without a height of their own are.
+    wall_height: Option<crate::Amount>,
     /// Dimensions that show a wall's property (its thickness).
     property_dims: Shared<BTreeMap<PropertyDimId, PropertyDim>>,
     /// Doors, windows and openings in walls, and what their symbols made.
@@ -166,6 +171,8 @@ pub struct Document {
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
     /// Arrays of curves and block copies, and the copies they made (#874).
     arrays: Shared<BTreeMap<ArrayId, Array>>,
+    /// What arrays last were as another kind (not part of the content: see [`ArrayKinds`]).
+    array_kinds: Shared<BTreeMap<ArrayId, ArrayKinds>>,
     linked_views: Shared<BTreeMap<LinkedViewId, LinkedView>>,
     /// Linked views' links, and the guides they made.
     links: Shared<links::Links>,
@@ -388,6 +395,7 @@ impl PartialEq for Document {
             && self.sheet_masters == other.sheet_masters
             && self.rooms == other.rooms
             && self.keynotes == other.keynotes
+            && self.models == other.models
             && self.legend_words == other.legend_words
             && self.draft == other.draft
             && self.patterns == other.patterns
@@ -403,6 +411,7 @@ impl PartialEq for Document {
             && self.underlays == other.underlays
             && self.texts == other.texts
             && self.walls == other.walls
+            && self.wall_height == other.wall_height
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
@@ -441,6 +450,7 @@ impl Default for Document {
             sheet_masters: Shared::default(),
             rooms: Shared::default(),
             keynotes: Shared::default(),
+            models: Shared::default(),
             legend_words: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
@@ -459,10 +469,12 @@ impl Default for Document {
             underlays: BTreeMap::new().into(),
             texts: BTreeMap::new().into(),
             walls: BTreeMap::new().into(),
+            wall_height: None,
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
             arrays: BTreeMap::new().into(),
+            array_kinds: Shared::default(),
             linked_views: BTreeMap::new().into(),
             links: Shared::default(),
             constants: BTreeSet::new().into(),
@@ -555,8 +567,9 @@ impl Document {
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
                 // revisions (`j`), named styles, view templates, rooms, keynotes and title block
-                // masters (`h`), and views (`w`, like walls).
-                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
+                // masters (`h`), 3D models (`d`), and views (`w`, like walls).
+                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h'
+                | 'd' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
                 'w' => {
@@ -604,6 +617,7 @@ impl Document {
                     || self.sheet_master(crate::SheetMasterId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
+            'd' => self.model(crate::ModelId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
             'u' => self.underlay(UnderlayId(n)).is_some(),
             'w' => self.view(ViewId(n)).is_some() || self.wall(WallId(n)).is_some(),
@@ -835,60 +849,7 @@ impl Document {
 
     /// The geometric shape of an entity, resolved from its points.
     pub fn shape(&self, id: EntityId) -> Option<Shape> {
-        let entity = self.get(id)?;
-        let p = |id| self.point(id).ok();
-        Some(match entity.kind {
-            EntityKind::Point(at) => Shape::Point(at),
-            EntityKind::Line { a, b } => Shape::Line { a: p(a)?, b: p(b)? },
-            EntityKind::Circle { center, radius } => Shape::Circle {
-                center: p(center)?,
-                radius,
-            },
-            EntityKind::Arc { center, start, end } => {
-                let (c, s, e) = (p(center)?, p(start)?, p(end)?);
-                arc_shape(c, s, e)
-            }
-            EntityKind::Ellipse {
-                center,
-                major,
-                minor,
-            } => {
-                let c = p(center)?;
-                Shape::Ellipse {
-                    center: c,
-                    major: p(major)? - c,
-                    minor: p(minor)?.distance(c),
-                    start: 0.0,
-                    sweep: TAU,
-                }
-            }
-            EntityKind::Bezier { a, c1, c2, b } => Shape::Bezier {
-                p: [p(a)?, p(c1)?, p(c2)?, p(b)?],
-            },
-            EntityKind::EllipseArc {
-                center,
-                major,
-                minor,
-                start,
-                end,
-            } => {
-                let c = p(center)?;
-                let (m, b) = (p(major)? - c, p(minor)?.distance(c));
-                let t0 = crate::shape::ellipse_angle(c, m, b, p(start)?);
-                let t1 = crate::shape::ellipse_angle(c, m, b, p(end)?);
-                let mut sweep = (t1 - t0).rem_euclid(TAU);
-                if sweep == 0.0 {
-                    sweep = TAU;
-                }
-                Shape::Ellipse {
-                    center: c,
-                    major: m,
-                    minor: b,
-                    start: t0,
-                    sweep,
-                }
-            }
-        })
+        shape_by(self.get(id)?.kind, |p| self.point(p).ok())
     }
 
     // ----- Transactions --------------------------------------------------------------------
@@ -900,6 +861,62 @@ pub fn dimension_kind(c: &Constraint) -> Kind {
         c if c.is_angle() => Kind::Angle,
         _ => Kind::Length,
     }
+}
+
+/// The geometric shape of an entity of `kind`, with its points where `p` says.
+fn shape_by(kind: EntityKind, p: impl Fn(EntityId) -> Option<DVec2>) -> Option<Shape> {
+    Some(match kind {
+        EntityKind::Point(at) => Shape::Point(at),
+        EntityKind::Line { a, b } => Shape::Line { a: p(a)?, b: p(b)? },
+        EntityKind::Circle { center, radius } => Shape::Circle {
+            center: p(center)?,
+            radius,
+        },
+        EntityKind::Arc { center, start, end } => {
+            let (c, s, e) = (p(center)?, p(start)?, p(end)?);
+            arc_shape(c, s, e)
+        }
+        EntityKind::Ellipse {
+            center,
+            major,
+            minor,
+        } => {
+            let c = p(center)?;
+            Shape::Ellipse {
+                center: c,
+                major: p(major)? - c,
+                minor: p(minor)?.distance(c),
+                start: 0.0,
+                sweep: TAU,
+            }
+        }
+        EntityKind::Bezier { a, c1, c2, b } => Shape::Bezier {
+            p: [p(a)?, p(c1)?, p(c2)?, p(b)?],
+        },
+        EntityKind::EllipseArc {
+            center,
+            major,
+            minor,
+            start,
+            end,
+        } => {
+            let c = p(center)?;
+            let (m, b) = (p(major)? - c, p(minor)?.distance(c));
+            let t0 = crate::shape::ellipse_angle(c, m, b, p(start)?);
+            let t1 = crate::shape::ellipse_angle(c, m, b, p(end)?);
+            let mut sweep = (t1 - t0).rem_euclid(TAU);
+            if sweep == 0.0 {
+                sweep = TAU;
+            }
+            Shape::Ellipse {
+                center: c,
+                major: m,
+                minor: b,
+                start: t0,
+                sweep,
+            }
+        }
+    })
 }
 
 /// Resolve an arc's points into a [`Shape::Arc`].

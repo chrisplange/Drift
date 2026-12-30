@@ -84,10 +84,14 @@ pub(crate) enum Picking {
     BlockVersion { of: u64, id: drift_core::BlockId },
     /// Keynotes for the drawing's list (Keynotes → Import…).
     Keynotes,
+    /// A picture to place on the drawing (Insert picture…).
+    Picture,
     /// A drawing to place as a block that follows it (Link a file…).
     Linked,
     /// The file a linked block of drawing `of` follows from now on (Relink…).
     Relink { of: u64, id: drift_core::BlockId },
+    /// The changed file of a 3D model drawing `of` has views of (Update 3D views…).
+    Model { of: u64 },
 }
 
 /// What a folder picker was opened for.
@@ -117,6 +121,8 @@ impl Picking {
             Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
+            Picking::Picture => crate::app::underlays_ui::PICTURE_FILE,
+            Picking::Model { .. } => crate::app::model_update::MODEL_FILE,
         }
     }
 }
@@ -309,6 +315,7 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("modelfollows", self.model_by_itself),
             ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
@@ -320,6 +327,7 @@ impl DriftApp {
         }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
+        prefs.push(format!("pngweights={}", self.png_weights.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
         prefs.push(format!("paper={}", self.sheet_paper.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
@@ -397,6 +405,11 @@ impl DriftApp {
                 "pngsketch" => {
                     if let Some(style) = crate::agent::sketch::SketchStyle::from_pref(value) {
                         self.png_sketch_style = style;
+                    }
+                }
+                "pngweights" => {
+                    if let Some(weights) = crate::agent::raster::LineWeights::from_pref(value) {
+                        self.png_weights = weights;
                     }
                 }
                 "rels" => {
@@ -498,6 +511,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -801,12 +815,15 @@ impl DriftApp {
     }
 
     /// A file was dropped on the window: opened as [`Self::open_file`] does, but a sketch
-    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775).
+    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775),
+    /// and a drawing Import takes, dropped on a drawing, starts on geometry in it.
     pub(crate) fn drop_file(&mut self, path: FilePath) {
         if is_sketch_file(&path) && !self.untouched() {
             self.dropped = Some(path);
-        } else {
+        } else if self.blank() {
             self.open_file(path);
+        } else {
+            self.open_as(path, app::import_ui::ImportAs::Geometry);
         }
     }
 
@@ -823,10 +840,15 @@ impl DriftApp {
         }
     }
 
-    /// Open a sketch by its path (the command line, or a file dropped on the window). A
-    /// drawing Import takes asks first whether to open it as a new drawing or import it
-    /// into this one. A sketch joins the recent files once it has been read.
+    /// Open a file by its path (the command line, the system, a library folder). A drawing
+    /// Import takes asks how it comes in, starting on a new drawing, as File → Open does. A
+    /// sketch joins the recent files once it has been read.
     pub fn open_file(&mut self, path: FilePath) {
+        self.open_as(path, app::import_ui::ImportAs::NewDrawing);
+    }
+
+    /// [`Self::open_file`], a drawing Import takes starting on `import_as`.
+    fn open_as(&mut self, path: FilePath, import_as: app::import_ui::ImportAs) {
         // The window was opened for this file and took over its unsaved session instead.
         #[cfg(not(target_arch = "wasm32"))]
         if self.session_files.take_over_opening(&path) {
@@ -854,7 +876,14 @@ impl DriftApp {
                 self.status_next = Some(app::model_ui::OFF.into());
                 return;
             }
-            self.dropped = Some(path);
+            // (What a picker open now gives is for something else.)
+            if self.picking.is_some() || self.files.picker_open() {
+                self.status_error_next =
+                    Some("Close the file dialog first, then drop the file again".into());
+                return;
+            }
+            self.import_as = Some(import_as);
+            self.files.open_path(&path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.
             self.files.open_path(&path);
@@ -1114,7 +1143,8 @@ impl DriftApp {
         // (An id means something only in the drawing it was picked in.)
         if let Picking::Underlay { of, .. }
         | Picking::BlockVersion { of, .. }
-        | Picking::Relink { of, .. } = what
+        | Picking::Relink { of, .. }
+        | Picking::Model { of } = what
             && of != self.drawing.id
         {
             let said = format!("{name} wasn't used: another drawing is in front now");
@@ -1133,9 +1163,10 @@ impl DriftApp {
                 .map(|n| format!("Imported {n} hatch pattern(s) from {name}")),
             Picking::TitleBlock => self.load_title_block(&String::from_utf8_lossy(&contents)),
             Picking::Keynotes => self.import_keynotes(name, &contents),
+            Picking::Picture => self.begin_picture(name, &contents),
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
-                match self.use_block_file(name, &contents, now) {
+                match self.use_block_file(name, path, &contents, now) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1144,6 +1175,12 @@ impl DriftApp {
             Picking::BlockVersion { id, .. } => {
                 // (Likewise: it asks first when something would be lost.)
                 match self.read_block_version(id, name, &contents, now) {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
+            }
+            Picking::Model { .. } => {
+                match self.read_model_update(name, path.map(FilePath::from), &contents) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1203,6 +1240,14 @@ impl DriftApp {
                         self.use_picked(Picking::Patterns, &name, None, contents, now);
                         continue;
                     }
+                    // A dropped picture (by how it starts or its name) is placed on the
+                    // drawing in front.
+                    if drift_io::picture::is_picture(&contents)
+                        || drift_io::picture::is_picture_name(&name)
+                    {
+                        self.use_picked(Picking::Picture, &name, None, contents, now);
+                        continue;
+                    }
                     // A drawing that is open already comes to the front as it is.
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(index) = path.as_deref().and_then(|p| self.tab_with_file(p)) {
@@ -1241,7 +1286,13 @@ impl DriftApp {
                             self.set_status(status, warn, now);
                             self.show_opened(opened);
                         }
-                        Err(e) => self.set_status(format!("Could not open {name}: {e}"), true, now),
+                        Err(e) => {
+                            // (Another kind of file altogether: what is wrong with it as a
+                            // drawing says nothing.)
+                            let said = app::other_cad::unknown(&name)
+                                .unwrap_or_else(|| format!("Could not open {name}: {e}"));
+                            self.set_status(said, true, now);
+                        }
                     }
                 }
                 FileEvent::Saved { name, path } => {
@@ -1330,6 +1381,10 @@ impl DriftApp {
                     Some(FolderFor::Library) => drop(path),
                     None => {}
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                FileEvent::Program(path) => self.choose_blender(&path),
+                #[cfg(target_arch = "wasm32")]
+                FileEvent::Program(_) => {}
                 FileEvent::Failed(message) => {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;

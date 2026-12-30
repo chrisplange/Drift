@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use crate::app::palette::Command;
 use crate::*;
 use drift_edit::combine::{NoCombine, Op};
+use drift_edit::picks_at::PicksAt;
 
 /// The operations, in the order they are listed everywhere.
 pub(crate) const OPS: [Op; 4] = [Op::Add, Op::Subtract, Op::Intersect, Op::Divide];
@@ -22,6 +23,8 @@ pub(crate) const MENU: [Command; 4] = [
 #[derive(Default)]
 pub(crate) struct CombineMemo {
     known: Option<(Key, Result<(), NoCombine>)>,
+    /// Where many picks were when it was found: it stays so while they move as one.
+    at: Option<PicksAt>,
     /// How many times that was found out (tests).
     pub(crate) made: usize,
 }
@@ -37,6 +40,11 @@ struct Key {
 }
 
 impl CombineMemo {
+    /// Let go of where the picks were (the drawing waits in a tab behind).
+    pub(crate) fn rest(&mut self) {
+        self.at = None;
+    }
+
     pub(crate) fn of(&mut self, ed: &mut Editor) -> Result<(), NoCombine> {
         // (Compared where they are: a big pick isn't copied every frame.)
         let area = ed.selected_region.map(|p| [p.x.to_bits(), p.y.to_bits()]);
@@ -50,8 +58,21 @@ impl CombineMemo {
         {
             return found.clone();
         }
+        if let Some((k, found)) = &mut self.known
+            // (Ends that meet are told by a tolerance that grows with the distance out.)
+            && self.at.as_ref().is_some_and(|at| at.moved_nearby(ed))
+        {
+            k.drawing = drawing;
+            return found.clone();
+        }
         self.made += 1;
         let found = ed.can_combine();
+        // (A curve that is not solid bounds an area only where a fill has it for an edge, and
+        // what fills have is not what this goes by.)
+        let solid = |id: &drift_core::EntityId| {
+            (ed.doc.get(*id)).is_some_and(|e| e.style == drift_core::LineKind::Solid)
+        };
+        self.at = PicksAt::of(ed).filter(|_| ed.selection.iter().all(solid));
         let key = Key {
             drawing,
             curves: ed.selection.clone(),

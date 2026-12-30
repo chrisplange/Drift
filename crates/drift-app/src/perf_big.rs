@@ -9,7 +9,7 @@
 //! `perf_big_drag` drags one curve, 1000 scattered curves, every curve and every point of
 //! the `DRIFT_BIG` drawing (a file as geometry, or `synthetic:N`), calling `Editor::drag` and
 //! then with the Select tool (`DRIFT_CASE` picks one by the start of its name), with the
-//! frame after each step.
+//! frame after each step (`DRIFT_STEPS` of them with the tool, 5 by default).
 //!
 //! The ones without a window (`perf_big_synthetic`, `fixtures_save`) are drift-edit's
 //! `perf_big`.
@@ -498,7 +498,8 @@ fn perf_big_drag() {
             h.step();
             h.key_press(eframe::egui::Key::G);
             h.step();
-            for k in 1..=5 {
+            let steps: usize = std::env::var("DRIFT_STEPS").map_or(5, |n| n.parse().unwrap());
+            for k in 1..=steps {
                 h.hover_at(at + eframe::egui::vec2(4.0 * k as f32, 2.0 * k as f32));
                 let t = Instant::now();
                 h.step();

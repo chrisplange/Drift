@@ -1922,9 +1922,13 @@ impl DriftApp {
                 // the window leaves over its buttons.
                 const CHOICES: f32 = 340.0;
                 // (Its buttons go under it; never more than the screen has.)
+                // All that goes beside and under the picture is taken off what the window
+                // has, spacing and all, with some to spare: anything wider or higher than
+                // the window would have it grow to fit, frame after frame.
+                let gap = ui.spacing().item_spacing;
                 let room = ui.available_size().max(least).min(most);
-                let high = (room.y - 64.0).max(440.0);
-                let across = (room.x - CHOICES - 8.0).max(420.0);
+                let high = (room.y - 64.0 - 3.0 * gap.y - 8.0).max(380.0);
+                let across = (room.x - CHOICES - 8.0 - 3.0 * gap.x - 8.0).max(380.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui(egui::vec2(across, high), |ui| {
                         ui.vertical(|ui| {
@@ -1934,11 +1938,13 @@ impl DriftApp {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.set_width(CHOICES);
+                        ui.set_max_width(CHOICES);
                         egui::ScrollArea::vertical()
                             .id_salt("png_choices")
                             .max_height(high)
                             .show(ui, |ui| {
-                                ui.set_width(CHOICES - 14.0);
+                                ui.set_width(CHOICES - 20.0);
+                                ui.set_max_width(CHOICES - 20.0);
                                 self.png_choices(ui, &mut prompt, plan);
                             });
                     });

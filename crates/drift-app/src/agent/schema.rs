@@ -18,6 +18,8 @@ pub const INSTRUCTIONS: &str = "\
 Drift is a tool for precision drawing in any discipline. It incorporates geometric relations and \
 driving dimensions. These tools create and edit one Drift drawing at a time.
 
+Working live in Drift, an answer may carry `ai_assist`: the user pressed AI Assist there after a clean-up (Simplify, Reduce to outline) whose result they don't want. It says what was run, with what settings, what it did, and which curves it was of (`ids`, or their number and `bounds`). Act on it before anything else: `render` that area, tell the user what you see, and improve it with these tools (`simplify` with other settings, or editing curves directly), asking what they want different if they haven't said.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
@@ -775,7 +777,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "link": { "type": "boolean", "description": "insert_file: the block follows the file (default false: it is a copy of the file's)" },
                     "simplify": { "type": "boolean", "description": "insert_file: mend the file's drawing first and make it one block (default false)" },
                     "view": { "type": "integer", "description": "insert_file with `simplify`: which view of a file that holds several (a sheet with a front, a side and a plan), numbered from 1 as `views` lists them; the block is that view alone, its middle at the block's base point" },
-                    "outline": { "type": "boolean", "description": "insert_file with `simplify`: reduce the drawing to its outline, for a thing drawn in more detail than a block at scale wants (a light fitting with every rib of its shade): closed areas smaller than `detail` of the whole are made one with their neighbours, and only the silhouette and the lines between the areas left stay. It throws drawn detail away, so ask for it only when the detail isn't wanted; `outlined` says what went" },
+                    "outline": { "type": "boolean", "description": "insert_file with `simplify`: reduce the drawing to its outline, for a thing drawn in more detail than a block at scale wants (a light fitting with every rib of its shade): closed areas smaller than `detail` of the whole are made one with their neighbours, and only the silhouette and the lines between the areas left stay; gaps in what is left are then closed (an end that meets nothing is joined to the nearest curve within a twentieth of the size), so that it can be filled. It throws drawn detail away, so ask for it only when the detail isn't wanted; `outlined` says what went" },
                     "detail": { "type": "number", "description": "insert_file with `outline`: the part of the whole area below which a closed area is small (default 0.02; 0.5 at most). Larger leaves fewer lines" },
                     "symmetric": { "type": "boolean", "description": "insert_file with `simplify`: a drawing that is nearly the same on both sides of a level or upright line is made exactly so (default true; false leaves it as drawn)" },
                     "keep": { "type": "string", "enum": ["top", "bottom", "left", "right"], "description": "insert_file with `simplify`: which half of a nearly symmetric drawing is kept and mirrored (default: the half drawn in fewer curves)" },

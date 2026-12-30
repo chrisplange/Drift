@@ -422,6 +422,65 @@ fn an_import_calibrated_and_an_option_applied_change_locked_geometry() {
     assert_eq!(places(&ed, locked)[1], v(10.0, 0.0));
 }
 
+/// The same option applied before the last edit's fills have followed it: it goes on being a saved
+/// state put back while they do, and ends as it does with nothing to wait for (PR #862's review).
+#[test]
+fn an_option_that_moves_locked_geometry_applies_while_fills_wait() {
+    let applied = |wait: bool| {
+        let mut ed = Editor::default();
+        ed.prefs.auto_relations = false;
+        ed.doc.begin();
+        let corners = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0)];
+        let ps = corners.map(|p| ed.doc.add_point(p));
+        let sides = [0, 1, 2, 3].map(|i| ed.doc.add_line(ps[i], ps[(i + 1) % 4]).unwrap());
+        let solid = drift_core::FillKind::Solid;
+        let fill = drift_core::Fill::new(sides.to_vec(), v(50.0, 50.0), solid);
+        ed.doc.add_fill(fill);
+        let fixed = line(&mut ed.doc, v(300.0, 0.0), v(400.0, 0.0));
+        lock(&mut ed.doc, &[fixed[0]]);
+        assert!(ed.commit_import("Square"));
+        let option = ed.save_option("As drawn", true);
+        let layer = ed.doc.get(fixed[0]).unwrap().layer;
+        let set_locked = |ed: &mut Editor, locked: bool| {
+            ed.doc.begin();
+            let mut l = ed.doc.layer(layer).unwrap().clone();
+            l.locked = locked;
+            ed.doc.set_layer(layer, l);
+            assert!(ed.commit("Lock"));
+        };
+        set_locked(&mut ed, false);
+        ed.doc.begin();
+        ed.doc.set_point(fixed[2], v(450.0, 30.0)).unwrap();
+        assert!(ed.commit("Move"));
+        set_locked(&mut ed, true);
+        ed.areas.defer = Some(wait);
+        ed.doc.begin();
+        ed.doc.set_point(ps[2], v(140.0, 140.0)).unwrap();
+        assert!(ed.commit("Move"));
+        assert_eq!(ed.areas.pending.is_some(), wait);
+        let applied = ed.apply_variant(option);
+        assert_eq!(applied, Ok(()), "{:?}", ed.out.notice);
+        ed.settle_areas();
+        assert_eq!(places(&ed, fixed)[1], v(400.0, 0.0));
+        assert_eq!(ed.doc.point(ps[2]), Ok(v(100.0, 100.0)));
+        // One step, whole: back to where both edits had left things, and forward again.
+        let after = ed.doc.clone();
+        assert!(ed.undo());
+        assert_eq!(places(&ed, fixed)[1], v(450.0, 30.0));
+        assert_eq!(ed.doc.point(ps[2]), Ok(v(140.0, 140.0)));
+        assert!(ed.redo());
+        assert!(ed.doc == after);
+        let fills: Vec<_> = after
+            .fills()
+            .map(|(id, f)| (id, f.boundary.clone()))
+            .collect();
+        let curves: Vec<_> = after.iter().map(|(id, e)| (id, *e)).collect();
+        (curves, fills)
+    };
+    let (waited, not) = (applied(true), applied(false));
+    assert_eq!(waited, not);
+}
+
 /// A fillet that would use up a whole locked side is refused, as one that shortens it is.
 #[test]
 fn a_fillet_does_not_use_up_a_locked_side() {

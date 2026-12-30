@@ -31,7 +31,7 @@ pub(super) struct Numbered {
 
 /// A point inside `region`: its centroid where that is inside, else the middle of its
 /// widest stretch along a level through it.
-fn inside(region: &Region) -> DVec2 {
+pub(super) fn inside(region: &Region) -> DVec2 {
     if region.contains(region.centroid) {
         return region.centroid;
     }

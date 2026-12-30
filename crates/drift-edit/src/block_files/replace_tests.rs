@@ -1125,7 +1125,9 @@ fn legends_say_the_same_of_each_type() {
 
 #[test]
 fn a_sweep_stays_of_its_type_by_name() {
-    let (mut ed, block, _) = with_copies();
+    let (mut ed, block, copies) = with_copies();
+    // (A type a copy shows keeps its number: only the sweep is of this one.)
+    ed.doc.remove_instance(copies[1]);
     let long = ed.doc.block(block).unwrap().type_named("Long").unwrap();
     // The file has another type under the number that one has here, and it under a new one.
     let file = revised(&ed, block, |there, id| {
@@ -1149,9 +1151,10 @@ fn a_sweep_stays_of_its_type_by_name() {
         .plan_block_replacement(block, &file.blocks[which], None)
         .unwrap();
     assert!(ed.replace_block_from_file(&plan).unwrap());
-    let now = ed.doc.block(block).unwrap().type_named("Long").unwrap();
-    assert_ne!(now, long);
-    assert_eq!(ed.doc.sweep(id).unwrap().set, now);
+    let b = ed.doc.block(block).unwrap();
+    assert!(b.type_named("Longest").is_some());
+    let set = ed.doc.sweep(id).unwrap().set;
+    assert_eq!(b.sets[&set].name, "Long");
     ed.undo();
     assert_eq!(ed.doc.sweep(id).unwrap().set, long);
 }

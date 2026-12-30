@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use drift_core::{Bounds, InstanceId, SheetAnnotation, Sweep, SweepId, VariableId};
+use drift_core::{Bounds, InstanceId, SheetAnnotation, VariableId};
 
 use super::*;
 use crate::parametric::{keep_to_limits, value_text};
@@ -768,16 +768,6 @@ impl BlockReplacement {
         if let Some(patterns) = &self.patterns {
             doc.set_custom_patterns(patterns.clone());
         }
-        // Sweeps are of the type of the same name, if there is one: its number can be another's.
-        let swept: Vec<(SweepId, u32)> = doc
-            .sweeps()
-            .filter(|(_, s)| s.profile == self.id)
-            .map(|(id, s)| {
-                let was = doc.block(self.id).and_then(|b| b.sets.get(&s.set));
-                let to = was.and_then(|t| self.block.type_named(&t.name));
-                (id, to.unwrap_or(AS_DRAWN))
-            })
-            .collect();
         // Dimensions on a copy are let go as soon as it doesn't show their curve. So until each
         // copy has its new set, the block shows that under the old one too.
         let old_sets: BTreeSet<(u32, u32)> = self
@@ -803,10 +793,5 @@ impl BlockReplacement {
             }
         }
         doc.set_block(self.id, self.block.clone());
-        for (id, set) in swept {
-            if let Some(s) = doc.sweep(id).cloned() {
-                let _ = doc.set_sweep(id, Sweep { set, ..s });
-            }
-        }
     }
 }

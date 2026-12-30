@@ -2136,7 +2136,8 @@ class Read:
         assert lines.pop() == ""
         self.vertices, self.objects, material = [], {}, None
         # (After the first lines come those of the cameras sent as views.)
-        for line in (x for x in lines[4:] if not x.startswith(objs.CAMERA)):
+        self.own = [json.loads(x[len(objs.OWN) :]) for x in lines if x.startswith(objs.OWN)]
+        for line in (x for x in lines[4:] if not x.startswith((objs.CAMERA, objs.OWN))):
             what, _, rest = line.partition(" ")
             if what == "v":
                 self.vertices.append(tuple(float(x) for x in rest.split()))

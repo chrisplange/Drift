@@ -33,6 +33,8 @@ pub(crate) struct PendingModel {
     /// for one a CAD drawing holds.)
     file: Option<ModelFile>,
     path: Option<FilePath>,
+    /// What else the add-on for Blender says of it: the cameras sent as views.
+    extras: drift_io::model::Extras,
     /// What there is of it without the parts left out.
     parts: PartsShown,
     /// The hatch patterns there are to choose from: the drawing's, or for a new one, those
@@ -104,6 +106,7 @@ struct ModelFrom {
     unit_mm: f64,
     blender: bool,
     said: Option<Beside>,
+    extras: drift_io::model::Extras,
 }
 
 /// A model without the parts that are left out.
@@ -1035,6 +1038,7 @@ impl DriftApp {
                     unit_mm: starting_unit(longest, blender, self.model_unit),
                     blender,
                     said,
+                    extras: drift_io::model::Extras::said(bytes),
                 };
                 self.ask_views(name, model, from, as_.unwrap_or(ImportAs::Geometry), now);
             }
@@ -1059,6 +1063,7 @@ impl DriftApp {
             unit_mm,
             blender: false,
             said: None,
+            extras: Default::default(),
         };
         self.ask_views(name, mesh.into(), from, as_, now);
     }
@@ -1071,6 +1076,7 @@ impl DriftApp {
             unit_mm,
             blender,
             said,
+            extras,
         } = from;
         let read = || {
             let faces = Faces::new(&model.mesh);
@@ -1113,6 +1119,7 @@ impl DriftApp {
                     name: name.to_owned(),
                     file,
                     path,
+                    extras,
                     parts: PartsShown::all(&model),
                     model,
                     patterns,
@@ -1443,6 +1450,17 @@ impl DriftApp {
             n => format!("{n} views"),
         };
         let mut summary = format!("Drew {views} of {}", pending.stem());
+        // What its cameras see, each a view of its own beside the drawing.
+        if let Some(file) = &pending.file {
+            let ed = &mut self.drawing.editor;
+            let before = ed.history.undo_depth();
+            let sighted = reading(|| Ok(ed.update_sights(&pending.model, file, &pending.extras)));
+            // (With the views just drawn, one thing to take back.)
+            if ed.history.undo_depth() > before {
+                ed.history.squash_last(2, "Import 3D model views");
+            }
+            summary.push_str(&sights_said(&sighted.unwrap_or_default()));
+        }
         if let Some(id) = sheet {
             let scale = drift_core::sheets::scale_label(added.scale, self.imperial());
             summary.push_str(&format!(" at {scale}"));
@@ -1466,6 +1484,19 @@ impl DriftApp {
         }
         self.set_status(summary, false, now);
     }
+}
+
+/// What to add to a summary of what was drawn, for the views of cameras and over the plan.
+pub(crate) fn sights_said(done: &drift_edit::model_sights::Sighted) -> String {
+    let mut said = match done.new + done.again {
+        0 => String::new(),
+        1 => ", and what a camera sees or was added in the plan".to_owned(),
+        n => format!(", and {n} views of cameras and of what was added in the plan"),
+    };
+    for note in &done.notes {
+        said.push_str(&format!(". {note}"));
+    }
+    said
 }
 
 /// Under this width the options are in one column.

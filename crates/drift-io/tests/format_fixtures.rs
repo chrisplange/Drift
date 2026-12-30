@@ -400,6 +400,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
             }
+            // (54.29) The camera it is of.
+            if (version, addition) < (54, 29) {
+                (want.camera, want.in_place) = Default::default();
+            }
             assert_eq!(models, [want], "{}", at("a model's views"));
         } else {
             assert_eq!(models, [], "{}", at("no models"));
@@ -2754,6 +2758,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         file: "house.obj".into(),
         hash: 0x1f2e_3d4c_5b6a_7988,
         relative: "models/house.obj".into(),
+        camera: "South".into(),
+        in_place: true,
         unit_mm: 25.4,
         // (Y up, as OBJ files are.)
         turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],

@@ -17,6 +17,14 @@ frame's own, and ``toward`` points from what is seen to whoever looks, each 1 lo
 ``height`` are the frame's, and ``near`` and ``far`` how far in front of the camera it starts and stops
 seeing. All in the file's metres and axes. They are comments to anything else that reads an OBJ file, and
 to a Drift from before them.
+
+**Drift's own.** Then, in a plan's model, one line with the names of the plan's own objects (its walls,
+doors, floors, block copies) as the file has them, empty where it has none::
+
+    # own: ["D01", "Walls", "Walls.001"]
+
+What isn't named there was built in Blender: that is what Drift can draw into the plan itself, where the
+plan has its own lines for the rest.
 """
 
 import json
@@ -105,6 +113,9 @@ def corners_of(points):
     return MINUS_ZERO.sub(" 0", ZEROS.sub("", text))
 
 
+#: What the line of the names of Drift's own objects starts with.
+OWN = "# own: "
+
 #: What a camera's line starts with, and what it says, each a number or three but for the name.
 CAMERA = "# camera: "
 CAMERA_SAYS = ("at", "right", "up", "toward", "width", "height", "near", "far")
@@ -181,10 +192,16 @@ def limited(objects, cameras):
 def write(source, objects, cameras=()):
     """The file's text. ``objects`` has the pieces of each object, ``(vertices, faces, materials)``, in
     metres and with a material's name or None for each face. It has them by the object's name, the one
-    in it ("" for itself), and whatever else tells two apart. ``cameras`` are those sent as views."""
+    in it ("" for itself), and whatever else tells two apart: a fifth word that isn't empty says it is
+    a plan's own, from Drift. ``cameras`` are those sent as views."""
     lines = [HEAD.format(clean(source, "Drawing")), *camera_lines(cameras)]
-    head = len(lines)
     names = named(objects)
+    own = sorted(names[key] for key in objects if len(key) > 4 and key[4] and objects[key])
+    # (A plan's model always says, if only that nothing in it is: Drift draws what was built here
+    # over the plan only where it can tell that from the plan's own.)
+    if own or source.lower().endswith(".drift"):
+        lines.append(OWN + json.dumps(own, ensure_ascii=False) + "\n")
+    head = len(lines)
     count, last = 0, None
     for key in sorted(objects, key=names.get):
         of = {}

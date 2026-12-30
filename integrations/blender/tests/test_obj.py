@@ -28,11 +28,17 @@ def solid(*materials):
 
 class ObjTest(unittest.TestCase):
     def test_the_file_starts_as_drift_knows_it_and_says_each_thing_once(self):
-        text = obj.write("Plan.drift", {key("B"): solid(), key("A"): solid("Oak", None, "Ash", "Oak")})
+        things = {key("B"): solid(), key("A"): solid("Oak", None, "Ash", "Oak")}
+        text = obj.write("House.blend", things)
         lines = text.split("\n")
         self.assertEqual(
-            lines[:5], ["# Drift model 1", "# source: Plan.drift", "# unit: m", "# up: Z", "o A"]
+            lines[:5], ["# Drift model 1", "# source: House.blend", "# unit: m", "# up: Z", "o A"]
         )
+        # A plan's model says which of its objects are the plan's own, if only that none is.
+        of_plan = obj.write("Plan.drift", things).split("\n")
+        self.assertEqual(of_plan[1], "# source: Plan.drift")
+        self.assertEqual(of_plan[4], "# own: []")
+        self.assertEqual(of_plan[5:], lines[4:])
         self.assertEqual(lines[5:9], ["v 0 0 0", "v 0 1 0", "v 1 0 0", "v 0 0 1"])
         # Those without a material first; and B, after Oak, says that it has none.
         self.assertEqual(
@@ -128,9 +134,9 @@ def moved(by):
 
 class Cameras(unittest.TestCase):
     def test_a_view_is_a_line_after_the_first_ones_that_nothing_else_reads(self):
-        text = obj.write("Plan.drift", {key("Wall"): solid()}, [camera(), camera("Above")])
+        text = obj.write("House.blend", {key("Wall"): solid()}, [camera(), camera("Above")])
         lines = text.split("\n")
-        self.assertEqual(lines[:4], obj.HEAD.format("Plan.drift").split("\n")[:4])
+        self.assertEqual(lines[:4], obj.HEAD.format("House.blend").split("\n")[:4])
         self.assertTrue(all(line.startswith("#") for line in lines[:6]) and lines[6] == "o Wall")
         said = [json.loads(line[len(obj.CAMERA) :]) for line in lines[4:6]]
         self.assertEqual([c["name"] for c in said], ["Above", "South"])
@@ -141,9 +147,25 @@ class Cameras(unittest.TestCase):
         self.assertEqual((south["near"], south["far"]), (0.1, 20))
         # Without one, the file is as it was before there were any.
         self.assertEqual(
-            obj.write("Plan.drift", {key("Wall"): solid()}),
+            obj.write("House.blend", {key("Wall"): solid()}),
             "".join(line + "\n" for line in lines[:4] + lines[6:-1]),
         )
+
+    def test_drifts_own_objects_are_named_after_the_cameras(self):
+        things = {
+            ("Walls", "", "", "", "drift"): solid(),
+            ("D01", "Leaf", "", "", "drift"): solid(),
+            ("Roof", "", "", "", ""): solid(),
+            key("Stair"): solid(),
+            ("Gone", "", "", "", "drift"): [],
+        }
+        lines = obj.write("Plan.drift", things, [camera()]).split("\n")
+        self.assertTrue(lines[4].startswith(obj.CAMERA))
+        self.assertEqual(lines[5], obj.OWN + '["D01 Leaf", "Walls"]')
+        self.assertEqual(lines[6], "o D01 Leaf")
+        # Where nothing is Drift's, there is no such line.
+        text = obj.write("House.blend", {key("Roof"): solid()})
+        self.assertNotIn(obj.OWN, text)
 
     def test_the_same_camera_writes_the_same_line(self):
         a = obj.camera_line(camera(at=(0.1 + 0.2, -0.0, 1e-9)), "South")

@@ -450,7 +450,9 @@ def shapes_of(scene, chosen, root, scale):
             # (The simple door in an opening is the opening's.)
             its_own = what == top or str(what.get(plan.PART, "")).startswith("drawn ")
             libraries = [x.library.filepath if x.library else "" for x in (top, what)]
-            name = (top.name, "" if its_own else what.name, *libraries)
+            # (What a plan made is Drift's own: it has lines for that already.)
+            drifts = "drift" if plan.PLAN in top else ""
+            name = (top.name, "" if its_own else what.name, *libraries, drifts)
             out.setdefault(name, []).append((vertices, faces, materials))
     return out
 

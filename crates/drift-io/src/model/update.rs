@@ -2,7 +2,9 @@
 //! what each has become. What the drawing keeps for that is a [`ModelSource`]; changing the
 //! drawing is `drift_edit::model_views`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::FileCamera;
 
 use drift_core::{
     BlockLink, Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, ModelCurve,
@@ -89,7 +91,150 @@ pub struct ViewNow {
     pub of: Vec<Option<usize>>,
 }
 
+/// One view of a model that isn't of the views an import sets out: as a camera of its file has
+/// it, or over the plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sight {
+    /// The camera's name in the file; "" for what is drawn over the plan.
+    pub camera: String,
+    pub in_place: bool,
+    /// The views' axes in the file's, and which of the views it is.
+    pub turn: Turn,
+    pub side: Side,
+    /// The parts that aren't drawn.
+    pub left_out: BTreeSet<String>,
+}
+
+impl Sight {
+    /// What a camera of the file sees: the front of the model turned to face it.
+    pub fn of(camera: &FileCamera) -> Self {
+        Self {
+            camera: camera.name.clone(),
+            in_place: false,
+            turn: camera.turn(),
+            side: Side::Front,
+            left_out: BTreeSet::new(),
+        }
+    }
+
+    /// What the file has besides the drawing's `own`, from above, to go over the plan.
+    pub fn over_plan(own: &[String]) -> Self {
+        Self {
+            camera: String::new(),
+            in_place: true,
+            turn: Turn::NONE,
+            side: Side::Top,
+            left_out: own.iter().cloned().collect(),
+        }
+    }
+
+    /// Whether a record is of this.
+    pub fn is(&self, m: &ModelSource) -> bool {
+        m.camera == self.camera
+            && m.in_place == self.in_place
+            && (m.in_place || !m.camera.is_empty())
+    }
+
+    /// The record as this has it now: turned as the camera is, with what is the drawing's own
+    /// left out. `None` if it has it so already.
+    pub fn changed(&self, m: &ModelSource) -> Option<ModelSource> {
+        let turn = self.turn.axes();
+        let same = (m.turn.iter().zip(&turn)).all(|(a, b)| a.distance(*b) <= 1e-9);
+        (!same || m.left_out != self.left_out).then(|| ModelSource {
+            turn,
+            left_out: self.left_out.clone(),
+            ..m.clone()
+        })
+    }
+}
+
 impl Model {
+    /// The first view of this model as `sight` has it, where there is none yet: a record
+    /// without views, and the one view new, its middle at the origin (the caller says where it
+    /// goes). An error where nothing of the model is in it.
+    pub fn first_sight(
+        &self,
+        file: &ModelFile,
+        unit_mm: f64,
+        sight: &Sight,
+    ) -> Result<Redrawn, String> {
+        let options = Options {
+            unit_mm,
+            turn: sight.turn,
+            hidden: false,
+            left_out: sight.left_out.clone(),
+            sides: [sight.side].into(),
+            ..Options::new("")
+        };
+        let shown = self.without(&options.left_out);
+        if shown.mesh.triangles.is_empty() {
+            return Err("there is nothing in it but what the drawing has already".into());
+        }
+        let posed = self.posed(&shown, &options)?;
+        let (_, drawn) = posed.view(sight.side, None, false);
+        let boxes = drawn.shapes.iter().map(|(s, _)| s.bounds());
+        let bounds = boxes.fold(Bounds::EMPTY, |mut all, b| {
+            all.include(b.min);
+            all.include(b.max);
+            all
+        });
+        if bounds.is_empty() {
+            return Err("there is nothing of the model where it looks".into());
+        }
+        let placed = Placed {
+            side: sight.side,
+            hatches: Vec::new(),
+            shapes: drawn.shapes,
+            origins: drawn.origins,
+            cut: drawn.cut,
+            bounds,
+        };
+        let blank = ModelView {
+            side: sight.side.key().into(),
+            mark: None,
+            at: DVec2::ZERO,
+            scale: 1.0,
+            bounds: Bounds::from_point(DVec2::ZERO),
+            cut: None,
+            view: None,
+            curves: Vec::new(),
+            hatches: Vec::new(),
+        };
+        let (doc, view) = alone(placed, &blank, 1.0, posed.size);
+        let source = ModelSource {
+            file: file.name.clone(),
+            hash: file.hash,
+            relative: file.place(None),
+            camera: sight.camera.clone(),
+            in_place: sight.in_place,
+            unit_mm,
+            turn: sight.turn.axes(),
+            middle: posed.frame.middle,
+            off: posed.frame.off,
+            size: posed.size,
+            first_angle: false,
+            hidden: false,
+            parts: self.named_parts(),
+            left_out: sight.left_out.clone(),
+            hatches: BTreeMap::new(),
+            views: Vec::new(),
+            undrawn: Vec::new(),
+        };
+        let near = (posed.size.length().max(posed.across) * SAME_PLACE).max(1e-9);
+        Ok(Redrawn {
+            source,
+            views: Vec::new(),
+            new: vec![ViewNow {
+                doc,
+                view,
+                of: Vec::new(),
+            }],
+            near,
+            scale: 1.0,
+            notes: Vec::new(),
+        })
+    }
+
     /// Note in the drawing where the views just [added](add_to_document) came from, so they can
     /// be drawn again when the file changes. Inside the caller's transaction.
     pub fn remember(
@@ -136,6 +281,8 @@ impl Model {
             file: file.name.clone(),
             hash: file.hash,
             relative,
+            camera: String::new(),
+            in_place: false,
             unit_mm: options.unit_mm,
             turn: options.turn.axes(),
             middle: set.frame.middle,
@@ -200,6 +347,8 @@ impl Model {
             file: file.name.clone(),
             hash: file.hash,
             relative,
+            camera: old.camera.clone(),
+            in_place: old.in_place,
             unit_mm,
             turn: old.turn,
             middle: old.middle * old.unit_mm / unit_mm,
@@ -273,10 +422,11 @@ impl Model {
         }
         // (Where it was, or its middle where the old one was, or that at another size.)
         let mut ways = vec![(moved, 1.0, false)];
-        if moved != DVec3::ZERO {
+        // (What is drawn over the plan is where the file has it, wherever it would fit better.)
+        if moved != DVec3::ZERO && !old.in_place {
             ways.push((DVec3::ZERO, 1.0, true));
         }
-        if let Some(scale) = grown(old.size, posed.size) {
+        if let Some(scale) = grown(old.size, posed.size).filter(|_| !old.in_place) {
             ways.push((DVec3::ZERO, scale, true));
         }
         let parts = Parts::new(&old.parts, &self.named_parts());

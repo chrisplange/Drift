@@ -249,7 +249,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.25 where views of 3D models came from (`models`);
 /// 54.26 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`;
 /// 54.27 whether driven dimensions are in brackets (`brackets` in `drafting`);
-/// 54.28 where a 3D model's file was from the drawing (`relative` on a model).
+/// 54.28 where a 3D model's file was from the drawing (`relative` on a model);
+/// 54.29 a view of a model as one of its file's cameras, or over the plan (`camera`, `in_place`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

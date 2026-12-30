@@ -39,7 +39,7 @@ use drift_core::{
     LineType, LineWeight, Shape, View, ViewId,
 };
 
-pub use beside::{Beside, path_beside};
+pub use beside::{Beside, Extras, FileCamera, path_beside};
 pub use cut::{Cut, CutLine, Framing, Pane};
 pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
@@ -51,7 +51,7 @@ pub use project::{Camera, Drawn};
 pub use snap::{Caught, Features, Level};
 pub use solid::{Lens, Shot, Solid, Veil};
 pub use turn::Turn;
-pub use update::{ModelFile, Redrawn, RedrawnView, ViewNow};
+pub use update::{ModelFile, Redrawn, RedrawnView, Sight, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
 use parts::Solids;

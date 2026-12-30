@@ -94,7 +94,7 @@ pub fn seen(shape: &Shape, mirror: Mirror) -> Shape {
 }
 
 /// A point of `shape` at `t`, 0 to 1 along it.
-fn at(shape: &Shape, t: f64) -> DVec2 {
+pub(crate) fn at(shape: &Shape, t: f64) -> DVec2 {
     match *shape {
         Shape::Line { a, b } => a.lerp(b, t),
         Shape::Arc {

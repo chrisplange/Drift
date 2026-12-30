@@ -28,6 +28,7 @@ mod lettering;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
+mod notes;
 mod plan_dims;
 pub(crate) mod raster;
 mod regions;
@@ -363,6 +364,7 @@ impl Session {
                 let label = blocks::label(a);
                 self.step(&step(label), |s| blocks::blocks(s, a, image))
             }
+            "notes" => self.step(&step(notes::label(a)), |s| notes::notes(s, a)),
             "views" => self.step(&step(sheets::views_label(a)), |s| sheets::views(s, a)),
             "sheets" => self.step(&step(sheets::sheets_label(a)), |s| sheets::sheets(s, a)),
             "sheet_dimensions" => self.step(&step(sheets::dims_label(a)), |s| {
@@ -669,3 +671,6 @@ mod text_tests;
 
 #[cfg(test)]
 mod sheets_tests;
+
+#[cfg(test)]
+mod notes_tests;

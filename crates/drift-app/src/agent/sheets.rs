@@ -457,7 +457,7 @@ fn sheet_props(sh: &mut Sheet, a: &Value) -> Result<(), String> {
 
 /// Which of a sheet's viewports a call means: by `index`, or the one showing `view` (the
 /// only one: a view placed twice on one sheet is named by index).
-fn port_of(
+pub(super) fn port_of(
     doc: &Document,
     sh: &Sheet,
     a: &Value,

@@ -327,6 +327,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - `list_constraints` gives a dimension's `label_offset` and `label_spot`, and `set_dimension` with `label_spot`: null puts the number back on its line. `crates/drift-app/src/agent/inspect.rs`
 - Fills over the AI link are opaque unless `opacity` says otherwise, as a fill made in Drift is; a script's `fill` fills a shape whole, every closed area inside its outline; `add_fill` says when curves on a hidden layer are among the edges of the area it filled; `set_rules` changes the drawing's rules for closed areas and fills, and `drawing_info` gives them. `crates/drift-app/src/agent/edit.rs`
 - A tool call or script that moves an unpinned sketch as a whole says so in its result (`sketch_moved`, with how far). `crates/drift-app/src/agent/mod.rs`
+- Notes over the AI link: `notes` adds, lists, changes and deletes notes with leaders, in the model (a leader to a point or curve follows it) or on a sheet (leaders through a view to the model, or to the paper), with their frame, text height, wrap, bold, italic, underline, mask and angle, and each leader's end. `crates/drift-app/src/agent/notes.rs`
 - Render to PNG with ids and status colours. `crates/drift-app/src/agent/render.rs`
 - Analyze: DOF, conflicts, open ends, closed areas. `crates/drift-app/src/agent/analyze.rs`
 - Drift script (rooms, walls, openings, grids, arrays, relations, dimensions; one undo step). `crates/drift-app/src/agent/script/run.rs`

@@ -28,8 +28,8 @@ scales and mirrors it by its id, with or without geometry.
 
 Sheets (the pages that print): views makes a named view of a region of the model at a scale and \
 says what it shows; sheets places views on a sheet, moves them and lines them up; \
-sheet_dimensions adds and moves a sheet's own dimensions; render with `sheet` returns a picture \
-of the sheet as it prints.
+sheet_dimensions adds and moves a sheet's own dimensions; notes adds notes with leaders, in the \
+model or on a sheet; render with `sheet` returns a picture of the sheet as it prints.
 
 Work the way Drift is meant to be used, not by computing exact coordinates:
 1. To build or change geometry, write a Drift script and call run_script: rooms, walls, openings, \
@@ -797,6 +797,43 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "copies": ids("set_values, reset_values, set_type, save_type, explode: block copy ids (\"i5\")"),
                     "to_group": { "type": "boolean", "description": "explode: make each copy a group named after its block (default false)" },
                     "group": id("from_group: group id (\"g2\") or name")
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "notes",
+            description: "Notes: drafting text sized on paper (it prints the same height at any scale), with leaders to what it is about. Not add_text, which is lettering at a real size in the model. Without `sheet` a note is in the model and shows in every view that shows notes; with `sheet` it is on that sheet alone, placed in paper mm from the sheet's bottom left corner. ops: \
+list {sheet?}: each note's id (n.. in the model, a.. on a sheet), text, `at` (where its text is) and leaders, each with what it points `to` and where its `tip` is. \
+add {text, at, leaders?, sheet?, view?}: `at` is where the text goes. `leaders`: each is [x, y], or the id of a point or a curve (the tip then follows that geometry; on a curve it is the spot nearest the text), or {to, end} with `end` one of arrow (default), open_arrow, dot, open_dot, tick, heavy_tick, box, triangle, loop, none. On a sheet, `view` (or `index`) says which view the leaders are seen through: they then point at the model there, by id or by model [x, y]; without it they point at paper [x, y]. \
+update {id, sheet?, text?, at?, leaders? (model notes)} and the look. delete {ids, sheet?}. \
+The look, for add and update: `frame` (none, box, rounded, circle, hexagon, slot, triangle), `height` (text height in paper mm; default the drawing's), `align`, `wrap` (paper mm; null: none), `bold`, `italic`, `underline`, `mask` (paper behind the text, so it reads over hatches), `angle`.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "add", "update", "delete"] },
+                    "sheet": id("A sheet (id \"s2\" or name): the note is on it, not in the model"),
+                    "view": id("add, on a sheet: the view its leaders are seen through, by id or name"),
+                    "index": { "type": "integer", "description": "add, on a sheet: which view on the sheet, from 0, in place of `view`" },
+                    "id": id("update: n.. (model) or a.. (sheet)"),
+                    "ids": ids("delete: note ids"),
+                    "text": { "type": "string" },
+                    "at": coord(),
+                    "leaders": { "type": "array", "items": { "anyOf": [
+                        { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                        { "type": "string" },
+                        { "type": "object", "properties": {
+                            "to": point_ref(),
+                            "end": { "type": "string", "enum": ["arrow", "open_arrow", "dot", "open_dot", "tick", "heavy_tick", "box", "triangle", "loop", "none"] }
+                        }, "required": ["to"] }
+                    ] } },
+                    "frame": { "type": "string", "enum": ["none", "box", "rounded", "circle", "hexagon", "slot", "triangle"] },
+                    "height": { "type": "number", "description": "Text height in paper mm" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "wrap": { "type": ["number", "null"] },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "underline": { "type": "boolean" }, "mask": { "type": "boolean" },
+                    "angle": { "type": "number" }
                 }),
                 &["op"],
             ),

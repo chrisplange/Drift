@@ -37,7 +37,7 @@ pub(crate) struct ModelRecord {
     /// (54.28) Where the file was, from the drawing's folder.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     relative: String,
-    /// (54.29) The file's camera the view is of, and whether it is drawn over the plan.
+    /// (54.30) The file's camera the view is of, and whether it is drawn over the plan.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     camera: String,
     #[serde(default, skip_serializing_if = "is_false")]

@@ -124,6 +124,9 @@ pub struct ValueSet {
     /// Why the sketch couldn't take these values when it or they last changed: the curves
     /// are the last that could be drawn.
     pub failed: Option<String>,
+    /// A type's: how high the block is with these values, where that isn't the block's own
+    /// (a cabinet's Base and Tall). Never on a copy's own values.
+    pub height: Option<crate::Height>,
 }
 
 impl ValueSet {
@@ -259,6 +262,10 @@ pub struct Block {
     /// drawn again from when the file changes. The block holds the file's curves as it last
     /// read them, so the drawing needs nothing but itself to open.
     pub link: Option<BlockLink>,
+    /// What the block is: one of the drawing's categories (#1019).
+    pub category: Option<crate::CategoryId>,
+    /// How high it is, where that isn't its category's.
+    pub height: Option<crate::Height>,
 }
 
 /// A layer of the drawing a block was made of: its name there, and whether the block's

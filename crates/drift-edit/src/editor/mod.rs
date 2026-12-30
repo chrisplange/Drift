@@ -586,6 +586,8 @@ impl Editor {
         // check the walls: a file stores what they made, so nothing should change unless an
         // older build edited it.
         editor.doc.begin();
+        // A drawing from before categories (#1020): its library blocks are given theirs.
+        crate::library::kinds::classify_all(&mut editor.doc);
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();

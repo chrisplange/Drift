@@ -400,8 +400,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
             }
-            // (54.29) The camera it is of.
-            if (version, addition) < (54, 29) {
+            // (54.30) The camera it is of.
+            if (version, addition) < (54, 30) {
                 (want.camera, want.in_place) = Default::default();
             }
             assert_eq!(models, [want], "{}", at("a model's views"));
@@ -421,6 +421,45 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             );
         } else {
             assert_eq!(made_of, [], "{}", at("no block layers"));
+        }
+        // (54.29) The drawing's categories, and what its blocks are and how high.
+        let categories: Vec<_> = (doc.categories())
+            .map(|(_, c)| (c.name.clone(), c.height))
+            .collect();
+        let of = |name: &str| {
+            let block = doc.block_named(name).and_then(|id| doc.block(id));
+            let block = block.expect("the block");
+            let category = block.category.and_then(|c| doc.category(c));
+            (category.map(|c| c.name.clone()), block.height)
+        };
+        let wide = doc.block_named("Table").and_then(|id| doc.block(id));
+        let wide = wide.and_then(|b| b.sets.get(&1)).and_then(|s| s.height);
+        if (version, addition) >= (54, 29) {
+            let high = drift_core::Height::to;
+            let want = [
+                ("Furniture".to_owned(), Some(high(750.0))),
+                ("Symbols".to_owned(), None),
+            ];
+            assert_eq!(categories, want, "{}", at("categories"));
+            assert_eq!(
+                of("Table"),
+                (Some("Furniture".into()), None),
+                "{}",
+                at("table")
+            );
+            let shelf = drift_core::Height::between(1400.0, 2100.0);
+            let bench = (Some("Symbols".into()), Some(shelf));
+            assert_eq!(of("Bench"), bench, "{}", at("bench"));
+            assert_eq!(wide, Some(high(900.0)), "{}", at("a type's height"));
+        } else {
+            assert_eq!(categories, [], "{}", at("no categories"));
+            let plain = |b: &drift_core::Block| {
+                b.category.is_none()
+                    && b.height.is_none()
+                    && b.sets.values().all(|s| s.height.is_none())
+            };
+            assert!(doc.blocks().all(|(_, b)| plain(b)), "{}", at("blocks"));
+            assert_eq!(wide, None, "{}", at("no type's height"));
         }
         // (54.20) A block's text.
         let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
@@ -2659,6 +2698,8 @@ fn fixture_drawing() -> Document {
     // (54.25) Some of its curves are the views of a 3D model.
     let model = fixture_model(&doc);
     doc.add_model(model).unwrap();
+    // (54.29) What blocks are, and how high.
+    fixture_categories(&mut doc);
     doc
 }
 
@@ -4014,4 +4055,24 @@ fn broken_value_limits_are_passed_over() {
             .limits
             .is_empty()
     );
+}
+
+/// The fixture's categories (54.29): one with a height, which the table is of, its wide
+/// type with a height of its own; and one without, which the bench is of, with its own.
+fn fixture_categories(doc: &mut Document) {
+    use drift_core::{Category, Height};
+    let furniture = doc.add_category(Category::new("Furniture", Some(Height::to(750.0))));
+    let symbols = doc.add_category(Category::new("Symbols", None));
+    let table = doc.block_named("Table").expect("the table");
+    let mut block = doc.block(table).expect("the table").clone();
+    block.category = Some(furniture);
+    if let Some(wide) = block.sets.get_mut(&1) {
+        wide.height = Some(Height::to(900.0));
+    }
+    doc.set_block(table, block);
+    let bench = doc.block_named("Bench").expect("the bench");
+    let mut block = doc.block(bench).expect("the bench").clone();
+    block.category = Some(symbols);
+    block.height = Some(Height::between(1400.0, 2100.0));
+    doc.set_block(bench, block);
 }

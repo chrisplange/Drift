@@ -610,6 +610,7 @@ fn new_type(
             items,
             fills,
             failed: None,
+            height: None,
         },
     );
     Ok(ty)
@@ -852,6 +853,7 @@ impl Editor {
                 items,
                 fills,
                 failed: None,
+                height: None,
             },
         );
         Ok(set)

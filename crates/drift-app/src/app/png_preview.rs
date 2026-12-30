@@ -227,6 +227,12 @@ impl PngPrompt {
 }
 
 impl PngPreview {
+    /// Forget the pictures drawn: the page they were of was made again. Where it is looked
+    /// at stays.
+    pub fn forget(&mut self) {
+        (self.all, self.part, self.drawn) = (None, None, None);
+    }
+
     /// Whether something else is held down, a slider: the picture is drawn more coarsely, so
     /// it keeps up. (A press that changes nothing leaves the sharp one up.)
     fn held(ui: &egui::Ui, response: &egui::Response) -> bool {

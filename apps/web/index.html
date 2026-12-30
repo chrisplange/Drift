@@ -71,5 +71,39 @@
   <body>
     <canvas id="drift_canvas"></canvas>
     <div id="loading">Loading Drift…</div>
+    <script>
+      // A release build's app comes packed (pack.mjs): this gives it to the loader unpacked, as
+      // it comes in.
+      async function unpacked(url) {
+        const failed = (why) => {
+          document.getElementById("loading").innerHTML = `<p>Drift failed to start: ${why}</p>`;
+          throw new Error(why);
+        };
+        if (!window.DecompressionStream) {
+          failed("this browser is too old. Update it and reload the page.");
+        }
+        const response = await fetch(url).catch(() => null);
+        if (!response?.ok) {
+          failed("it didn't load. Check your connection and reload the page.");
+        }
+        // Whether it is still packed shows in its first bytes: a server may say the file is
+        // compressed, and then the browser has unpacked it already.
+        const reader = response.body.getReader();
+        const first = await reader.read();
+        const packed = first.value?.[0] === 0x1f && first.value[1] === 0x8b;
+        const body = new ReadableStream({
+          start: (to) => (first.done ? to.close() : to.enqueue(first.value)),
+          pull: async (to) => {
+            const next = await reader.read();
+            next.done ? to.close() : to.enqueue(next.value);
+          },
+          cancel: (why) => reader.cancel(why),
+        });
+        return new Response(
+          packed ? body.pipeThrough(new DecompressionStream("gzip")) : body,
+          { headers: { "Content-Type": "application/wasm" } },
+        );
+      }
+    </script>
   </body>
 </html>

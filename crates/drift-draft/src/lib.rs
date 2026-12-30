@@ -21,6 +21,7 @@ pub mod outline;
 pub mod page;
 pub mod pattern;
 pub mod sheet;
+pub mod swatch;
 pub mod symbols;
 pub mod table;
 

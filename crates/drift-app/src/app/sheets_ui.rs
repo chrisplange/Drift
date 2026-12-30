@@ -1137,6 +1137,12 @@ impl DriftApp {
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
     pub(crate) fn pages(&mut self, painter: &egui::Painter) -> Vec<Drawing> {
+        self.pages_for(painter, false)
+    }
+
+    /// [`Self::pages`], or with `ai` for Illustrator files: hatches whole, unless they are to
+    /// be lines there too.
+    pub(crate) fn pages_for(&mut self, painter: &egui::Painter, ai: bool) -> Vec<Drawing> {
         let doc = &self.drawing.editor.doc;
         let mut sheets: Vec<(Sheet, Vec<PlacedView>)> = doc
             .sheets()
@@ -1152,7 +1158,8 @@ impl DriftApp {
         }
         let count = sheets.len();
         self.sync_patterns();
-        let patterns = &self.hatch_patterns;
+        let whole = (ai && self.ai_swatches).then(|| self.hatch_patterns.kept_whole());
+        let patterns = whole.as_ref().unwrap_or(&self.hatch_patterns);
         // (Mid block edit, with the block as it now stands.)
         let mut pages: Vec<Drawing> = crate::output::as_finished(&mut self.drawing.editor, |ed| {
             sheets
@@ -1254,7 +1261,7 @@ impl DriftApp {
             2 => self.open_output_dialog(Output::Ai),
             0 => self.export_model_ai(painter),
             _ => {
-                let Some(page) = self.pages(painter).into_iter().next() else {
+                let Some(page) = self.pages_for(painter, true).into_iter().next() else {
                     return;
                 };
                 let name = format!("{}.ai", self.file_stem());
@@ -1268,7 +1275,7 @@ impl DriftApp {
     /// Export the model (or the selection) at 1 : 1 as an Illustrator file, a layer for each
     /// of the drawing's.
     pub(crate) fn export_model_ai(&mut self, painter: &egui::Painter) {
-        let Some(d) = self.model_page(painter) else {
+        let Some(d) = self.model_page_for(painter, false, true) else {
             self.status_next = Some("Nothing to export: no geometry that prints".into());
             return;
         };
@@ -1305,9 +1312,21 @@ impl DriftApp {
         painter: &egui::Painter,
         whole: bool,
     ) -> Option<Drawing> {
+        self.model_page_for(painter, whole, false)
+    }
+
+    /// [`Self::model_page_of`], or with `ai` for an Illustrator file (see [`Self::pages_for`]).
+    fn model_page_for(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+        ai: bool,
+    ) -> Option<Drawing> {
         self.sync_patterns();
         let only = if whole { None } else { self.model_scope() };
-        let (patterns, annotate) = (&self.hatch_patterns, self.model_annotations);
+        let kept = (ai && self.ai_swatches).then(|| self.hatch_patterns.kept_whole());
+        let patterns = kept.as_ref().unwrap_or(&self.hatch_patterns);
+        let annotate = self.model_annotations;
         let page = |ed: &mut Editor| {
             crate::output::model_page(ed, patterns, painter, only.as_ref(), annotate)
         };

@@ -523,6 +523,14 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             "placement is for a PDF with no sheets, not .{format}"
         ));
     }
+    let swatches = match args::opt_str(a, "hatches")? {
+        Some(_) if format != "ai" => {
+            return Err(format!("hatches is for an Illustrator file, not .{format}"));
+        }
+        None | Some("patterns") => true,
+        Some("lines") => false,
+        Some(other) => return Err(format!("hatches is patterns or lines, not {other}")),
+    };
     // The sheets a DWG or DXF has as layouts.
     let mut layouts = Vec::new();
     if args::opt_bool(a, "sheets")? == Some(true) {
@@ -554,7 +562,11 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
                 } else {
                     crate::output::PdfPlacement::Fit
                 };
-                crate::output::sheet_pages(ed, &mut s.patterns, &painter, &title, placement)
+                // (Kept whole, they are for this one file.)
+                s.patterns.update(ed.doc.custom_patterns());
+                let mut whole = (format == "ai" && swatches).then(|| s.patterns.kept_whole());
+                let patterns = whole.as_mut().unwrap_or(&mut s.patterns);
+                crate::output::sheet_pages(ed, patterns, &painter, &title, placement)
             });
             let index = args::opt_f64(a, "sheet")?.unwrap_or(1.0).max(1.0) as usize - 1;
             let page = pages

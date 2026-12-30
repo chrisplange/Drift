@@ -1121,16 +1121,13 @@ pub(crate) mod tests {
         }
 
         pub fn page(&mut self, sheet: SheetId) -> Drawing {
+            self.page_with(sheet, &PatternLibrary::default())
+        }
+
+        pub fn page_with(&mut self, sheet: SheetId, patterns: &PatternLibrary) -> Drawing {
             let s = self.ed.doc.sheet(sheet).unwrap().clone();
             let views = self.ed.doc.placed_views(&s);
-            crate::output::sheet_drawing(
-                &mut self.ed,
-                &PatternLibrary::default(),
-                &painter(),
-                &s,
-                &views,
-                (1, 2),
-            )
+            crate::output::sheet_drawing(&mut self.ed, patterns, &painter(), &s, &views, (1, 2))
         }
     }
 

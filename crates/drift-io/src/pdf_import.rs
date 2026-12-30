@@ -1469,7 +1469,7 @@ impl<'a> Reader<'a> {
         let mut subpaths: Vec<Subpath> = Vec::new();
         let mut current: Option<Subpath> = None;
         let mut at = DVec2::ZERO;
-        let mut clip_next = false;
+        let mut clip_next = None;
         // The text matrix and the start of its line.
         let mut tm = Matrix::IDENTITY;
         let mut tlm = Matrix::IDENTITY;
@@ -1663,7 +1663,8 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "W" | "W*" => clip_next = true,
+                "W" => clip_next = Some(FillRule::Winding),
+                "W*" => clip_next = Some(FillRule::EvenOdd),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
                     let operator = op.operator.as_str();
                     if let Some(mut s) = current.take() {
@@ -1677,7 +1678,7 @@ impl<'a> Reader<'a> {
                     let paths = std::mem::take(&mut subpaths);
                     // A path ending in W clips what is painted after it (it is painted
                     // through the clips before it first, if at all).
-                    let clips_after = std::mem::take(&mut clip_next);
+                    let clips_after = clip_next.take();
                     // (What is painted wholly see-through isn't painted at all.)
                     let strokes = matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*")
                         && gs.stroke_alpha > 0.0;
@@ -1746,7 +1747,9 @@ impl<'a> Reader<'a> {
                             }
                         }
                     }
-                    if clips_after && let Some(clip) = Clip::from_subpaths(&paths) {
+                    if let Some(rule) = clips_after
+                        && let Some(clip) = Clip::by_rule(&paths, rule)
+                    {
                         gs.clips.push(Rc::new(clip));
                     }
                 }
@@ -2408,6 +2411,52 @@ mod tests {
         assert!((ends[1].1.x - 612.0).abs() < 1e-6, "{:?}", ends[1]);
         assert_eq!(art.clipping.trimmed, 2);
         assert_eq!(art.clipping.hidden, 1);
+    }
+
+    #[test]
+    fn which_rings_of_a_clip_are_holes_goes_by_its_rule() {
+        let outer = "10 10 m 90 10 l 90 90 l 10 90 l h ";
+        let same = "40 40 m 60 40 l 60 60 l 40 60 l h ";
+        let against = "40 40 m 40 60 l 60 60 l 60 40 l h ";
+        // A star drawn in one go, whose middle it goes round twice.
+        let star = "50 90 m 74 18 l 12 62 l 88 62 l 26 18 l h ";
+        let mm = drift_core::underlays::MM_PER_POINT;
+        let near = |x: f64| (x / mm * 1e6).round() / 1e6;
+        for (what, clip, wanted) in [
+            ("W", format!("{outer}{same}W"), vec![(10.0, 90.0)]),
+            (
+                "W*",
+                format!("{outer}{same}W*"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, against",
+                format!("{outer}{against}W"),
+                vec![(10.0, 40.0), (60.0, 90.0)],
+            ),
+            (
+                "W, crossing",
+                "10 40 50 20 re 40 45 50 20 re W".to_owned(),
+                vec![(10.0, 90.0)],
+            ),
+        ] {
+            let content = format!("{clip} n 0 50 m 100 50 l S");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let shown: Vec<(f64, f64)> = (art.paths.iter().flat_map(|p| &p.subpaths))
+                .map(|s| (near(s.start.x), near(s.segs.last().unwrap().end().x)))
+                .collect();
+            assert_eq!(shown, wanted, "{what}");
+        }
+        for (rule, pieces) in [("W", 1), ("W*", 2)] {
+            let content = format!("{star}{rule} n 0 50 m 100 50 l S 0 0 100 100 re f");
+            let page = one_page(content.as_bytes(), lopdf::Dictionary::new());
+            let art = read_artwork(&page, 1, "plan").unwrap();
+            let lines = art.paths.iter().filter(|p| p.stroke.is_some());
+            assert_eq!(lines.flat_map(|p| &p.subpaths).count(), pieces, "{rule}");
+            // It isn't convex, though it turns one way all round: the fill isn't cut to it.
+            assert_eq!(art.clipping.whole, 1, "{rule}");
+        }
     }
 
     #[test]

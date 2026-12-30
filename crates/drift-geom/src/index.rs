@@ -1,40 +1,12 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
-use drift_core::{Bounds, DVec2, Document, EntityId, EntityKind, Shape};
+use drift_core::{Bounds, DVec2, Document, EntityId, EntityKind, IdMap, Shape};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
 use crate::primitives::distance;
 
-/// A hasher for ids (#253): the index's maps are looked up hundreds of thousands of times a
-/// frame in a drag of a big drawing, and SipHash's guard against chosen keys is no use for
-/// ids the document hands out. (Fx's multiply, as rustc's own maps use.)
-#[derive(Clone, Copy, Default)]
-pub struct IdHasher(u64);
-
-impl std::hash::Hasher for IdHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(b as u64);
-        }
-    }
-
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(n as u64);
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-
-type IdMap<V> = HashMap<EntityId, V, std::hash::BuildHasherDefault<IdHasher>>;
-/// Entity ids looked up often: once per entity of the drawing, say (see [`IdHasher`]).
-pub type IdSet = HashSet<EntityId, std::hash::BuildHasherDefault<IdHasher>>;
+pub use drift_core::{IdHasher, IdSet};
 
 /// How a point entity is used by the curves around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

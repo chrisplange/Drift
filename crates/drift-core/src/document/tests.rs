@@ -1300,6 +1300,13 @@ mod reopened {
 
     /// Whatever every journal query says of `doc` now.
     fn queries(doc: &Document) -> String {
+        let touched = doc.entities_touched_in_transaction().into_iter();
+        let before: Vec<_> = touched
+            .map(|id| (id, doc.entity_before_transaction(id)))
+            .collect();
+        let in_one = doc.entities_before_in_transaction().into_iter();
+        let in_one: Vec<_> = in_one.map(|(id, e)| (id, e.copied())).collect();
+        assert_eq!(in_one, before, "every entity's before in one pass");
         let mut out = format!(
             "touched {:?}\ncreated {:?}\nwalls/paths {:?}\nopenings {:?}\noffsets {:?}\ninstances {:?}\ntexts {:?}\n",
             doc.entities_touched_in_transaction(),

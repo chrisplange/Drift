@@ -1150,6 +1150,8 @@ pub struct DriftApp {
     block_format: app::block_files_ui::BlockFormat,
     /// A file whose block to place is being chosen.
     insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// A picture's trace being looked at (Trace… on a picked picture).
+    trace: Option<app::trace_ui::Tracing>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
     /// Where the file about to be imported is, when it is known: the import takes it.
@@ -1423,6 +1425,7 @@ impl DriftApp {
             save_block: None,
             block_format: Default::default(),
             insert_block: None,
+            trace: None,
             replace_block: None,
             import_path: None,
             show_linked_files: false,
@@ -1866,6 +1869,19 @@ impl eframe::App for DriftApp {
         }
         // The drawing's colours, offered first in every colour picker drawn this frame.
         self.publish_document_colours(&ctx);
+        // (The pointer moving, or a wheel, picks nothing in the panels.)
+        let quiet = ctx.input(|i| {
+            i.events.iter().all(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerGone
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        self.drawing.pick_memo.panels_begin(quiet);
 
         let style = ui.style().clone();
         let frame = |x: i8, y: i8| {
@@ -1942,6 +1958,7 @@ impl eframe::App for DriftApp {
                 }
             }
             self.drawing.editor.on_sheet = None;
+            self.drawing.pick_memo.panels_done();
             if on_sheet {
                 self.sheet_canvas(ui);
             } else if self.in_view() {

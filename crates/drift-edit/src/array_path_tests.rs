@@ -700,3 +700,252 @@ fn a_path_may_meet_itself() {
         }
     }
 }
+
+/// A shape cut from the square at a corner the path goes through leaves the path what is its
+/// own, and none of the edges the cut has there (#996). Joined to one beside it instead, a side
+/// of the path is as long as the two.
+#[test]
+fn a_shape_cut_from_its_corner_is_not_of_the_path() {
+    use drift_geom::combine::Op;
+    let shape = |s: Shape| match s {
+        Shape::Line { a, b } => [a, b],
+        s => panic!("{s:?}"),
+    };
+    let sides = |ed: &mut Editor, p: [EntityId; 4]| {
+        ed.doc.begin();
+        let sides = [0, 1, 2, 3].map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap());
+        ed.commit("Sides");
+        sides
+    };
+    let square = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0)];
+    let cases = [
+        (Op::Subtract, 0, [v(6.6, 0.0), v(9.6, 22.4), v(9.0, 17.4)]),
+        (
+            Op::Add,
+            1,
+            [v(200.0, 0.0), v(200.0, 100.0), v(100.0, 100.0)],
+        ),
+    ];
+    for (op, corner, other) in cases {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let p = square.map(|p| ed.doc.add_point(p));
+        let [a, b, c] = other.map(|p| ed.doc.add_point(p));
+        ed.commit("Points");
+        let own = sides(&mut ed, p);
+        let other = sides(&mut ed, [p[corner], a, b, c]);
+        let (dot, _) = hole(&mut ed, v(100.0, 0.3));
+        let path = if op == Op::Add { &own[2..] } else { &own[..3] };
+        let id = array(&mut ed, &[dot], along(path, every(9.0, 10.0)));
+        one_step(&mut ed, |ed| {
+            ed.selection = own.into_iter().chain(other).collect();
+            ed.combine_shapes(op).unwrap();
+        });
+        let mut now: Vec<_> = (path_of(&ed, id).iter())
+            .map(|c| shape(ed.doc.shape(*c).unwrap()))
+            .map(|[a, b]| (a.min(b), a.max(b)))
+            .collect();
+        now.sort_by(|a, b| (a.0.x + a.0.y).total_cmp(&(b.0.x + b.0.y)));
+        let want = if op == Op::Add {
+            vec![
+                (v(0.0, 0.0), v(0.0, 100.0)),
+                (v(0.0, 100.0), v(200.0, 100.0)),
+            ]
+        } else {
+            vec![
+                (v(6.6, 0.0), v(100.0, 0.0)),
+                (v(100.0, 0.0), v(100.0, 100.0)),
+                (v(0.0, 100.0), v(100.0, 100.0)),
+            ]
+        };
+        assert_eq!(now.len(), want.len(), "{op:?}: {now:?}");
+        for (now, want) in now.iter().zip(&want) {
+            let off = now.0.distance(want.0).max(now.1.distance(want.1));
+            assert!(off < 1e-6, "{op:?}: {now:?}, not {want:?}");
+        }
+        opens_as_it_is(&ed);
+    }
+}
+
+/// Two curves that end at one point, both cut in one step with the half at that point the new
+/// one: an array's source, and its path, have the half that is their own, also where the edit
+/// moves everything as well (#996).
+#[test]
+fn a_half_of_another_curve_is_not_its_own() {
+    for (of_path, by) in [false, true]
+        .into_iter()
+        .flat_map(|p| [(p, v(0.0, 0.0)), (p, v(3.0, 7.0))])
+    {
+        let mut ed = Editor::default();
+        let at = [v(0.0, 0.0), v(100.0, 0.0), v(60.0, 80.0)];
+        let (cut, p) = polyline(&mut ed, &at);
+        let (dot, _) = hole(&mut ed, v(0.0, 0.3));
+        let (own, other) = ([cut[0]], cut[1]);
+        let id = if of_path {
+            array(&mut ed, &[dot], along(&own, every(3.0, 10.0)))
+        } else {
+            array(&mut ed, &own, row(3.0, 200.0))
+        };
+        ed.doc.begin();
+        let halves = [(cut[0], p[0]), (cut[1], p[2])].map(|(c, far)| {
+            let [a, b] = [far, p[1]].map(|p| ed.doc.point(p).unwrap());
+            let m = ed.doc.add_point(a.lerp(b, 0.4));
+            let kind = EntityKind::Line { a: far, b: m };
+            ed.doc.set_entity_kind(c, kind).unwrap();
+            (ed.doc.add_line(m, p[1]).unwrap(), m)
+        });
+        for q in p.into_iter().chain(halves.map(|(_, m)| m)) {
+            let to = ed.doc.point(q).unwrap() + by;
+            ed.doc.set_point(q, to).unwrap();
+        }
+        assert!(ed.commit("Halves"));
+        let a = ed.doc.array(id).unwrap();
+        let now = if of_path { a.layout.path() } else { &a.source };
+        assert!(now.contains(&cut[0]) && now.contains(&halves[0].0));
+        if by == DVec2::ZERO {
+            assert_eq!(now.len(), 2, "path: {of_path}");
+        }
+        assert!(!now.contains(&other));
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn f(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as f64) / f64::from(u32::MAX >> 1)
+    }
+    fn n(&mut self, n: usize) -> usize {
+        ((self.f() * n as f64) as usize).min(n - 1)
+    }
+}
+
+/// A side from `a` to `b`: a line, an arc, a part of an ellipse or a pen curve.
+fn bent(ed: &mut Editor, kind: usize, a: EntityId, b: EntityId) -> EntityId {
+    let [p, q] = [a, b].map(|p| ed.doc.point(p).unwrap());
+    let (m, d) = ((p + q) * 0.5, q - p);
+    let mut point = |p| ed.doc.add_point(p);
+    match kind {
+        1 => {
+            let c = point(m + d.perp() * 1.5);
+            ed.doc.add_arc(c, a, b).unwrap()
+        }
+        2 => {
+            let c = m + DVec2::from_angle(1.3).rotate(d) * 0.5;
+            let [c, x, y] = [c, p, q].map(point);
+            ed.doc.add_ellipse_arc(c, x, y, a, b).unwrap()
+        }
+        3 => {
+            let [x, y] = [p + d * 0.3 + d.perp() * 0.15, p + d * 0.7 - d.perp() * 0.1].map(point);
+            ed.doc.add_bezier(a, x, y, b).unwrap()
+        }
+        _ => ed.doc.add_line(a, b).unwrap(),
+    }
+}
+
+/// Shapes that share corners with the path's, combined and rounded at several corners in one
+/// step: what is taken into the path lies on what the path was (or is a corner's arc or cut),
+/// and never is the source. Undone and done again it is the same. (The seeds listed are of
+/// those that had an edge of the other shape in the path before #996.)
+#[test]
+fn combined_shapes_and_an_arrays_path() {
+    let straight = [75, 367, 557, 594, 624, 639, 698, 842, 1553, 2467];
+    let curved = [70, 79, 103, 185, 288, 359, 389, 417, 624, 646, 23491];
+    let straight = (0..150).chain(straight).map(|s| (s, false));
+    for (seed, curved) in straight.chain((0..50).chain(curved).map(|s| (s, true))) {
+        combined_with_a_path(seed, curved);
+    }
+}
+
+fn combined_with_a_path(seed: u64, curved: bool) {
+    use drift_geom::combine::Op;
+    let mut r = Rng(seed * 104_729 + 7);
+    let mut kinds = Rng(seed * 7919 + 3);
+    let mut side = |ed: &mut Editor, r: &mut Rng, a: EntityId, b: EntityId| {
+        let (a, b) = if r.f() < 0.5 { (a, b) } else { (b, a) };
+        bent(ed, if curved { kinds.n(4) } else { 0 }, a, b)
+    };
+    let mut ed = Editor::default();
+    // A square, some of its sides the path; the rest drawn after.
+    ed.doc.begin();
+    let at = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0)];
+    let p = at.map(|p| ed.doc.add_point(p));
+    let m = 1 + r.n(4);
+    let path: Vec<_> = (0..m)
+        .map(|k| side(&mut ed, &mut r, p[k], p[(k + 1) % 4]))
+        .collect();
+    ed.commit("Path");
+    let mut layout = along(&path, every(30.0, 17.0));
+    let k = r.n(m);
+    if let ArrayLayout::Path { reverse, .. } = &mut layout {
+        *reverse = r.f() < 0.5;
+    }
+    let (dot, _) = hole(&mut ed, at[k] + v(0.2, 0.3));
+    ed.doc.begin();
+    let rest: Vec<_> = (m..4)
+        .map(|k| side(&mut ed, &mut r, p[k], p[(k + 1) % 4]))
+        .collect();
+    ed.commit("Rest");
+    // Another shape, from one of its corners.
+    let c = r.n(4);
+    let w = v(140.0 * (r.f() - 0.5), 140.0 * (r.f() - 0.5));
+    ed.doc.begin();
+    let q = [
+        p[c],
+        ed.doc.add_point(at[c] + v(w.x, 0.0)),
+        ed.doc.add_point(at[c] + w + v(3.0, 5.0)),
+        ed.doc.add_point(at[c] + v(9.0, w.y)),
+    ];
+    let other: Vec<_> = (0..4)
+        .map(|k| side(&mut ed, &mut r, q[k], q[(k + 1) % 4]))
+        .collect();
+    ed.commit("Other");
+    let src = if r.f() < 0.4 { other[r.n(4)] } else { dot };
+    let Ok(id) = ed.make_array(ed.array_draft(&[src], &[], layout, Default::default())) else {
+        return;
+    };
+    let was: Vec<Shape> = path.iter().filter_map(|c| ed.doc.shape(*c)).collect();
+    let op = r.n(6);
+    let before = ed.doc.clone();
+    let ok = match op {
+        0..=3 => {
+            ed.selection = path.iter().chain(&rest).chain(&other).copied().collect();
+            let op = [Op::Add, Op::Subtract, Op::Intersect, Op::Divide][op];
+            ed.combine_shapes(op).is_ok()
+        }
+        4 => {
+            let on: Vec<_> = p.iter().copied().filter(|_| r.f() < 0.7).collect();
+            ed.fillet_corners(&on, 5.0).is_ok()
+        }
+        _ => {
+            let on: Vec<_> = p.iter().copied().filter(|_| r.f() < 0.7).collect();
+            ed.chamfer_corners(&on, 5.0, 5.0).is_ok()
+        }
+    };
+    if !ok || ed.doc == before {
+        return;
+    }
+    let case = format!("seed {seed}, curved {curved}, operation {op}");
+    for c in ed.doc.array(id).map_or(&[][..], |a| a.layout.path()) {
+        let s = ed.doc.shape(*c).unwrap();
+        let end = crate::combine::end_of(&s);
+        let [from, middle, to] = [0.0, 0.5, 1.0].map(|f| s.point_at(end * f));
+        // (An arc or cut on a corner is no longer than it takes off both sides.)
+        let rounds = op > 3 && from.distance(to) < 10.0;
+        let on = |s: &Shape| drift_geom::nearest_point(s, middle).distance(middle) < 1e-3;
+        assert!(
+            rounds || was.iter().any(on),
+            "{case}: {s:?} isn't the path's"
+        );
+        assert_ne!(*c, src, "{case}: the source is in the path");
+    }
+    opens_as_it_is(&ed);
+    let after = ed.doc.clone();
+    ed.undo();
+    assert!(ed.doc == before, "{case}: undone");
+    ed.redo();
+    assert!(ed.doc == after, "{case}: done again");
+}

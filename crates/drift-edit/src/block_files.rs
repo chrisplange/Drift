@@ -880,6 +880,8 @@ impl Editor {
             self.doc.set_custom_patterns(patterns);
         }
         let id = self.doc.add_block(block);
+        // (A file holds no category: a block of the library's is known by its name.)
+        crate::library::kinds::classify(&mut self.doc, id);
         if !self.commit(label) {
             return Err(self
                 .out

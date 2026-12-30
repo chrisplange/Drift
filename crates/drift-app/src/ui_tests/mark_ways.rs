@@ -244,3 +244,47 @@ fn mark_ways_for_review() {
         save_png(&format!("drift_mark_ways_{}.png", style.key()), &mut h);
     }
 }
+
+#[test]
+fn a_picked_elevation_mark_shows_where_it_is_taken_and_how_far_it_sees() {
+    let mark = Annotation::Elevation {
+        set: Default::default(),
+        at: V(0.0, 0.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: Vec::new(),
+    };
+    let Some((mut h, id)) = picked(mark) else {
+        return;
+    };
+    // One way, so one indicator line through the mark and one view range line in front.
+    let sights = h.state().picked_sights();
+    assert_eq!(sights.len(), 1);
+    let sight = sights[0];
+    assert!(sight.at[0].y.abs() < 1e-9 && sight.at[1].y.abs() < 1e-9);
+    assert!(sight.at[0].x < 0.0 && sight.at[1].x > 0.0);
+    assert!(sight.far[0].y > 0.0 && (sight.far[0].y - sight.far[1].y).abs() < 1e-9);
+    // Looking a second way, it shows both.
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut two = ed.doc.annotation(id).expect("the mark").clone();
+    if let Annotation::Elevation { more, .. } = &mut two {
+        more.push(drift_core::Arm {
+            angle: 0.0,
+            label: "2".into(),
+            sheet: String::new(),
+            view: None,
+            port: None,
+        });
+    }
+    ed.doc.begin();
+    ed.doc.set_annotation(id, two).unwrap();
+    ed.commit("Ways");
+    h.run();
+    assert_eq!(h.state().picked_sights().len(), 2);
+    // Not picked, nothing shows.
+    h.state_mut().drawing.editor.selected_annotation = None;
+    h.run();
+    assert!(h.state().picked_sights().is_empty());
+}

@@ -79,6 +79,9 @@ pub mod model_marks;
 mod model_marks_tests;
 #[cfg(test)]
 mod model_section_tests;
+pub mod model_sights;
+#[cfg(test)]
+mod model_sights_tests;
 pub mod model_views;
 #[cfg(test)]
 mod model_views_tests;
@@ -100,6 +103,7 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod picks_at;
 pub mod point_angles;
 pub mod prefs;
 pub mod rooms;

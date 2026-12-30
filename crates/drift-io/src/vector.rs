@@ -19,6 +19,7 @@ use std::f64::consts::{PI, TAU};
 use drift_core::tolerance;
 use drift_core::{DVec2, LineType, LineWeight, Rgb, Shape, TextAlign};
 
+use crate::ai_swatches::Swatch;
 use crate::clip::{FillRule, winding_rings};
 use crate::dxf_import::{DxfEntity, DxfHatch, DxfImport, DxfLayer, DxfText};
 
@@ -86,6 +87,9 @@ pub struct Painted {
     pub subpaths: Vec<Subpath>,
     pub stroke: Option<Stroke>,
     pub fill: Option<Rgb>,
+    /// The pattern swatch it is filled with (Illustrator's; paper mm): `fill` stands in for it
+    /// where it isn't one of Drift's patterns.
+    pub swatch: Option<Box<Swatch>>,
     /// Which of its subpaths are holes in the fill.
     pub fill_rule: FillRule,
     /// How opaque the fill is, 0–1.
@@ -286,6 +290,12 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
                     layer: p.layer.clone(),
                     loops,
                     solid: true,
+                    swatch: p.swatch.clone().map(|mut s| {
+                        s.scale_by(k);
+                        // (Line weights stay as on paper.)
+                        s.width = s.width.map(|w| w / k);
+                        s
+                    }),
                     pattern: "SOLID".into(),
                     scale: 1.0,
                     angle: 0.0,
@@ -700,7 +710,7 @@ fn scale_subpath(s: &Subpath, k: f64) -> Subpath {
 }
 
 /// A stroke's width as a line weight: the nearest AutoCAD weight, as from DXF and DWG.
-fn weight_of(width: f64) -> LineWeight {
+pub(crate) fn weight_of(width: f64) -> LineWeight {
     LineWeight::nearest_cad(width)
 }
 
@@ -1085,6 +1095,7 @@ mod tests {
                 dashes: vec![2.0, 1.0],
             }),
             fill: Some(Rgb([0, 0, 255])),
+            swatch: None,
             fill_rule: FillRule::EvenOdd,
             fill_opacity: 1.0,
         });
@@ -1179,6 +1190,7 @@ mod tests {
                     dashes: Vec::new(),
                 }),
                 fill: None,
+                swatch: None,
                 fill_rule: FillRule::EvenOdd,
                 fill_opacity: 1.0,
             });

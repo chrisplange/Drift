@@ -33,8 +33,26 @@ pub(crate) struct PickMemo {
     meetings: Option<std::rc::Rc<[Meeting]>>,
     evenable: Option<bool>,
     curves_shown: Option<Option<drift_edit::parametric::PickedShown>>,
+    /// The layers they are all on, points' too ([`PickMemo::layers`]).
+    layers: Option<std::rc::Rc<std::collections::BTreeSet<drift_core::LayerId>>>,
     /// How many times it was emptied (tests).
     made: usize,
+    /// How sure this pass is that the picks are those it was made for.
+    sure: Sure,
+}
+
+/// Whether a [`PickMemo`]'s picks need comparing with the drawing's again. Comparing tens of
+/// thousands takes 3 ms, and the panels ask some 16 times a pass (#253).
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Sure {
+    /// Something may pick between two questions: compared at each.
+    #[default]
+    Never,
+    /// The panels are being shown, and nothing in this pass's input picks in them: compared at
+    /// the next question.
+    NotYet,
+    /// ...and so not again until [`PickMemo::panels_done`].
+    Now,
 }
 
 /// What a [`PickMemo`] was made for.
@@ -83,10 +101,16 @@ impl PickMemo {
     /// Itself for `ed`'s picks and make-up: emptied if either changed. (Compared where they
     /// are: copying tens of thousands of picks every frame would cost what it saves.)
     fn for_picks(&mut self, ed: &Editor) -> &mut Self {
+        let sure = self.sure == Sure::Now;
         let current = self.key.as_ref().is_some_and(|k| {
+            debug_assert!(
+                !sure || k.selection == ed.selection,
+                "picks changed between the panels of a pass whose input picks nothing"
+            );
             k.lineage == ed.doc.lineage()
                 && k.make_up == ed.doc.make_up()
-                && k.selection == ed.selection
+                && k.selection.len() == ed.selection.len()
+                && (sure || k.selection == ed.selection)
                 && k.midpoints == ed.selected_midpoints
                 && k.segs == ed.picked_segs()
                 && k.once == ed.once_key()
@@ -94,6 +118,7 @@ impl PickMemo {
         if !current {
             *self = Self {
                 made: self.made + 1,
+                sure: self.sure,
                 key: Some(PickKey {
                     lineage: ed.doc.lineage(),
                     make_up: ed.doc.make_up(),
@@ -105,7 +130,35 @@ impl PickMemo {
                 ..Default::default()
             };
         }
+        if self.sure == Sure::NotYet {
+            self.sure = Sure::Now;
+        }
         self
+    }
+
+    /// The panels are about to be shown. `quiet`: this pass's input (the pointer moving, a
+    /// wheel) picks nothing in them, so they compare the picks once.
+    pub(crate) fn panels_begin(&mut self, quiet: bool) {
+        self.sure = if quiet { Sure::NotYet } else { Sure::Never };
+    }
+
+    /// The canvas is next, where a tool picks as the pointer moves.
+    pub(crate) fn panels_done(&mut self) {
+        self.sure = Sure::Never;
+    }
+
+    /// The layers the picked curves and points are on.
+    pub(crate) fn layers(
+        &mut self,
+        ed: &Editor,
+    ) -> std::rc::Rc<std::collections::BTreeSet<drift_core::LayerId>> {
+        let layers = self
+            .for_picks(ed)
+            .layers
+            .get_or_insert_with(|| picked_layers(ed).into())
+            .clone();
+        debug_assert_eq!(*layers, picked_layers(ed), "the layers picked on, kept");
+        layers
     }
 
     /// The relations offered for the picks, by name (see [`Editor::relation_options`]; what
@@ -249,6 +302,13 @@ impl PickMemo {
         debug_assert_eq!(shown, ed.picked_shown_when(), "when the picks show, kept");
         shown
     }
+}
+
+pub(crate) fn picked_layers(ed: &Editor) -> std::collections::BTreeSet<drift_core::LayerId> {
+    ed.selection
+        .iter()
+        .filter_map(|id| ed.doc.get(*id).map(|e| e.layer))
+        .collect()
 }
 
 pub(crate) fn picked_curves(ed: &Editor) -> Vec<drift_core::EntityId> {
@@ -710,6 +770,68 @@ const MENU_ELSEWHERE: [Command; 1] = [Command::Tool(drift_edit::tools::ToolKind:
 /// Detach offset belongs with Offset.
 const KEEP_WITH_PREVIOUS: [Command; 1] = [Command::DetachOffset];
 
+/// Annotate's "Tag all": a tag for each thing of one kind that a view shows.
+const TAG_MENU: [Command; 7] = {
+    use drift_edit::tags::TagKind as K;
+    [
+        Command::TagAll(K::Doors),
+        Command::TagAll(K::Windows),
+        Command::TagAll(K::Openings),
+        Command::TagAll(K::Blocks),
+        Command::TagAll(K::Walls),
+        Command::TagAll(K::Fills),
+        Command::TagAll(K::Rooms),
+    ]
+};
+
+/// Annotate's "Edit dimensions": what changes dimensions already drawn.
+const DIMENSION_MENU: [Command; 7] = [
+    Command::AlignDimensions,
+    Command::SpaceDimensions,
+    Command::SelectDimensionChain,
+    Command::AddChainPoint,
+    Command::RemoveChainPoint,
+    Command::OtherAngle,
+    Command::ChainEq,
+];
+
+/// Draw's "Tables": lists and schedules on a sheet's paper.
+const TABLE_MENU: [Command; 7] = {
+    use drift_core::TableSource as T;
+    [
+        Command::SheetTable(T::Sheets),
+        Command::SheetTable(T::Revisions),
+        Command::SheetTable(T::Views),
+        Command::SheetTable(T::Openings),
+        Command::SheetTable(T::Blocks),
+        Command::SheetTable(T::Areas),
+        Command::SheetTable(T::Typed),
+    ]
+};
+
+/// Draw's "Legends".
+const LEGEND_MENU: [Command; 5] = {
+    use drift_core::TableSource as T;
+    [
+        Command::SheetTable(T::Keynotes),
+        Command::SheetTable(T::Patterns),
+        Command::SheetTable(T::LineTypes),
+        Command::SheetTable(T::Layers),
+        Command::SheetTable(T::BlockTypes),
+    ]
+};
+
+/// The submenus of the category menus, so each menu fits a laptop's height.
+const SUBMENUS: [(&str, &[Command]); 6] = [
+    // Joining points is one submenu in Modify, and so is combining closed shapes.
+    ("Combine", &app::combine_ui::MENU),
+    ("Join", &JOIN_MENU),
+    ("Edit dimensions", &DIMENSION_MENU),
+    ("Tag all", &TAG_MENU),
+    ("Tables", &TABLE_MENU),
+    ("Legends", &LEGEND_MENU),
+];
+
 /// Modify's Join submenu: the commands that make points one.
 const JOIN_MENU: [Command; 3] = [
     Command::JoinCorners,
@@ -922,13 +1044,57 @@ impl DriftApp {
         }
     }
 
+    /// Whether a sheet is what's on the canvas (not the model, nor a view entered on a
+    /// sheet, where the model's tools are).
+    fn menus_for_sheet(&self) -> bool {
+        self.drawing.view.sheet_preview && self.current_sheet().is_some()
+    }
+
+    /// Whether the top bar's menus have `command` on this canvas.
+    fn menu_has(&self, command: Command) -> bool {
+        commands::spec(command)
+            .is_some_and(|s| !s.when.hidden() && s.on_canvas(self.menus_for_sheet()))
+    }
+
+    /// [`DriftApp::command_items`] in the top bar: without what can't work on this canvas,
+    /// nor a second separator where a whole group went.
+    fn bar_items(&mut self, ui: &mut egui::Ui, items: &[Option<Command>]) {
+        let mut ruled = false;
+        for item in items {
+            match item {
+                Some(command) => {
+                    if self.menu_has(*command) {
+                        self.command_item(ui, *command);
+                        ruled = false;
+                    }
+                }
+                None => {
+                    if !ruled {
+                        ui.separator();
+                    }
+                    ruled = true;
+                }
+            }
+        }
+    }
+
+    /// Whether a category's menu has anything on this canvas.
+    fn category_has_items(&self, category: Category) -> bool {
+        commands::registry().iter().any(|s| {
+            s.category == category
+                && !MENU_ELSEWHERE.contains(&s.command)
+                && self.menu_has(s.command)
+        })
+    }
+
     /// A category's commands as a menu, in the registry's order (the rail's), with
-    /// separators round the rail's families.
+    /// separators round the rail's families: those that can work on this canvas.
     pub(crate) fn category_menu(&mut self, ui: &mut egui::Ui, category: Category) {
         let breaks = commands::menu_breaks(category);
-        // A break on a command shown elsewhere moves to the next one shown.
+        // A break on a command not shown here moves to the next one shown.
         let mut pending = false;
         let mut first = true;
+        let mut opened: Vec<&str> = Vec::new();
         for spec in commands::registry()
             .iter()
             .filter(|s| s.category == category)
@@ -937,36 +1103,33 @@ impl DriftApp {
             let parts = breaks.contains(&spec.command)
                 && !KEEP_WITH_PREVIOUS.contains(&spec.command)
                 || spec.command == Command::ArrangeViews(true);
-            if MENU_ELSEWHERE.contains(&spec.command) {
+            let sub = SUBMENUS.iter().find(|(_, m)| m.contains(&spec.command));
+            if MENU_ELSEWHERE.contains(&spec.command)
+                || !self.menu_has(spec.command)
+                || sub.is_some_and(|(name, _)| opened.contains(name))
+            {
                 pending |= parts;
                 continue;
             }
+            // (A sheet's Draw menu has one tool of most families: one rule, before its
+            // tables and legends.)
+            let parts = if category == Category::Draw && self.menus_for_sheet() {
+                pending = false;
+                spec.command == TABLE_MENU[0]
+            } else {
+                parts
+            };
             if (parts || pending) && !first {
                 ui.separator();
             }
             pending = false;
             first = false;
-            // Joining points is one submenu in Modify, so the menu fits a laptop's height.
-            if JOIN_MENU.contains(&spec.command) {
-                if spec.command == JOIN_MENU[0] {
-                    ui.menu_button("Join", |ui| {
-                        for c in JOIN_MENU {
-                            self.command_item(ui, c);
-                        }
-                    });
-                }
-                continue;
-            }
-            // So is combining closed shapes.
-            let combine = app::combine_ui::MENU;
-            if combine.contains(&spec.command) {
-                if spec.command == combine[0] {
-                    ui.menu_button("Combine", |ui| {
-                        for c in combine {
-                            self.command_item(ui, c);
-                        }
-                    });
-                }
+            if let Some((name, members)) = sub {
+                opened.push(name);
+                ui.menu_button(*name, |ui| {
+                    let items: Vec<_> = members.iter().copied().map(Some).collect();
+                    self.bar_items(ui, &items);
+                });
                 continue;
             }
             self.command_item(ui, spec.command);
@@ -1189,7 +1352,7 @@ impl DriftApp {
     fn menus(&mut self, ui: &mut egui::Ui) {
         use Command as C;
         ui.menu_button("File", |ui| {
-            self.command_items(ui, &[Some(C::New), Some(C::Open)]);
+            self.bar_items(ui, &[Some(C::New), Some(C::Open)]);
             ui.menu_button("Open recent", |ui| {
                 if self.recent.is_empty() {
                     ui.label(egui::RichText::new("No recent sketches").weak());
@@ -1217,7 +1380,7 @@ impl DriftApp {
                     ui.close();
                 }
             });
-            self.command_items(
+            self.bar_items(
                 ui,
                 &[
                     Some(C::OpenExample),
@@ -1239,10 +1402,10 @@ impl DriftApp {
             );
             // (An experiment's: the menu has it once that is on, the palette says how.)
             if self.model_views {
-                self.command_items(ui, &[Some(C::UpdateModelViews)]);
+                self.bar_items(ui, &[Some(C::UpdateModelViews)]);
             }
             ui.menu_button("Export", |ui| {
-                self.command_items(
+                self.bar_items(
                     ui,
                     &[
                         Some(C::ExportPdf),
@@ -1258,8 +1421,13 @@ impl DriftApp {
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
+                theme::checkbox(ui, &mut self.ai_swatches, "Hatches as Illustrator patterns")
+                    .on_hover_text(
+                        "Each hatch in an Illustrator file is one shape filled with a pattern \
+                         swatch named after its pattern. Off: loose lines",
+                    );
                 ui.separator();
-                self.command_items(
+                self.bar_items(
                     ui,
                     &[
                         Some(C::OpenInBlender),
@@ -1272,7 +1440,7 @@ impl DriftApp {
             self.command_item(ui, C::Print);
         });
         ui.menu_button("Edit", |ui| {
-            self.command_items(
+            self.bar_items(
                 ui,
                 &[
                     Some(C::Undo),
@@ -1308,35 +1476,48 @@ impl DriftApp {
                 C::ZoomToSelection,
                 C::ZoomPrintSize,
             ] {
-                self.checked_menu_item(ui, command);
+                if self.menu_has(command) {
+                    self.checked_menu_item(ui, command);
+                }
             }
             ui.separator();
-            self.command_item(ui, C::Toggle(ViewFlag::Grid));
-            self.grid_menu(ui);
-            self.command_items(
-                ui,
-                &[
-                    Some(C::Toggle(ViewFlag::Snap)),
-                    Some(C::Toggle(ViewFlag::Axes)),
-                    None,
-                    Some(C::Toggle(ViewFlag::Thin)),
-                    Some(C::Toggle(ViewFlag::Status)),
-                    Some(C::Toggle(ViewFlag::Endpoints)),
-                    Some(C::Toggle(ViewFlag::Free)),
-                    Some(C::Toggle(ViewFlag::Combs)),
-                ],
-            );
-            self.relations_menu(ui);
-            self.command_items(
-                ui,
-                &[
-                    None,
-                    Some(C::Toggle(ViewFlag::Dimensions)),
-                    Some(C::Toggle(ViewFlag::Hidden)),
-                    Some(C::Toggle(ViewFlag::Crops)),
-                    Some(C::Toggle(ViewFlag::SheetGuides)),
-                ],
-            );
+            // (The canvas's own switches: none of them shows anything on a sheet, whose
+            // guide lines are its only one, with what is hidden.)
+            if self.menus_for_sheet() {
+                self.bar_items(
+                    ui,
+                    &[
+                        Some(C::Toggle(ViewFlag::Hidden)),
+                        Some(C::Toggle(ViewFlag::SheetGuides)),
+                    ],
+                );
+            } else {
+                self.command_item(ui, C::Toggle(ViewFlag::Grid));
+                self.grid_menu(ui);
+                self.bar_items(
+                    ui,
+                    &[
+                        Some(C::Toggle(ViewFlag::Snap)),
+                        Some(C::Toggle(ViewFlag::Axes)),
+                        None,
+                        Some(C::Toggle(ViewFlag::Thin)),
+                        Some(C::Toggle(ViewFlag::Status)),
+                        Some(C::Toggle(ViewFlag::Endpoints)),
+                        Some(C::Toggle(ViewFlag::Free)),
+                        Some(C::Toggle(ViewFlag::Combs)),
+                    ],
+                );
+                self.relations_menu(ui);
+                self.bar_items(
+                    ui,
+                    &[
+                        None,
+                        Some(C::Toggle(ViewFlag::Dimensions)),
+                        Some(C::Toggle(ViewFlag::Hidden)),
+                        Some(C::Toggle(ViewFlag::Crops)),
+                    ],
+                );
+            }
             ui.separator();
             self.checked_menu_item(ui, C::Palette);
             let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));
@@ -1352,18 +1533,27 @@ impl DriftApp {
                 }
             });
         });
-        for category in [Category::Draw, Category::Build] {
-            ui.menu_button(category.label(), |ui| self.category_menu(ui, category));
+        for category in [Category::Draw, Category::Build, Category::Modify] {
+            // (Its name stays in the bar with nothing under it, greyed: the others
+            // don't move as the canvas changes.)
+            if !self.category_has_items(category) {
+                ui.add_enabled(false, egui::Button::new(category.label()))
+                    .on_disabled_hover_text(crate::commands::When::Model.reason());
+                continue;
+            }
+            ui.menu_button(category.label(), |ui| {
+                self.category_menu(ui, category);
+                // What changes the geometry itself; construction is what curves are,
+                // with Join.
+                if category == Category::Modify {
+                    self.bar_items(ui, &[Some(C::Construction)]);
+                }
+            });
         }
-        ui.menu_button("Modify", |ui| {
-            // What changes the geometry itself; construction is what curves are, with Join.
-            self.category_menu(ui, Category::Modify);
-            self.command_item(ui, C::Construction);
-        });
         // Grouping, blocks and stacking order: what is done with whole objects
         // (Illustrator's Object menu).
         ui.menu_button("Object", |ui| {
-            self.command_items(
+            self.bar_items(
                 ui,
                 &[
                     Some(C::Group),
@@ -1385,13 +1575,16 @@ impl DriftApp {
                 ],
             );
             ui.menu_button("Arrange", |ui| self.category_menu(ui, Category::Arrange));
-            ui.menu_button("Distribute", |ui| self.distribute_items(ui));
-            self.sheet_align_menus(ui);
+            if self.menus_for_sheet() {
+                self.sheet_align_menus(ui);
+            } else {
+                ui.menu_button("Distribute", |ui| self.distribute_items(ui));
+            }
         });
         ui.menu_button("Annotate", |ui| self.category_menu(ui, Category::Annotate));
         // What looks at the drawing and adds nothing to it (Fusion's Inspect).
         ui.menu_button("Inspect", |ui| {
-            self.command_items(
+            self.bar_items(
                 ui,
                 &[
                     Some(C::Tool(drift_edit::tools::ToolKind::Measure)),
@@ -1400,7 +1593,7 @@ impl DriftApp {
             );
         });
         ui.menu_button("Help", |ui| {
-            self.command_items(
+            self.bar_items(
                 ui,
                 &[
                     Some(C::UserGuide),
@@ -3154,6 +3347,32 @@ mod pick_memo_tests {
             ed.picked_shown_when(),
             "{step}: {what}"
         );
+    }
+
+    /// The picks are compared once between the panels of a quiet pass, and each time they are
+    /// asked about anywhere else: before the panels, on the canvas, in a pass with a click.
+    #[test]
+    fn picks_are_taken_as_sure_only_between_the_panels() {
+        let mut doc = Document::new();
+        let points = [0.0, 5.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let line = doc.add_line(points[0], points[1]).unwrap();
+        let mut ed = Editor::new(doc);
+        let mut memo = PickMemo::default();
+        for quiet in [true, false] {
+            ed.selection = [line].into();
+            memo.panels_begin(quiet);
+            assert_eq!(memo.curves(&ed).len(), 1);
+            assert!((memo.sure == Sure::Now) == quiet);
+            memo.panels_done();
+            ed.selection = points.into();
+            assert_eq!(memo.curves(&ed).len(), 0, "picked on the canvas");
+            assert!(memo.sure == Sure::Never);
+        }
+        // (Emptied for other picks, it is still as sure as it was.)
+        memo.panels_begin(true);
+        ed.selection = [line].into();
+        assert_eq!(memo.curves(&ed).len(), 1);
+        assert!(memo.sure == Sure::Now);
     }
 
     #[test]

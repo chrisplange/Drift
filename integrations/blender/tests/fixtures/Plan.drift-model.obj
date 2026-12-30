@@ -2,6 +2,7 @@
 # source: Plan.drift
 # unit: m
 # up: Z
+# own: ["101 Kitchen", "102 Bedroom", "103 Studio", "D01", "D01 floor", "D02", "D02 floor", "D03", "D03 floor", "O01 floor", "Store", "W01", "W02", "Walls", "Walls.001", "Walls.002", "Walls.003"]
 o 101 Kitchen
 v 0.1 3.9 0
 v 0.1 0.1 0

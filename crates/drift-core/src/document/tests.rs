@@ -733,6 +733,33 @@ mod editing {
     }
 
     #[test]
+    fn an_edit_that_only_moves_is_told_from_one_that_does_more() {
+        let mut doc = Document::new();
+        let [a, b, c] = [0.0, 10.0, 20.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let l = doc.add_line(a, b).unwrap();
+        let circle = doc.add_circle(c, 2.0).unwrap();
+        let mut only = |edit: &dyn Fn(&mut Document)| {
+            doc.begin();
+            doc.set_point(a, DVec2::new(1.0, 1.0)).unwrap();
+            doc.set_radius(circle, 3.0).unwrap();
+            edit(&mut doc);
+            let only = doc.only_moved_in_transaction();
+            doc.rollback();
+            only
+        };
+        assert!(only(&|_| ()));
+        assert!(!only(&|d| d.delete([l])));
+        assert!(!only(&|d| {
+            d.add_point(DVec2::ZERO);
+        }));
+        assert!(!only(&|d| {
+            d.add_constraint(Constraint::Horizontal { line: l })
+                .unwrap();
+        }));
+        assert!(!doc.only_moved_in_transaction(), "no edit is open");
+    }
+
+    #[test]
     fn the_make_up_changes_as_the_structure_does_but_not_with_fills() {
         let mut doc = Document::new();
         let (_, l) = square(&mut doc);
@@ -1300,6 +1327,13 @@ mod reopened {
 
     /// Whatever every journal query says of `doc` now.
     fn queries(doc: &Document) -> String {
+        let touched = doc.entities_touched_in_transaction().into_iter();
+        let before: Vec<_> = touched
+            .map(|id| (id, doc.entity_before_transaction(id)))
+            .collect();
+        let in_one = doc.entities_before_in_transaction().into_iter();
+        let in_one: Vec<_> = in_one.map(|(id, e)| (id, e.copied())).collect();
+        assert_eq!(in_one, before, "every entity's before in one pass");
         let mut out = format!(
             "touched {:?}\ncreated {:?}\nwalls/paths {:?}\nopenings {:?}\noffsets {:?}\ninstances {:?}\ntexts {:?}\n",
             doc.entities_touched_in_transaction(),

@@ -56,8 +56,8 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim angle a to b at p = 60°    (points: about p, counter-clockwise from a to b, up to 360°) | dim x ref
   dim plan [south east north west]   |   dim bed    (a floor plan's rows of dimensions outside it: openings, walls, overall; and a room's clear width and depth inside it. Prefer these to dimensioning a plan's walls one by one)
   label bed \"BEDROOM 1\" [centred]    (a room's goes where it covers nothing, near the middle, once all else is drawn: don't work out a place for it with `text`)
-  text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
-  hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
+  text \"N\" at 0,12 m [align centre] [angle 90] [font \"Gotham\"] [bold] [italic]    (sized for the drawing's scale; `height 250` only for a size of its own; the texts made come back as `texts`, with their ids and the box each takes up)
+  hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid. A shape is filled whole, every closed area inside its outline, and opaque unless `opacity` says otherwise)
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
   block chair of seat, back [base seat.start]    (Make block: the shapes become block `chair` and a copy, `chair.copy`, takes their place; the shapes' names are gone. Shapes with relations or dims among them make a parametric block: it keeps them and the variables their dims use, so `let W = 600 mm` then `dim top.south = W` before `block` makes W a value each copy can have its own of)
@@ -275,6 +275,7 @@ fn run_at(
     size: &mut Option<drift_core::Bounds>,
 ) -> ToolOutput {
     let before = s.editor.history.recorded();
+    let was = s.point_places();
     s.to_write = Some(Vec::new());
     let result = {
         let new = blank(&s.editor.doc);
@@ -321,6 +322,9 @@ fn run_at(
                 "plain_numbers_in": r.unit().symbol(),
                 "scale": r.scale_label(),
             });
+            if !r.texts.is_empty() {
+                v["texts"] = json!(r.texts);
+            }
             if let Some(line) = wants_scale(statements, annotates) {
                 if scale.is_some() {
                     r.note(line, format!(
@@ -390,6 +394,12 @@ fn run_at(
                 v["sketch"] = status;
             } else {
                 v["sketch"] = s.status();
+                if let Some(by) = s.shifted_whole(&was) {
+                    v["sketch_moved"] = json!({
+                        "by": [by.x, by.y],
+                        "note": "nothing pins the sketch in place, and the script moved what was already drawn, all together, by that much (mm): fix a point (`fixed`, or add_relations fix) to keep it where it is, or undo",
+                    });
+                }
             }
             let mut image = None;
             if render && !check {

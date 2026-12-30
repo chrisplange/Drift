@@ -18,7 +18,15 @@ impl Document {
             .map(|(id, _)| *id)
     }
 
+    /// `block` as the drawing keeps it: of one of its own categories, or of none (a block
+    /// from another drawing comes by [`bring_category`](Self::bring_category)).
+    fn kept_block(&self, mut block: Block) -> Block {
+        block.category = block.category.filter(|c| self.category(*c).is_some());
+        block
+    }
+
     pub fn add_block(&mut self, block: Block) -> BlockId {
+        let block = self.kept_block(block);
         let id = BlockId(self.next_drafting());
         self.touch_key(Key::Block(id));
         self.blocks.insert(id, block);
@@ -28,6 +36,7 @@ impl Document {
 
     /// Insert a block with a known id (loading a file).
     pub fn insert_block(&mut self, id: BlockId, block: Block) {
+        let block = self.kept_block(block);
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Block(id));
         self.blocks.insert(id, block);
@@ -36,6 +45,7 @@ impl Document {
 
     /// Change a block's definition: every copy updates.
     pub fn set_block(&mut self, id: BlockId, block: Block) {
+        let block = self.kept_block(block);
         if self.blocks.get(&id).is_some_and(|b| *b != block) {
             // (A type that goes takes what legends say of it along: the next one made can have its
             // number.)

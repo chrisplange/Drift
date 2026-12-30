@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 4b76b2ae5d9456dfc6603e3b12a09e98db0646e203f7fad3701328a9fb26e229 # shrinks to a = [Line { a: DVec2(-10.000000252651244, 9.999999032442586), b: DVec2(-5.000000252651245, 9.999999032442586) }, Line { a: DVec2(-5.000000252651245, 9.999999032442586), b: DVec2(-5.000000252651245, 14.999999032442586) }, Line { a: DVec2(-5.000000252651245, 14.999999032442586), b: DVec2(-10.000000252651244, 14.999999032442586) }, Line { a: DVec2(-10.000000252651244, 14.999999032442586), b: DVec2(-10.000000252651244, 9.999999032442586) }], b = [Circle { center: DVec2(0.0, 0.0), radius: 2.0 }], c = [Circle { center: DVec2(-10.000000700297928, 7.138506922485158e-7), radius: 10.0 }]
+cc 58578d6751940cb95473a2d1a3c565c8e1d02342d073b69affbdbd776395d2c4 # a circle touched at two points in one place: see a_circle_touched_at_two_points_in_one_place

@@ -108,8 +108,8 @@ impl Editor {
             ..Default::default()
         };
         let held = self.held_shapes(&dragged.iter().map(|p| p.entity()).collect());
-        let report = drift_solver::solve(&mut self.doc, &options);
-        self.keep_held_shapes(&held);
+        let mut report = drift_solver::solve(&mut self.doc, &options);
+        self.keep_held_shapes(&held, &mut report);
         report
     }
 
@@ -788,6 +788,143 @@ impl Editor {
         (!report.converged
             && (report.unwritten || self.new_conflict_named(report) || self.newly_failing(report)))
             || self.left_a_gap_unmet()
+            || self.left_a_wall_no_room()
+    }
+
+    /// Whether the edit leaves a curved wall that was there before it no room for a size on it:
+    /// its inner face at or through its centre where a driving radius, diameter or gap names
+    /// its centreline or a face of it, or a radius typed for a face that would put the
+    /// centreline there. The wall can't be made then: it was left drawn as before with the new
+    /// size on it (the late review of #860). A wall that had no room before the edit is the
+    /// drawing's, and so is a copy of one: neither blocks anything (the review of #1030).
+    fn left_a_wall_no_room(&self) -> bool {
+        if !self.doc.has_walls() {
+            return false;
+        }
+        // The radii this edit typed (or took off a reference): the rest ask nothing new of a
+        // wall whose record stays.
+        let typed: HashSet<ConstraintId> = (self.doc.constraints_touched_in_transaction())
+            .into_iter()
+            .filter(|c| self.radius_asked(*c).is_some())
+            .collect();
+        self.doc.walls().any(|(id, wall)| {
+            let Some(path) = self.doc.path(wall.centre) else {
+                return false;
+            };
+            let arc = |c: EntityId| {
+                let arc = matches!(
+                    self.doc.get(c).map(|e| e.kind),
+                    Some(EntityKind::Arc { .. })
+                );
+                arc.then(|| drift_solver::radius_of(&self.doc, c)).flatten()
+            };
+            // (Hardly ever: no arc is as tight as its wall is thick.)
+            let tight = (path.curves.iter())
+                .any(|c| arc(*c).is_some_and(|r| r <= wall.thickness * (1.0 + 1e-6)));
+            let was = self.doc.wall_before_transaction(id);
+            let Some(was) =
+                was.filter(|w| tight || !typed.is_empty() || w.offsets() != wall.offsets())
+            else {
+                return false;
+            };
+            if !tight && !path.curves.iter().any(|c| arc(*c).is_some()) {
+                return false;
+            }
+            let Ok((segs, ..)) = drift_geom::walls::regen::centreline(&self.doc, wall) else {
+                return false;
+            };
+            let thicker = was.offsets() != wall.offsets();
+            path.curves
+                .iter()
+                .zip(&segs)
+                .enumerate()
+                .any(|(k, (&arc, seg))| {
+                    let drift_geom::walls::Seg::Arc { radius, ccw, .. } = *seg else {
+                        return false;
+                    };
+                    // How much larger than the centreline's a face's radius is. (Turning left,
+                    // counter-clockwise, the left face is towards the centre.)
+                    let larger = |w: &drift_core::Wall, left: bool| {
+                        let (l, r) = w.offsets();
+                        let o = if left { l } else { r };
+                        if ccw { -o } else { o }
+                    };
+                    // (Past what a solve leaves over: a size for no room at all can land a hair
+                    // inside it.)
+                    let room = |w: &drift_core::Wall, radius: f64| {
+                        radius + larger(w, true).min(larger(w, false)) > 1e-6 * w.thickness.max(1.0)
+                    };
+                    let left_none = !room(wall, radius)
+                        && self.arc_radius_before(arc).is_some_and(|r| room(&was, r))
+                        && self.sized_on_wall(wall, k, arc);
+                    // A radius for a face is lowered to its centreline's: to nothing where that
+                    // is none, so the solve passes it over.
+                    let asked_none = || {
+                        (wall.made.curves.iter())
+                            .filter(|(key, _)| usize::from(key.seg) == k)
+                            .filter_map(|(key, face)| match key.part {
+                                drift_core::Part::Left => Some((true, *face)),
+                                drift_core::Part::Right => Some((false, *face)),
+                                _ => None,
+                            })
+                            .any(|(left, face)| {
+                                self.doc.constraints_on(face).any(|c| {
+                                    let Some(r) = self.radius_asked(c) else {
+                                        return false;
+                                    };
+                                    r - larger(wall, left) <= 0.0
+                                        && (typed.contains(&c) || r - larger(&was, left) > 0.0)
+                                })
+                            })
+                    };
+                    left_none || ((thicker || !typed.is_empty()) && asked_none())
+                })
+        })
+    }
+
+    /// The radius a driving radius or diameter asks for; None for any other constraint.
+    fn radius_asked(&self, id: ConstraintId) -> Option<f64> {
+        if self.doc.is_driven(id) {
+            return None;
+        }
+        match *self.doc.constraint(id)? {
+            Constraint::Radius { value, .. } => Some(value),
+            Constraint::Diameter { value, .. } => Some(value / 2.0),
+            _ => None,
+        }
+    }
+
+    /// An arc's radius as the open transaction began, if it was there.
+    fn arc_radius_before(&self, arc: EntityId) -> Option<f64> {
+        let at = |p| match self.doc.entity_before_transaction(p)?.kind {
+            EntityKind::Point(at) => Some(at),
+            _ => None,
+        };
+        match self.doc.entity_before_transaction(arc)?.kind {
+            EntityKind::Arc { center, start, .. } => Some(at(center)?.distance(at(start)?)),
+            _ => None,
+        }
+    }
+
+    /// Whether a driving radius, diameter or gap names centreline arc `arc`, segment `seg` of
+    /// `wall`, or a face made along it.
+    fn sized_on_wall(&self, wall: &drift_core::Wall, seg: usize, arc: EntityId) -> bool {
+        let faces = (wall.made.curves.iter())
+            .filter(|(key, _)| usize::from(key.seg) == seg)
+            .map(|(_, id)| *id);
+        std::iter::once(arc).chain(faces).any(|e| {
+            self.doc.constraints_on(e).any(|c| {
+                !self.doc.is_driven(c)
+                    && matches!(
+                        self.doc.constraint(c),
+                        Some(
+                            Constraint::Radius { .. }
+                                | Constraint::Diameter { .. }
+                                | Constraint::RadialGap { .. }
+                        )
+                    )
+            })
+        })
     }
 
     /// Whether a gap between circles isn't what it says: a solve that needs a circle's radius
@@ -894,6 +1031,7 @@ impl Editor {
         if self.areas.pending.is_some() && self.doc.in_transaction() {
             self.settle_before_open_edit();
         }
+        self.links_stayed = false;
         // (Free lines alone have nothing to solve: no relations, nothing pinned or round. Nor
         // has an edit of openings alone: it moves no geometry, so it mustn't solve whatever
         // an earlier edit left unmet and move walls and the openings in them.)
@@ -919,9 +1057,11 @@ impl Editor {
         self.explode_copies_in_block_edit();
         self.adopt_into_open_group();
         self.make_new_curves_construction();
-        // Joined ends shared a point after the solve: what driven dimensions measure moved.
-        // (Never an end relations hold: see `share_joined_points`.)
-        if self.follow_walls() {
+        // What driven dimensions measure moved: the walls' faces were made again after the
+        // solve (a gap read on them made driving held its size from before), and joined ends
+        // may have come to share a point. (Never an end relations hold: see
+        // `share_joined_points`.)
+        if self.follow_walls() || self.doc.has_walls() {
             self.refresh_driven();
         }
         // (After the walls: a cut or rounded centreline's new pieces are the wall's now.)
@@ -999,6 +1139,7 @@ impl Editor {
         // they are found on a thread, and the fills then follow in this edit's step.
         if self.defer_follow() {
             let tx = self.doc.commit(label);
+            let nothing = self.links_stayed && tx.is_empty();
             self.out.far_off = self.far_off_of(tx.entities());
             self.history.push(tx);
             self.areas.pending = Some(regions::PendingFollow {
@@ -1007,7 +1148,7 @@ impl Editor {
             });
             self.sync();
             self.tell_links(&was_broken, followed.held);
-            return true;
+            return !nothing;
         }
         self.follow_fills();
         self.settle_array_fills();
@@ -1020,12 +1161,14 @@ impl Editor {
             "{label}: a relation refers to geometry of the wrong kind: {:?}",
             drift_solver::invalid_constraints(&self.doc)
         );
+        // (All that was moved is back where it was: nothing was done.)
+        let nothing = self.links_stayed && tx.is_empty();
         self.out.far_off = self.far_off_of(tx.entities());
         self.history.push(tx);
         self.sync();
         self.tell_links(&was_broken, followed.held);
         self.check_caches();
-        true
+        !nothing
     }
 
     /// Update driven dimensions to the geometry's current measurements (inside a transaction).

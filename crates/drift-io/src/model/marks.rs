@@ -54,6 +54,8 @@ impl Model {
             file: file.name.clone(),
             hash: file.hash,
             relative,
+            camera: String::new(),
+            in_place: false,
             unit_mm,
             turn: Turn::NONE.axes(),
             middle: (lo + hi) * 0.5,

@@ -166,7 +166,7 @@ pub enum Prim {
         font: Option<drift_core::TextFont>,
     },
     /// A fill or hatch kept whole, for formats with hatches of their own (DXF and DWG
-    /// R2018): see [`HatchPrim`]. Only drawings made for them have these.
+    /// R2018, Illustrator): see [`HatchPrim`]. Only drawings made for them have these.
     Hatch(Box<HatchPrim>),
     /// A picture (#755): see [`PicturePrim`]. Formats without pictures leave it out.
     Picture(Box<PicturePrim>),
@@ -257,6 +257,9 @@ pub struct HatchPrim {
     pub opacity: f64,
     /// An opaque patch in the paper's colour, hiding what is beneath it.
     pub paper: bool,
+    /// Where a window cuts it its area is cut, for a format whose hatch is that area
+    /// (Illustrator); otherwise it is made its lines, and they are.
+    pub whole: bool,
 }
 
 /// A hatch drawn as a light solid fill (too dense to draw, or its pattern unknown) is this
@@ -363,6 +366,7 @@ impl HatchPrim {
             pattern,
             opacity: self.opacity,
             paper: self.paper,
+            whole: self.whole,
         }
     }
 }
@@ -1180,6 +1184,7 @@ mod tests {
             )),
             opacity: 1.0,
             paper: false,
+            whole: false,
         });
         assert_eq!(dense.len(), 1);
         assert!(matches!(dense[0].prim, Prim::Fill { .. }));
@@ -1190,6 +1195,7 @@ mod tests {
             pattern: None,
             opacity: 0.5,
             paper: false,
+            whole: false,
         });
         assert_eq!(half[0].pen.color, Rgb([128, 128, 128]));
     }

@@ -47,6 +47,8 @@ pub(crate) struct ModelFollow {
     time: Option<u64>,
     /// It, read.
     model: Option<(ModelFile, Arc<Model>)>,
+    /// What else it says: the cameras sent as views, and which of its objects are the drawing's.
+    extras: drift_io::model::Extras,
     /// What the marks ask for, as of a revision of the drawing: worked out once for each.
     behind: Option<(u64, u64, Option<Vec<MarkCut>>)>,
     /// What was offered and answered, or done by itself: undone, it isn't done again.
@@ -70,12 +72,14 @@ struct News {
     time: Option<u64>,
     /// Read, if it was written since it was last seen.
     read: Option<(ModelFile, Result<Model, String>)>,
+    extras: drift_io::model::Extras,
 }
 
 /// Look at the file, and read it if it was written since `seen`. (Off the interface's thread.)
 fn look(path: PathBuf, seen: Option<u64>, read: bool) -> News {
     let time = drift_platform::version::file_time(&path);
     let changed = read && time.is_some() && time != seen;
+    let mut extras = Default::default();
     let read = changed.then(|| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let bytes = match std::fs::metadata(&path) {
@@ -85,12 +89,18 @@ fn look(path: PathBuf, seen: Option<u64>, read: bool) -> News {
         match bytes {
             Ok(bytes) => {
                 let model = reading(|| Model::read_beside(&name, &bytes));
+                extras = drift_io::model::Extras::said(&bytes);
                 (ModelFile::new(&name, &bytes), model)
             }
             Err(e) => (ModelFile::new(&name, &[]), Err(e)),
         }
     });
-    News { path, time, read }
+    News {
+        path,
+        time,
+        read,
+        extras,
+    }
 }
 
 impl ModelFollow {
@@ -229,7 +239,10 @@ impl DriftApp {
                 let first = follow.model.is_none();
                 // (With marks and nothing to offer at them, it would seem not to have come.)
                 let why = self.drawing.editor.no_marks_to_draw();
-                if let Some(why) = why.filter(|_| first && has_marks) {
+                let ed = &self.drawing.editor;
+                let sights = ed.sights_behind(&model, &file, &news.extras);
+                follow.extras = news.extras;
+                if let Some(why) = why.filter(|_| first && has_marks && !sights) {
                     self.status_next = Some(nothing_to_draw(&file, &why));
                 }
                 follow.model = Some((file, Arc::new(model)));
@@ -260,7 +273,12 @@ impl DriftApp {
         if doc.in_transaction() {
             return None;
         }
-        let cuts = self.drawing.editor.marks_behind(hash);
+        let ed = &self.drawing.editor;
+        let follow = &self.drawing.model_follow;
+        // (With no mark to draw at, what its cameras see or was added in the plan may be.)
+        let sights = (follow.model.as_ref())
+            .is_some_and(|(file, model)| ed.sights_behind(model, file, &follow.extras));
+        let cuts = ed.marks_behind(hash).or_else(|| sights.then(Vec::new));
         self.drawing.model_follow.behind = Some((revision, hash, cuts.clone()));
         cuts
     }
@@ -362,8 +380,22 @@ impl DriftApp {
         };
         self.abort_operation();
         let views = self.drawing.editor.doc.views().count();
+        let extras = self.drawing.model_follow.extras.clone();
         let ed = &mut self.drawing.editor;
-        let done = reading(|| ed.update_at_marks(&model, &file));
+        // At the marks, where there is one to draw at; then what its cameras see, and what was
+        // added in the plan.
+        let at_marks = !offer.1.is_empty() || ed.doc.models().any(|(_, m)| m.at_marks());
+        let (done, sighted) = ed.as_one_step("Update 3D views", |ed| {
+            let done = reading(|| match at_marks {
+                true => ed.update_at_marks(&model, &file),
+                false => Ok(ModelReport::default()),
+            });
+            let sighted = match &done {
+                Ok(_) => reading(|| Ok(ed.update_sights(&model, &file, &extras))),
+                Err(_) => Ok(Default::default()),
+            };
+            (done, sighted.unwrap_or_default())
+        });
         let follow = &mut self.drawing.model_follow;
         follow.settled = Some(offer);
         follow.held.clear();
@@ -384,6 +416,10 @@ impl DriftApp {
                         file.name
                     ),
                 };
+                if !at_marks && !sighted.is_nothing() {
+                    said = format!("Drew from {}", file.name);
+                }
+                said.push_str(&super::model_ui::sights_said(&sighted));
                 if !report.lost.is_empty() {
                     let lost = report.lost.len();
                     said.push_str(&format!(". {lost} on them couldn't be kept"));
@@ -439,6 +475,7 @@ impl DriftApp {
                 let (title, said) = if first {
                     ("Sections and elevations from Blender", {
                         let views = match cuts.len() {
+                            0 => "what its cameras see, and what was added in the plan,".to_owned(),
                             1 => "a view at the drawing\u{2019}s mark".to_owned(),
                             n => format!("{n} views at the drawing\u{2019}s marks"),
                         };

@@ -1,12 +1,13 @@
 //! Parts of a mark that are dragged on their own on the canvas: a grid line's bubbles, set
-//! to one side on an elbow, the label of a level, coordinates or a slope, and the ends and
-//! corners of a section's cutting line.
+//! to one side on an elbow, the label of a level, coordinates or a slope, the ends and
+//! corners of a section's cutting line, and what an elevation mark sees.
 
 use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX, SPOT_REACH, SpotKind};
 use drift_edit::labels::line_ends;
 use eframe::egui::{self, PointerButton};
 
 use crate::annotations::AnnoSpace;
+use crate::app::mark_views::SightPart;
 use crate::notes::{Mark, NoteLayout, in_polygon};
 use crate::overlay::ScreenMap;
 use crate::*;
@@ -20,6 +21,8 @@ pub(crate) enum MarkGrip {
     Label,
     /// An end or a corner of a section's cutting line, counted from its first end.
     Corner(usize),
+    /// A part of what a way of an elevation mark sees ([`Annotation::arms`]).
+    Sight(usize, SightPart),
 }
 
 /// How near a corner's grip the pointer takes hold of it (points).
@@ -143,7 +146,29 @@ impl MarkDrag {
                     }
                 }
             }
-            (MarkGrip::Bubble(_) | MarkGrip::Label | MarkGrip::Corner(_), _) => {}
+            (MarkGrip::Sight(k, part), Annotation::Elevation { at: stands, .. }) => {
+                // (The mark as it was has the range the lines showed: see `take_sight_grip`.)
+                let arms = self.was.arms();
+                if let Some((arm, mut range)) = arms.get(k).and_then(|a| Some((a, a.range?))) {
+                    let look = DVec2::from_angle(arm.angle.to_radians());
+                    let from = to - *stands;
+                    // No narrower or shallower than a grip is across.
+                    let least = f64::from(GRIP_REACH) / map.camera.scale;
+                    let across = from.dot(-look.perp());
+                    match part {
+                        SightPart::Left => range.left = across.min(range.right - least),
+                        SightPart::Right => range.right = across.max(range.left + least),
+                        SightPart::Far => range.depth = from.dot(look).max(least),
+                    }
+                    if range.holds() {
+                        a.set_range(k, Some(range));
+                    }
+                }
+            }
+            (
+                MarkGrip::Bubble(_) | MarkGrip::Label | MarkGrip::Corner(_) | MarkGrip::Sight(..),
+                _,
+            ) => {}
         }
         a
     }
@@ -190,6 +215,34 @@ impl DriftApp {
         true
     }
 
+    /// Take hold of a grip of the picked elevation mark's lines at `at`, if one is there:
+    /// an end of an indicator line or a view range line. True if it did. From then the way
+    /// keeps the range its lines showed.
+    pub(crate) fn take_sight_grip(&mut self, map: &ScreenMap, at: egui::Pos2) -> bool {
+        let Some(id) = self.drawing.editor.selected_annotation else {
+            return false;
+        };
+        let near = |(_, _, p): &(usize, SightPart, egui::Pos2)| p.distance(at) <= GRIP_REACH;
+        let Some((k, part, _)) = self.sight_grips(map).into_iter().find(near) else {
+            return false;
+        };
+        let Some(mut was) = self.drawing.editor.doc.annotation(id).cloned() else {
+            return false;
+        };
+        let Some(sight) = self.picked_sights().get(k).copied() else {
+            return false;
+        };
+        was.set_range(k, Some(sight.range));
+        self.drawing.mark_drag = Some(MarkDrag {
+            id,
+            grip: MarkGrip::Sight(k, part),
+            from: at,
+            was,
+        });
+        self.drawing.editor.doc.begin();
+        true
+    }
+
     /// Go on with the grip in hand. True while there is one.
     pub(crate) fn mark_grip_input(&mut self, response: &egui::Response, map: &ScreenMap) -> bool {
         let Some(drag) = self.drawing.mark_drag.clone() else {
@@ -204,7 +257,7 @@ impl DriftApp {
                 // (With Alt, just where the pointer is.)
                 let raw = (map.to_world(at), false);
                 let to = match drag.grip {
-                    MarkGrip::Corner(_) if !alt => {
+                    MarkGrip::Corner(_) | MarkGrip::Sight(..) if !alt => {
                         let on = app.leader_anchor(map, at);
                         let free = matches!(on, drift_core::Anchor::Free(_));
                         let doc = &app.drawing.editor.doc;
@@ -221,6 +274,7 @@ impl DriftApp {
                     MarkGrip::Bubble(_) => "Move grid bubble",
                     MarkGrip::Label => "Move label",
                     MarkGrip::Corner(_) => "Move section line",
+                    MarkGrip::Sight(..) => "Set view range",
                 });
             }
         });

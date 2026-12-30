@@ -738,6 +738,53 @@ pub struct MarkSet {
     pub coarsest: Option<f64>,
     /// Written beside it (`SIM`).
     pub note: String,
+    /// What an elevation mark's first way sees, if that is set ([`Arm::range`] for its
+    /// others). `None`: all there is on its side. Other marks have none.
+    pub range: Option<MarkRange>,
+}
+
+/// What one way of an elevation mark sees, from where the mark stands (the drawing's mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkRange {
+    /// Where its picture starts and ends, along the picture's right (to the right of the way
+    /// it looks): `left` below `right`, and either may be on either side of the mark.
+    pub left: f64,
+    pub right: f64,
+    /// How far it sees, above 0.
+    pub depth: f64,
+}
+
+impl MarkRange {
+    /// The least a range is wide or deep (mm).
+    pub const LEAST: f64 = 1e-3;
+
+    /// Whether a drawing can keep it.
+    pub fn holds(&self) -> bool {
+        let far = crate::FAR_MM;
+        [self.left, self.right, self.depth]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= far)
+            && self.right - self.left >= Self::LEAST
+            && self.depth >= Self::LEAST
+    }
+
+    /// The range of a mark that looks along `angle` (degrees), as it is once the drawing is
+    /// mapped by `lin` (the linear part of the map): as wide and deep as the map makes it,
+    /// its sides swapped in a mirror.
+    fn mapped(&self, angle: f64, lin: impl Fn(DVec2) -> DVec2, mirrored: bool) -> Self {
+        let look = DVec2::from_angle(angle.to_radians());
+        let (across, deep) = (lin(-look.perp()).length(), lin(look).length());
+        let (left, right) = if mirrored {
+            (-self.right, -self.left)
+        } else {
+            (self.left, self.right)
+        };
+        MarkRange {
+            left: left * across,
+            right: right * across,
+            depth: self.depth * deep,
+        }
+    }
 }
 
 impl MarkSet {
@@ -751,6 +798,7 @@ impl MarkSet {
     pub fn holds(&self) -> bool {
         self.coarsest
             .is_none_or(|n| crate::sheets::SCALE_RANGE.contains(&n))
+            && self.range.is_none_or(|r| r.holds())
     }
 }
 
@@ -764,6 +812,8 @@ pub struct Arm {
     pub view: Option<ViewId>,
     /// The placement of the view it reads. `None`: the first.
     pub port: Option<PortId>,
+    /// What it sees, if that is set. `None`: all there is on its side.
+    pub range: Option<MarkRange>,
 }
 
 /// The most ways an elevation mark looks besides its first.
@@ -865,6 +915,21 @@ impl Annotation {
         }
     }
 
+    /// Set what way `k` of an elevation mark sees ([`Self::arms`]; `None`: all there is on
+    /// its side). Nothing for other annotations, or a way it hasn't.
+    pub fn set_range(&mut self, k: usize, range: Option<MarkRange>) {
+        if let Annotation::Elevation { set, more, .. } = self {
+            match k.checked_sub(1) {
+                None => set.range = range,
+                Some(k) => {
+                    if let Some(arm) = more.get_mut(k) {
+                        arm.range = range;
+                    }
+                }
+            }
+        }
+    }
+
     /// Let go of the links to the views `gone` says.
     pub fn unlink(&mut self, gone: &dyn Fn(ViewId) -> bool) {
         for (view, port) in self.links_mut() {
@@ -909,6 +974,7 @@ impl Annotation {
             sheet: sheet.clone(),
             view: *view,
             port: set.port,
+            range: set.range,
         };
         std::iter::once(first).chain(more.iter().cloned()).collect()
     }
@@ -973,10 +1039,20 @@ impl Annotation {
                 }
             }
             Annotation::Elevation {
-                at, angle, more, ..
+                at,
+                angle,
+                more,
+                set,
+                ..
             } => {
                 *at = f(*at);
-                for angle in std::iter::once(angle).chain(more.iter_mut().map(|m| &mut m.angle)) {
+                let first = std::iter::once((angle, &mut set.range));
+                let others = more.iter_mut().map(|m| (&mut m.angle, &mut m.range));
+                for (angle, range) in first.chain(others) {
+                    // (A range a map would make none of is let go.)
+                    *range = range
+                        .map(|r| r.mapped(*angle, lin, mirrored))
+                        .filter(MarkRange::holds);
                     let d = lin(DVec2::from_angle(angle.to_radians()));
                     *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
                 }
@@ -2003,6 +2079,61 @@ mod tests {
     }
 
     #[test]
+    fn what_an_elevation_sees_goes_with_its_mark() {
+        let v = DVec2::new;
+        let range = |left, right, depth| Some(MarkRange { left, right, depth });
+        // Looking up the page, from 1 to its left to 3 to its right and 5 far; and to the
+        // right, with no range.
+        let mut mark = Annotation::Elevation {
+            set: MarkSet {
+                range: range(-1.0, 3.0, 5.0),
+                ..Default::default()
+            },
+            at: v(2.0, 0.0),
+            angle: 90.0,
+            label: "1".into(),
+            sheet: String::new(),
+            view: None,
+            more: vec![Arm {
+                port: None,
+                range: None,
+                angle: 0.0,
+                label: "2".into(),
+                sheet: String::new(),
+                view: None,
+            }],
+        };
+        let seen = |a: &Annotation| a.arms().iter().map(|arm| arm.range).collect::<Vec<_>>();
+        assert_eq!(seen(&mark), [range(-1.0, 3.0, 5.0), None]);
+        // Moved or turned it is the same from the mark; twice the size, twice as much.
+        let turn = |p: DVec2| v(-p.y, p.x) + v(10.0, 0.0);
+        assert_eq!(seen(&mark.mapped(&turn)), [range(-1.0, 3.0, 5.0), None]);
+        let twice = |p: DVec2| p * 2.0;
+        assert_eq!(seen(&mark.mapped(&twice)), [range(-2.0, 6.0, 10.0), None]);
+        // In a mirror, what was to its right is to its left.
+        let mirror = |p: DVec2| v(-p.x, p.y);
+        assert_eq!(seen(&mark.mapped(&mirror)), [range(-3.0, 1.0, 5.0), None]);
+        // Each way has its own, and the cut a model is given says it.
+        mark.set_range(1, range(0.0, 4.0, 2.5));
+        mark.set_range(7, range(0.0, 1.0, 1.0));
+        assert_eq!(seen(&mark), [range(-1.0, 3.0, 5.0), range(0.0, 4.0, 2.5)]);
+        let cuts = crate::MarkCut::of(AnnotationId(1), &mark);
+        assert_eq!(cuts[1].range, range(0.0, 4.0, 2.5));
+        let mut all = mark.clone();
+        all.set_range(1, None);
+        let wider = crate::MarkCut::of(AnnotationId(1), &all);
+        assert!(cuts[0].is_as(&wider[0]) && !cuts[1].is_as(&wider[1]));
+        // One that is no range can't be kept.
+        for none in [
+            range(3.0, 3.0, 5.0),
+            range(0.0, 1.0, 0.0),
+            range(0.0, f64::NAN, 1.0),
+        ] {
+            assert!(!none.unwrap().holds());
+        }
+    }
+
+    #[test]
     fn annotations_map_their_free_positions_and_entities() {
         let v = DVec2::new;
         let turn = |p: DVec2| v(-p.y, p.x);
@@ -2047,6 +2178,7 @@ mod tests {
             view: None,
             more: vec![Arm {
                 port: None,
+                range: None,
                 angle: 270.0,
                 label: "2".into(),
                 sheet: String::new(),
@@ -2293,6 +2425,7 @@ mod tests {
             ["North", "West", "East"].map(|n| doc.add_view(crate::View::new(n, crop, 10.0)));
         let arm = |angle, label: &str, view| Arm {
             port: None,
+            range: None,
             angle,
             label: label.into(),
             sheet: String::new(),

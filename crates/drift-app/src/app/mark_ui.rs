@@ -111,6 +111,21 @@ fn quarter(first: f64, angle: f64) -> usize {
     ((angle - first).rem_euclid(360.0) / 90.0).round() as usize % 4
 }
 
+/// What a way of an elevation mark sees: all there is in front of it, until its lines are
+/// dragged on the canvas; **See all** lets a range set so go.
+fn range_row(ui: &mut egui::Ui, range: &mut Option<drift_core::MarkRange>) {
+    theme::row(ui, "View range", |ui| {
+        if range.is_some() {
+            ui.label("Set");
+            if ui.button("See all").clicked() {
+                *range = None;
+            }
+        } else {
+            ui.label("All in front");
+        }
+    });
+}
+
 /// As [`section_rows`], for an elevation.
 pub(crate) fn elevation_rows(
     ui: &mut egui::Ui,
@@ -133,6 +148,7 @@ pub(crate) fn elevation_rows(
     let mut chosen = mark_fields(ui, doc, label, sheet, view, set.port, "1").map(|at| (0, at));
     let imperial = !doc.units().length.is_metric();
     mark_set_rows(ui, set, doc.draft_style().scale, imperial);
+    range_row(ui, &mut set.range);
     let was = *angle;
     theme::row(ui, "Facing", |ui| {
         theme::drag(
@@ -165,6 +181,7 @@ pub(crate) fn elevation_rows(
                         sheet: String::new(),
                         view: None,
                         port: None,
+                        range: None,
                     });
                     more.sort_by_key(|arm| quarter(*angle, arm.angle));
                 }
@@ -181,6 +198,7 @@ pub(crate) fn elevation_rows(
             let (label, sheet) = (&mut arm.label, &mut arm.sheet);
             let at = mark_fields(ui, doc, label, sheet, &mut arm.view, arm.port, "2");
             chosen = at.map(|at| (k + 1, at)).or(chosen);
+            range_row(ui, &mut arm.range);
             // (Another program's file can have one no tick stands for.)
             if way.is_none() && ui.button("Remove").clicked() {
                 gone = Some(k);

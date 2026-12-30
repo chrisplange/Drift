@@ -400,6 +400,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
             }
+            // (54.30) What a mark saw.
+            if (version, addition) < (54, 30) {
+                want.undrawn.iter_mut().for_each(|m| m.range = None);
+            }
             assert_eq!(models, [want], "{}", at("a model's views"));
         } else {
             assert_eq!(models, [], "{}", at("no models"));
@@ -627,6 +631,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let mut want = fixture_marks(&doc);
             if (version, addition) >= (54, 4) {
                 say_more(&doc, &mut want);
+            }
+            // (54.30) What an elevation sees.
+            if (version, addition) >= (54, 30) {
+                see_less(&mut want);
             }
             assert_eq!(marks, want, "{}", at("marks"));
         }
@@ -1741,6 +1749,7 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
             more: vec![
                 drift_core::Arm {
                     port: None,
+                    range: None,
                     angle: 180.0,
                     label: "2".into(),
                     sheet: "A-202".into(),
@@ -1748,6 +1757,7 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
                 },
                 drift_core::Arm {
                     port: None,
+                    range: None,
                     angle: 0.0,
                     label: "3".into(),
                     sheet: String::new(),
@@ -2551,6 +2561,8 @@ fn fixture_drawing() -> Document {
     for id in ids {
         let mut a = [doc.annotation(id).unwrap().clone()];
         say_more(&doc, &mut a);
+        // (54.30) What the elevation sees.
+        see_less(&mut a);
         let [a] = a;
         doc.set_annotation(id, a).unwrap();
     }
@@ -2781,6 +2793,7 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         arm: 1,
         line: vec![v(-10.0, 5.0), v(40.0, 5.0), v(40.0, 25.0), v(90.0, 25.0)],
         look: v(0.0, 1.0),
+        range: None,
     });
     // And a way of it the file drew nothing for.
     let undrawn = drift_core::MarkCut {
@@ -2788,6 +2801,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         arm: 0,
         line: vec![v(-10.0, 5.0)],
         look: v(-1.0, 0.0),
+        // (54.30) What it saw then.
+        range: Some(fixture_range()),
     };
     let mut brick = Hatch::new("ANSI32");
     brick.scale = 0.5;
@@ -3142,12 +3157,36 @@ fn say_more(doc: &Document, marks: &mut [Annotation]) {
     }
 }
 
+/// What the fixture's elevation sees (54.30): its first way and the next have a range, to one
+/// side of the mark and round it; its last sees all there is.
+fn see_less(marks: &mut [Annotation]) {
+    for a in marks {
+        if let Annotation::Elevation { set, more, .. } = a {
+            set.range = Some(fixture_range());
+            more[0].range = Some(drift_core::MarkRange {
+                left: -1200.0,
+                right: 1800.5,
+                depth: 2500.0,
+            });
+        }
+    }
+}
+
+fn fixture_range() -> drift_core::MarkRange {
+    drift_core::MarkRange {
+        left: 250.0,
+        right: 3000.0,
+        depth: 4200.0,
+    }
+}
+
 /// How long the leader of detail `id`'s bubble is, and what its callout says (54.4).
 fn fixture_callout(doc: &Document, id: drift_core::ViewId) -> (f64, drift_core::MarkSet) {
     let set = drift_core::MarkSet {
         port: placement(doc, id),
         coarsest: Some(doc.views().next().unwrap().1.scale),
         note: "SIM".into(),
+        range: None,
     };
     (12.0, set)
 }

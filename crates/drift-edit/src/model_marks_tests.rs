@@ -38,6 +38,7 @@ fn elevation(at: DVec2, angles: &[f64]) -> Annotation {
         sheet: String::new(),
         view: None,
         port: None,
+        range: None,
     };
     Annotation::Elevation {
         at,
@@ -799,5 +800,58 @@ fn a_model_in_meters_is_where_the_drawing_has_it() {
         v.curves
             .iter()
             .all(|c| matches!(c.shape, Shape::Line { .. }))
+    );
+}
+
+/// An elevation mark with a range sees what is in it and no more: nothing to either side of
+/// it or further off, and what goes on past a side ends there. Changed, the view is behind.
+#[test]
+fn an_elevation_with_a_range_sees_no_more_than_that() {
+    let model = obj(&[
+        ("Near", "", boxed(M(0.0, 1.0, 0.0), M(4.0, 2.0, 3.0))),
+        ("Far", "", boxed(M(0.0, 8.0, 0.0), M(4.0, 9.0, 5.0))),
+        ("Side", "", boxed(M(6.0, 1.0, 0.0), M(7.0, 2.0, 3.0))),
+    ]);
+    let (mut ed, ids) = marked(vec![elevation(P(2000.0, -1000.0), &[90.0])]);
+    update(&mut ed, &model, b"1");
+    let seen = |ed: &Editor| {
+        let all = boxes(ed, view_of(ed, ids[0], 0), ModelInk::Visible, DVec2::X);
+        all.iter().map(|b| b.map(f64::round)).collect::<Vec<_>>()
+    };
+    // All there is on its side: the block behind over the near one, and the one beside.
+    let all = seen(&ed);
+    assert!(has(&all, [0.0, 5000.0, 4000.0, 5000.0]), "{all:?}");
+    assert!(has(&all, [6000.0, 3000.0, 7000.0, 3000.0]), "{all:?}");
+    // From 2.5 m to its left to 2.5 m to its right, 5 m far: the near block alone, whole.
+    let range = |left, right, depth| Some(drift_core::MarkRange { left, right, depth });
+    set_mark(&mut ed, ids[0], |a| {
+        a.set_range(0, range(-2500.0, 2500.0, 5000.0))
+    });
+    assert!(ed.marks_behind(file(b"1").hash).is_some());
+    update(&mut ed, &model, b"1");
+    let near = seen(&ed);
+    assert!(has(&near, [0.0, 3000.0, 4000.0, 3000.0]), "{near:?}");
+    assert!(
+        near.iter().all(|b| b[2] <= 4000.0 && b[3] <= 3000.0),
+        "{near:?}"
+    );
+    // No further right than 1 m: the block ends there, as at the end of a section's line.
+    set_mark(&mut ed, ids[0], |a| {
+        a.set_range(0, range(-2500.0, 1000.0, 5000.0))
+    });
+    update(&mut ed, &model, b"1");
+    let cut_off = seen(&ed);
+    assert!(has(&cut_off, [0.0, 3000.0, 3000.0, 3000.0]), "{cut_off:?}");
+    assert!(cut_off.iter().all(|b| b[2] <= 3000.0), "{cut_off:?}");
+    // No further than a metre, short of the near block: there is nothing to draw, and that
+    // is said.
+    set_mark(&mut ed, ids[0], |a| {
+        a.set_range(0, range(-2500.0, 2500.0, 1000.0))
+    });
+    let none = ed.update_at_marks(&model, &file(b"1"));
+    assert!(
+        none.as_ref()
+            .is_err_and(|why| why.contains("nothing of the model")),
+        "{none:?}"
     );
 }

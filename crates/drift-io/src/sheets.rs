@@ -678,7 +678,7 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
                 shape,
                 angle: d.angle,
                 bubble: d.bubble,
-                set: crate::drafting::parse_mark_set(&r.id, d.set)?,
+                set: crate::drafting::parse_mark_set_alone(&r.id, d.set)?,
             })
         })
         .transpose()?;

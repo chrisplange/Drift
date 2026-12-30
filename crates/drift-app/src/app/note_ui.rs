@@ -290,6 +290,16 @@ impl DriftApp {
         if self.mark_grip_input(response, map) {
             return true;
         }
+        // A grip of the picked elevation mark's lines, which are out past the mark itself.
+        if idle
+            && self.drawing.note_drag.is_none()
+            && self.drawing.label_drag.is_none()
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && self.take_sight_grip(map, origin)
+        {
+            return true;
+        }
         let blocked = |p: egui::Pos2| {
             dims.iter().any(|d| d.label_rect().contains(p))
                 || glyphs.iter().any(|g| g.rect.contains(p))

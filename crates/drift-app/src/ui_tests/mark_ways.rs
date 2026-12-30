@@ -216,6 +216,7 @@ fn mark_ways_for_review() {
         ] {
             let arm = |k: usize| drift_core::Arm {
                 port: None,
+                range: None,
                 angle: 90.0 * (k + 1) as f64,
                 label: (k + 1).to_string(),
                 sheet: sheets[k].into(),
@@ -276,6 +277,7 @@ fn a_picked_elevation_mark_shows_where_it_is_taken_and_how_far_it_sees() {
             sheet: String::new(),
             view: None,
             port: None,
+            range: None,
         });
     }
     ed.doc.begin();
@@ -287,4 +289,150 @@ fn a_picked_elevation_mark_shows_where_it_is_taken_and_how_far_it_sees() {
     h.state_mut().drawing.editor.selected_annotation = None;
     h.run();
     assert!(h.state().picked_sights().is_empty());
+}
+
+#[test]
+fn the_lines_of_a_picked_elevation_mark_are_dragged_to_set_what_it_sees() {
+    let looks_up = Annotation::Elevation {
+        set: Default::default(),
+        at: V(0.0, 0.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: Vec::new(),
+    };
+    let Some((mut h, id)) = picked(looks_up) else {
+        return;
+    };
+    let range = |h: &Harness<'_, DriftApp>| mark_range(h, id);
+    assert_eq!(range(&h), None);
+    // With a range near at hand, so its grips are in the window.
+    let near_by = drift_core::MarkRange {
+        left: -40.0,
+        right: 40.0,
+        depth: 60.0,
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut ranged = ed.doc.annotation(id).expect("the mark").clone();
+    ranged.set_range(0, Some(near_by));
+    ed.doc.begin();
+    ed.doc.set_annotation(id, ranged).unwrap();
+    ed.commit("Range");
+    h.run();
+    let close = |a: f64, b: f64| (a - b).abs() < 0.6;
+    // The view range line, by its middle: nearer, it sees less far. One undo step.
+    let steps = depth(&h);
+    drag(&mut h, V(0.0, 60.0), V(0.0, 30.0));
+    let now = range(&h).expect("a range");
+    assert!(close(now.depth, 30.0), "{now:?}");
+    assert_eq!((now.left, now.right), (-40.0, 40.0));
+    assert_eq!(depth(&h), steps + 1);
+    // The right end of the indicator line: only along the line, whatever the pointer does.
+    drag(&mut h, V(40.0, 0.0), V(20.0, 10.0));
+    let now = range(&h).expect("a range");
+    assert!(close(now.right, 20.0) && close(now.depth, 30.0), "{now:?}");
+    // The left end can't pass the right one.
+    drag(&mut h, V(-40.0, 0.0), V(50.0, 0.0));
+    let now = range(&h).expect("a range");
+    assert!(now.left < now.right && now.left > 0.0, "{now:?}");
+    // The lines are where the range is.
+    let sight = h.state().picked_sights()[0];
+    assert_eq!(sight.range, now);
+    // Undone, each drag goes back by itself.
+    h.state_mut().drawing.editor.undo();
+    h.run();
+    assert!(close(range(&h).expect("a range").left, -40.0));
+}
+
+#[test]
+fn a_drag_on_a_line_of_a_mark_that_sees_all_gives_it_a_range() {
+    let looks_up = Annotation::Elevation {
+        set: Default::default(),
+        at: V(0.0, 0.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: Vec::new(),
+    };
+    let Some((mut h, id)) = picked(looks_up) else {
+        return;
+    };
+    // Something to see: a line across in front of it.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let (p, q) = (
+        ed.doc.add_point(V(-30.0, 50.0)),
+        ed.doc.add_point(V(30.0, 50.0)),
+    );
+    ed.doc.add_line(p, q).unwrap();
+    ed.commit("Line");
+    ed.selected_annotation = Some(id);
+    h.run();
+    let sight = h.state().picked_sights()[0];
+    assert!((sight.range.depth - 50.0).abs() < 1e-6, "{sight:?}");
+    drag(&mut h, V(0.0, 50.0), V(0.0, 35.0));
+    let now = mark_range(&h, id).expect("a range");
+    assert!((now.depth - 35.0).abs() < 0.6, "{now:?}");
+    // (As wide as it was shown.)
+    assert!((now.left + 30.0).abs() < 1e-6 && (now.right - 30.0).abs() < 1e-6);
+}
+
+fn mark_range(h: &Harness<'_, DriftApp>, id: AnnotationId) -> Option<drift_core::MarkRange> {
+    mark(h, id).arms()[0].range
+}
+
+#[test]
+#[ignore = "writes a picture to look at"]
+fn view_range_for_review() {
+    let Some(mut h) = harness() else { return };
+    h.ctx.set_theme(egui::Theme::Light);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    // A room, and a mark in it that looks up with a range and right with none.
+    let corners = [
+        V(-80.0, -40.0),
+        V(80.0, -40.0),
+        V(80.0, 70.0),
+        V(-80.0, 70.0),
+    ];
+    let points = corners.map(|p| ed.doc.add_point(p));
+    for k in 0..4 {
+        ed.doc.add_line(points[k], points[(k + 1) % 4]).unwrap();
+    }
+    let range = Some(drift_core::MarkRange {
+        left: -45.0,
+        right: 30.0,
+        depth: 50.0,
+    });
+    let mark = Annotation::Elevation {
+        set: drift_core::MarkSet {
+            range,
+            ..Default::default()
+        },
+        at: V(-10.0, -10.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: "A-201".into(),
+        view: None,
+        more: vec![drift_core::Arm {
+            angle: 0.0,
+            label: "2".into(),
+            sheet: "A-201".into(),
+            view: None,
+            port: None,
+            range: None,
+        }],
+    };
+    let id = ed.doc.add_annotation(mark).unwrap();
+    ed.commit("Mark");
+    ed.selected_annotation = Some(id);
+    h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds {
+        min: V(-95.0, -50.0),
+        max: V(95.0, 80.0),
+    });
+    h.run();
+    h.run();
+    save_png("drift_view_range.png", &mut h);
 }

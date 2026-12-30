@@ -8,7 +8,8 @@
 //!   ([`Stretch`]). Its corners are to be square: a line that turns otherwise has no one way it
 //!   looks, and one that goes back on itself would draw something twice. Neither is drawn.
 //! - **Past its ends** a section draws nothing: what the line doesn't pass isn't in it. An elevation
-//!   mark has no ends, and sees all there is on its side.
+//!   mark has no ends, and sees all there is on its side, unless it has a range
+//!   ([`MarkCut::range`]): then it ends as a section does, and sees no further than that.
 //! - **The views keep their middle**, the same point of the model in all of them and from one
 //!   update to the next, so their floors line up, and a wall that moved is the only thing to move.
 
@@ -245,7 +246,7 @@ fn looked(cut: &MarkCut, source: &ModelSource) -> Result<(Camera, Vec<Stretch>),
                 cuts.push(Stretch {
                     from: w[0].x,
                     to: f64::INFINITY,
-                    depth,
+                    ..Stretch::whole(depth)
                 });
             }
             None => cuts.push(Stretch::whole(depth)),
@@ -261,8 +262,22 @@ fn looked(cut: &MarkCut, source: &ModelSource) -> Result<(Camera, Vec<Stretch>),
         (cuts[1].from, cuts[end].to) = (from, to);
     }
     if cuts.is_empty() {
-        let depth = points.first().ok_or("it stands nowhere")?.y;
-        cuts.push(Stretch::whole(depth));
+        let at = points.first().ok_or("it stands nowhere")?;
+        match cut.range {
+            // (An elevation with a range ends as a section does, and sees no further.)
+            Some(range) => {
+                let (from, to) = (at.x + range.left, at.x + range.right);
+                cuts.push(Stretch::nothing(f64::NEG_INFINITY, from));
+                cuts.push(Stretch {
+                    from,
+                    to,
+                    depth: at.y,
+                    reach: range.depth,
+                });
+                cuts.push(Stretch::nothing(to, f64::INFINITY));
+            }
+            None => cuts.push(Stretch::whole(at.y)),
+        }
     }
     Ok((camera, cuts))
 }

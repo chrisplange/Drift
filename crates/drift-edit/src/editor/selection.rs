@@ -418,26 +418,28 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Every entity a wall owns ([`Self::wall_geometry`]).
+    /// Every entity a wall or a sweep owns ([`Self::wall_geometry`]).
     fn walled(&self) -> HashSet<EntityId> {
-        if !self.doc.has_walls() {
+        if !self.doc.has_walls() && !self.doc.has_sweeps() {
             return HashSet::new();
         }
         let owners = self.wall_owners();
         owners
             .of
             .iter()
-            .filter(|(_, o)| o.wall().is_some())
+            .filter(|(_, o)| o.wall().is_some() || matches!(o, drift_core::Owner::Sweep(_)))
             .map(|(id, _)| *id)
             .collect()
     }
 
     /// Whether an entity is a wall's own geometry (its centreline, faces, ends, corners and
     /// jambs, or an opening's symbol): walls draw their pieces along each other and along
-    /// the lines they were made from, so these never count as overlapping.
+    /// the lines they were made from, so these never count as overlapping. Nor a sweep's: its
+    /// first line can lie on its path.
     fn wall_geometry(&self) -> impl Fn(EntityId) -> bool + Clone + 'static {
-        let owners = self.doc.has_walls().then(|| self.wall_owners());
-        move |id| owners.as_ref().is_some_and(|o| o.wall(id).is_some())
+        let any = self.doc.has_walls() || self.doc.has_sweeps();
+        let owners = any.then(|| self.wall_owners());
+        move |id| (owners.as_ref()).is_some_and(|o| o.wall(id).is_some() || o.sweep(id).is_some())
     }
 
     /// The earlier curves `id` is drawn over, as the index has the shapes.

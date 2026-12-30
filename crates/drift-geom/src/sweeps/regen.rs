@@ -91,6 +91,41 @@ fn add(doc: &mut Document, kind: EntityKind) -> Option<EntityId> {
     .ok()
 }
 
+/// The path as it is now, in travel order, and whether it closes. While all its curves are
+/// there and still meet end to end it is those, whatever else has come to end at a corner (a
+/// line drawn from there: the chain through a curve stops where more than two meet). Else what
+/// an offset makes of its source ([`rechain`]).
+fn path_now(doc: &Document, source: &[EntityId]) -> Option<(Vec<(EntityId, bool)>, bool)> {
+    let ends: Option<Vec<[EntityId; 2]>> = source
+        .iter()
+        .map(|c| doc.get(*c).and_then(|e| e.kind.ends()))
+        .collect();
+    // (Two that close can go either way round.)
+    let known = ends.filter(|e| e.len() > 2 || (e.len() == 2 && !same_ends(e[0], e[1])));
+    let joined = known.and_then(|ends| {
+        let meets = |e: [EntityId; 2], next: [EntityId; 2]| next.contains(&e[1]);
+        let first = ends[0];
+        let start = meets(first, ends[1]) || !meets([first[1], first[0]], ends[1]);
+        let mut at = first[usize::from(start)];
+        let from = first[usize::from(!start)];
+        let mut chain = vec![(source[0], start)];
+        for (c, e) in source.iter().zip(&ends).skip(1) {
+            let forward = e[0] == at;
+            if !forward && e[1] != at {
+                return None;
+            }
+            at = e[usize::from(forward)];
+            chain.push((*c, forward));
+        }
+        Some((chain, at == from))
+    });
+    joined.or_else(|| rechain(doc, source))
+}
+
+fn same_ends(a: [EntityId; 2], b: [EntityId; 2]) -> bool {
+    a == b || a == [b[1], b[0]]
+}
+
 /// What one curve is written as.
 struct Plan {
     part: SweepPart,
@@ -103,7 +138,7 @@ struct Plan {
 
 fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Report) {
     // 1. The path and the profile as they are now (nothing left: the prune step takes it).
-    let Some((chain, closed)) = rechain(doc, &s.source) else {
+    let Some((chain, closed)) = path_now(doc, &s.source) else {
         return;
     };
     let Some(block) = doc.block(s.profile) else {
@@ -273,10 +308,12 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
                     EntityKind::Arc { .. } => doc.set_entity_kind_exact(c, kind),
                     _ => doc.set_entity_kind(c, kind),
                 };
-                if set.is_ok() {
-                    report.rebuilt += 1;
-                    report.changed = true;
+                // (Too short to be a curve now: left out, and the old one goes.)
+                if set.is_err() {
+                    continue;
                 }
+                report.rebuilt += 1;
+                report.changed = true;
             }
             new.curves.insert(plan.part, c);
             continue;

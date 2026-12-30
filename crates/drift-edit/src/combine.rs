@@ -1154,6 +1154,9 @@ impl Replacing {
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
         }
+        if (ed.doc.sweeps()).any(|(_, s)| s.source.iter().any(|c| curves.contains(c))) {
+            return Err("A sweep follows a picked shape: delete the sweep first".into());
+        }
         if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
             return Err(why.into());
         }

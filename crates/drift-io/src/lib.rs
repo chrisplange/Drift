@@ -1782,6 +1782,8 @@ struct AsRead {
     keynotes: Option<Vec<keynotes::KeynoteRecord>>,
     /// What legends say, if any of it was dropped.
     legend_words: Option<Vec<legends::LegendWordsRecord>>,
+    /// The sweeps, if there are any: one put right or left out isn't to come back (54.30).
+    sweeps: Option<Vec<sweeps::SweepRecord>>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -2089,10 +2091,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .arrays()
             .map(|(id, a)| arrays::array_record(doc, id, a))
             .collect(),
-        sweeps: doc
-            .sweeps()
-            .map(|(id, s)| sweeps::sweep_record(doc, id, s))
-            .collect(),
+        sweeps: match &as_read.sweeps {
+            Some(as_read) => as_read.clone(),
+            None => sweeps::records(doc),
+        },
         linked_views: doc
             .linked_views()
             .map(|(id, v)| links::linked_view_record(id, v))
@@ -2276,6 +2278,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
     // (After all else that makes curves: none is made by two.)
+    let sweeps_read = (!file.sweeps.is_empty()).then(|| file.sweeps.clone());
     said.extend(sweeps::insert_all(&mut doc, file.sweeps)?);
     links::insert_all(&mut doc, file.linked_views, file.links)?;
     // (Before the views, which are checked against them.)
@@ -2384,6 +2387,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         marks,
         keynotes,
         legend_words,
+        sweeps: sweeps_read,
     };
     Ok((doc, file.meta, said, as_read))
 }

@@ -12,7 +12,7 @@ use crate::editor::Editor;
 
 /// Why what a sweep made can't be edited by itself.
 pub(crate) const FOLLOWS: &str =
-    "A sweep's lines follow its path and profile: change those, or Detach the sweep";
+    "A sweep's lines follow its path and its profile: change those instead";
 
 impl Editor {
     /// The sweep an entity is a curve (or a point) of.

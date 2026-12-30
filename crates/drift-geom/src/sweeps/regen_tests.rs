@@ -250,3 +250,67 @@ fn new_lines_look_as_the_trim_does() {
         assert_eq!(doc.get(*c).unwrap().layer, layer);
     }
 }
+
+#[test]
+fn a_line_drawn_from_a_corner_of_the_path_changes_nothing() {
+    let (mut doc, id) = cased(&EDGES);
+    regenerate(&mut doc);
+    let was = doc.sweep(id).unwrap().clone();
+    let corner = doc.get(was.source[0]).unwrap().kind.ends().unwrap()[1];
+    let off = doc.add_point(v(300., 1500.));
+    doc.add_line(corner, off).unwrap();
+    again_changes_nothing(&mut doc);
+    assert_eq!(doc.sweep(id).unwrap(), &was);
+}
+
+#[test]
+fn the_path_is_its_own_curves_however_they_are_stored() {
+    let v = [v(0., 0.), v(0., 10.), v(10., 10.), v(10., 0.)];
+    for bits in 0..16_u32 {
+        let mut doc = Document::new();
+        let p = v.map(|p| doc.add_point(p));
+        let mut side = |k: usize| {
+            let (a, b) = (p[k], p[(k + 1) % 4]);
+            let forward = bits >> k & 1 == 0;
+            let (a, b) = if forward { (a, b) } else { (b, a) };
+            (doc.add_line(a, b).unwrap(), forward)
+        };
+        let sides = [0, 1, 2, 3].map(&mut side);
+        let ids = sides.map(|s| s.0);
+        assert_eq!(path_now(&doc, &ids), Some((sides.to_vec(), true)));
+        assert_eq!(
+            path_now(&doc, &ids[..3]),
+            Some((sides[..3].to_vec(), false))
+        );
+        assert_eq!(
+            path_now(&doc, &ids[..2]),
+            Some((sides[..2].to_vec(), false))
+        );
+    }
+}
+
+#[test]
+fn a_line_too_short_to_be_one_goes() {
+    // Trim inside an opening that narrows until its innermost line has all but no head.
+    let (mut doc, id) = cased(&[0.0, 60.0]);
+    let mut s = doc.sweep(id).unwrap().clone();
+    s.side = Side::Right;
+    let head = s.source[1];
+    doc.set_sweep(id, s).unwrap();
+    regenerate(&mut doc);
+    let made = doc.sweep(id).unwrap().made.clone();
+    let ends = doc.get(head).unwrap().kind.ends().unwrap();
+    let foot = doc.get(doc.sweep(id).unwrap().source[2]).unwrap().kind;
+    let foot = foot.ends().unwrap()[1];
+    doc.set_point(ends[1], v(120.0 + 5e-7, 2000.)).unwrap();
+    doc.set_point(foot, v(120.0 + 5e-7, 0.)).unwrap();
+    regenerate(&mut doc);
+    let now = doc.sweep(id).unwrap().made.clone();
+    assert_eq!(now.curves.len(), made.curves.len() - 1);
+    let gone = made
+        .curves
+        .iter()
+        .find(|(k, _)| !now.curves.contains_key(k));
+    assert!(!doc.contains(*gone.unwrap().1));
+    again_changes_nothing(&mut doc);
+}

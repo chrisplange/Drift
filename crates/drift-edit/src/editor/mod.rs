@@ -609,9 +609,15 @@ impl Editor {
             })
             .count();
         let repaired = editor.repair_walls();
-        let offsets_repaired = editor.repair_offsets();
+        let mut offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
         let sweeps_repaired = editor.repair_sweeps();
+        // (An older build knows a sweep's lines as plain ones, and can have made offsets and
+        // arrays of them: those follow what was put back.)
+        if sweeps_repaired > 0 {
+            offsets_repaired += editor.repair_offsets();
+            editor.repair_arrays();
+        }
         let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)

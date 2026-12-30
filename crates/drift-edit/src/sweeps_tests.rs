@@ -163,3 +163,94 @@ fn a_type_deleted_gives_the_one_that_takes_its_place() {
     ed.delete_type(profile, 1, None).unwrap();
     assert_eq!(ed.doc.sweep(id).unwrap().set, AS_DRAWN);
 }
+
+#[test]
+fn it_is_no_overlap_of_its_path() {
+    let (mut ed, id, _) = cased();
+    // (The first line of the casing is on the path.)
+    ed.sync();
+    assert!(ed.overlapping().is_empty(), "{:?}", ed.overlapping());
+    ed.detach_sweeps(&[id]);
+    ed.sync();
+    assert_eq!(ed.overlapping().len(), 3);
+}
+
+#[test]
+fn neither_its_lines_nor_its_path_are_used_up_as_walls() {
+    let (mut ed, id, _) = cased();
+    let was = ed.doc.clone();
+    let all: Vec<EntityId> = ed.doc.iter().map(|(e, _)| e).collect();
+    let _ = ed.walls_from_lines(&all);
+    assert!(ed.doc.sweep(id).is_some() && ed.doc == was);
+}
+
+#[test]
+fn a_shape_it_follows_is_not_combined() {
+    let mut doc = Document::new();
+    let block = doc.add_block(casing(60.0));
+    let mut rectangle = |x: f64| -> Vec<EntityId> {
+        let p =
+            [v(x, 0.), v(x, 500.), v(x + 500., 500.), v(x + 500., 0.)].map(|p| doc.add_point(p));
+        (0..4)
+            .map(|k| doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+            .collect()
+    };
+    let (one, two) = (rectangle(0.0), rectangle(300.0));
+    doc.add_sweep(Sweep::new(one.clone(), Side::Left, block))
+        .unwrap();
+    drift_geom::sweeps::regenerate(&mut doc);
+    let mut ed = Editor::new(doc);
+    ed.selection = one.into_iter().chain(two).collect();
+    let was = ed.doc.clone();
+    let said = ed.combine_shapes(drift_geom::combine::Op::Add);
+    assert!(said.is_err_and(|e| e.contains("sweep")));
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn hidden_in_a_view_its_lines_stay_hidden_when_its_profile_goes() {
+    let (mut ed, id, _) = cased();
+    let view = drift_core::View::new(
+        "Elevation",
+        drift_core::Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::splat(500.0),
+        },
+        10.0,
+    );
+    let view = ed.doc.add_view(view);
+    ed.doc.hide_thing(view, ViewThing::Sweep(id), true);
+    let all = ed.sweep_pick_set(id);
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    ed.delete_block(profile).unwrap();
+    let hidden = &ed.doc.view(view).unwrap().hidden_things;
+    assert!(all.iter().all(|c| hidden.contains(&ViewThing::Curve(*c))));
+}
+
+#[test]
+fn what_an_older_build_made_of_its_lines_follows_what_is_put_back() {
+    let (ed, id, path) = cased();
+    let mut doc = ed.doc.clone();
+    let line = ed.doc.sweep(id).unwrap().made.curves.iter();
+    let line = *line
+        .filter(|(k, _)| {
+            matches!(k, drift_core::SweepPart::Along { line: 1, of, .. } if *of == path[0])
+        })
+        .map(|(_, c)| c)
+        .next()
+        .unwrap();
+    let offset = drift_core::Offset::new(vec![line], Side::Left, 50.0);
+    let offset = doc.add_offset(offset).unwrap();
+    drift_geom::offsets::regenerate(&mut doc);
+    // The path moved there: the sweep didn't follow.
+    for p in doc.get(path[0]).unwrap().kind.ends().unwrap() {
+        let at = doc.point(p).unwrap();
+        doc.set_point(p, at - v(300.0, 0.0)).unwrap();
+    }
+    let ed = Editor::new(doc);
+    let piece = *(ed.doc.offset(offset).unwrap().made.curves.values())
+        .next()
+        .unwrap();
+    let x = |c: EntityId| ed.doc.shape(c).unwrap().bounds().min.x;
+    assert!((x(line) - x(piece) - 50.0).abs() < 1e-6);
+}

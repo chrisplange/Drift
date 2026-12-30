@@ -14,14 +14,14 @@ use std::collections::{BTreeMap, HashSet};
 
 use drift_core::blocks::AS_DRAWN;
 use drift_core::{
-    BlockId, Document, EntityId, Side, Sweep, SweepId, SweepMade, SweepPart, SweepPoint,
+    Block, BlockId, Document, EntityId, Side, Sweep, SweepId, SweepMade, SweepPart, SweepPoint,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::arrays::{AmountRecord, amount, read_amount};
 use crate::{LoadError, Maker, parse_id, parse_prefixed, take_made};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct SweepRecord {
     id: String,
     /// The path's curves in travel order.
@@ -32,6 +32,9 @@ pub(crate) struct SweepRecord {
     profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set: Option<u32>,
+    /// That type's name: an older build can delete the type and give its number to another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_name: Option<String>,
     /// How far from the path the profile starts (none: on it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reveal: Option<AmountRecord>,
@@ -133,7 +136,13 @@ fn parse_point_key(s: &str) -> Result<SweepPoint, LoadError> {
 
 // ----- Writing --------------------------------------------------------------------------------
 
-pub(crate) fn sweep_record(doc: &Document, id: SweepId, s: &Sweep) -> SweepRecord {
+/// The drawing's sweeps as files have them.
+pub(crate) fn records(doc: &Document) -> Vec<SweepRecord> {
+    let all = doc.sweeps();
+    all.map(|(id, s)| sweep_record(doc, id, s)).collect()
+}
+
+fn sweep_record(doc: &Document, id: SweepId, s: &Sweep) -> SweepRecord {
     let live = |e: &EntityId| doc.contains(*e);
     SweepRecord {
         id: id.to_string(),
@@ -147,6 +156,11 @@ pub(crate) fn sweep_record(doc: &Document, id: SweepId, s: &Sweep) -> SweepRecor
         .into(),
         profile: s.profile.to_string(),
         set: (s.set != AS_DRAWN).then_some(s.set),
+        set_name: doc
+            .block(s.profile)
+            .and_then(|b| b.sets.get(&s.set))
+            .filter(|t| t.is_type())
+            .map(|t| t.name.clone()),
         reveal: (s.reveal.value != 0.0 || s.reveal.expr.is_some())
             .then(|| amount(&s.reveal))
             .flatten(),
@@ -166,9 +180,48 @@ pub(crate) fn sweep_record(doc: &Document, id: SweepId, s: &Sweep) -> SweepRecor
 
 // ----- Reading --------------------------------------------------------------------------------
 
+/// The set a sweep is drawn with now, of those of its profile, where the file has it as `set`,
+/// called `name`; and what to say if it isn't the same one. An older build passes sweeps over,
+/// and a type deleted there leaves its number for the next one made.
+fn set_now(block: &Block, set: Option<u32>, name: Option<&str>) -> (u32, Option<String>) {
+    let Some(set) = set.filter(|s| *s != AS_DRAWN) else {
+        return (AS_DRAWN, None);
+    };
+    let there = block.sets.get(&set);
+    let Some(name) = name else {
+        // (A copy's own values: a number that is a type now was given to another.)
+        return match there {
+            Some(s) if !s.is_type() => (set, None),
+            _ => (AS_DRAWN, Some("the values it had are gone".into())),
+        };
+    };
+    if there.is_some_and(|s| s.is_type() && s.name == name) {
+        return (set, None);
+    }
+    if let Some(other) = block.type_named(name) {
+        return (other, None);
+    }
+    match there.filter(|s| s.is_type()) {
+        // (Renamed, or another one: there is no telling which.)
+        Some(s) => {
+            let now = &s.name;
+            (
+                set,
+                Some(format!(
+                    "its type \u{201c}{name}\u{201d} is \u{201c}{now}\u{201d} now"
+                )),
+            )
+        }
+        None => (
+            AS_DRAWN,
+            Some(format!("its type \u{201c}{name}\u{201d} is gone")),
+        ),
+    }
+}
+
 /// Read the sweeps into `doc` (after its blocks and everything else that makes curves). What an
 /// older build could have left is put right: a curve of the path, a piece or a type that was
-/// deleted is passed over, and a sweep whose path or profile is gone is left out, its curves
+/// deleted is passed over (the type is said), and a sweep whose path or profile is gone is left out, its curves
 /// plain. What only a hand edit could make (a curve two things made, a key naming a point) is
 /// refused. Returns notes on what was left out.
 pub(crate) fn insert_all(
@@ -228,10 +281,10 @@ pub(crate) fn insert_all(
             notes.push(format!("sweep {id} (its profile is gone)"));
             continue;
         };
-        // (A type its block doesn't have: as drawn, not whichever is given its number next.)
-        let set = r.set.filter(|s| block.sets.contains_key(s));
+        let (set, note) = set_now(block, r.set, r.set_name.as_deref());
+        notes.extend(note.map(|n| format!("sweep {id}: {n}")));
         let sweep = Sweep {
-            set: set.unwrap_or(AS_DRAWN),
+            set,
             reveal,
             flip: r.flip,
             caps: r.caps.unwrap_or([true, true]),

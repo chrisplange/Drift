@@ -141,6 +141,13 @@ impl Document {
         let of = self.sweeps.iter().filter(|(_, s)| s.profile == id);
         let of: Vec<SweepId> = of.map(|(s, _)| *s).collect();
         for s in of {
+            // (Hidden in a view, or looking its own way there, its curves still are.)
+            let curves = self.sweeps.get(&s).into_iter();
+            let curves: Vec<_> = curves
+                .flat_map(|s| s.made.curves.values())
+                .map(|c| crate::ViewThing::Curve(*c))
+                .collect();
+            self.carry_thing(crate::ViewThing::Sweep(s), &curves);
             self.remove_sweep(s);
         }
     }

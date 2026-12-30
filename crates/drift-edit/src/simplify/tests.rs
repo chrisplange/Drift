@@ -914,3 +914,43 @@ fn the_repair_tolerance_is_no_wider_than_the_drawings_detail_allows() {
     // Never less than the tolerance Simplify chooses on its own account.
     assert!(Editor::repair_tolerance(&curves) >= Editor::simplify_tolerance(&curves));
 }
+
+/// An arc that meets the line into it a little off and is smooth at its other end becomes a
+/// Bézier through the same ends in the drawing: the same curve entity's place, no centre
+/// point left over, and both joints smooth (#1002).
+#[test]
+fn an_arc_a_little_off_its_line_becomes_a_bezier_in_the_drawing() {
+    let on = |a: f64| DVec2::from_angle(a) * 40.0;
+    let (s, e) = (on(0.0), on(TAU / 4.0));
+    // Into its start two degrees off; out of its end, straight on.
+    let into = DVec2::from_angle((90.0_f64 - 2.0).to_radians());
+    let mut ed = drawn(|doc| {
+        let (a, b) = (doc.add_point(s - into * 60.0), doc.add_point(s));
+        doc.add_line(a, b).unwrap();
+        let (c, end) = (doc.add_point(v(0.0, 0.0)), doc.add_point(e));
+        doc.add_arc_exact(c, b, end).unwrap();
+        let far = doc.add_point(e + v(-60.0, 0.0));
+        doc.add_line(end, far).unwrap();
+    });
+    let done = ed.simplify(None, &Options::new(0.5)).unwrap();
+    assert_eq!(done.plan.made(Pass::Smooth), 1, "{:?}", done.plan);
+    let doc = &ed.doc;
+    let kinds: Vec<&EntityKind> = doc.iter().map(|(_, e)| &e.kind).collect();
+    let count = |f: fn(&EntityKind) -> bool| kinds.iter().filter(|k| f(k)).count();
+    assert_eq!(count(|k| matches!(k, EntityKind::Arc { .. })), 0);
+    assert_eq!(count(|k| matches!(k, EntityKind::Bezier { .. })), 1);
+    assert_eq!(count(|k| matches!(k, EntityKind::Line { .. })), 2);
+    // Its two ends and two handles, the lines' far ends, and nothing else: the centre went.
+    assert_eq!(count(EntityKind::is_point), 6);
+    let (_, curve) = doc
+        .iter()
+        .find(|(_, e)| matches!(e.kind, EntityKind::Bezier { .. }))
+        .unwrap();
+    let EntityKind::Bezier { a, c1, c2, b } = curve.kind else {
+        unreachable!()
+    };
+    let p = [a, c1, c2, b].map(|id| doc.point(id).unwrap());
+    assert!(p[0].distance(s) < 1e-9 && p[3].distance(e) < 1e-9);
+    assert!((p[1] - p[0]).normalize().dot(into) > 1.0 - 1e-9);
+    assert!((p[3] - p[2]).normalize().dot(v(-1.0, 0.0)) > 1.0 - 1e-9);
+}

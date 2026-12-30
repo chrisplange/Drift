@@ -269,6 +269,13 @@ update together. Keep a copy of anything you may need in an older version.
 - **AI Assist.** When Simplify or Reduce to outline doesn't give what you wanted, the
   **AI Assist** button in their panels hands the job to an assistant connected over the AI
   link, with what was tried: paste the words it copies into the assistant's chat.
+- **Smoother joints, again.** An arc that met its line a degree or two off, between lines at
+  unequal angles or smooth at its other end, is now blended into both; before, the fix only
+  moved the kink to the other end. On a manufacturer's office chair that takes joints a
+  little off smooth from 26 to 10.
+- **Slivers are not areas.** A strip a millimetre wide between two edges drawn nearly along
+  each other is no longer numbered or filled when a block's areas are listed over the AI
+  link, and near-identical files now keep the same half when made symmetric.
 - **Reduce to outline closes gaps.** An outline drawn in pieces that stop short of each
   other is joined up, so that what is left can be filled.
 - **Reduce to outline in the app.** The same as a command (**Reduce to outline**, OUTLINE)

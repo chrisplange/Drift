@@ -11,6 +11,7 @@ pub(crate) mod block_files_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod block_folders;
 pub(crate) mod blocks_ui;
+pub(crate) mod categories_ui;
 pub(crate) mod checker_ui;
 pub(crate) mod cloud_ui;
 pub(crate) mod combine_ui;

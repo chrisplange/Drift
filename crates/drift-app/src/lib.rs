@@ -581,6 +581,8 @@ struct Drawing {
     types_table: Option<app::types_table::TypesTable>,
     /// The Keynotes window and the picker of one, while they are open.
     keynotes_window: Option<app::keynotes_ui::KeynotesWindow>,
+    /// The Categories window, while it is open.
+    categories_window: Option<app::categories_ui::CategoriesWindow>,
     keynote_picker: Option<app::keynotes_ui::KeynotePicker>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,

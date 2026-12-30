@@ -671,15 +671,28 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "add_fill",
-            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38; ISO02W100 to ISO15W100; materials (CONCRETE, EARTH, SAND, GRAVEL, STONE, INSULATION, WOOD, PLYWOOD, STEEL, GLASS); finishes at real size (SUBWAY-3X6, TILE-12X24, PENNY, HEX-2, FISHSCALE, PLANK-5, HERRINGBONE-3X18, BRICK-RUNNING, CMU-RUNNING, ASHLAR-RANDOM, CEILING-2X2, SIDING-LAP-6, SHINGLE and more); site (GRASS, WATER, MULCH, PEBBLES); decorative (LINES, GRID, DOTS, HONEYCOMB, CIRCLES); a finish made to size, by a name of its sizes in millimetres: TILE:WxH:offset:joint, BRICK:WxH:offset:joint or PLANK:LxW:0:joint (W along the course, H the course, joints included; offset 0 stacked, 2 half, 3 third, 4 quarter; joint 0 for single-line joints), e.g. TILE:609.6x304.8:3:3.175; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`.",
+            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38; ISO02W100 to ISO15W100; materials (CONCRETE, EARTH, SAND, GRAVEL, STONE, INSULATION, WOOD, PLYWOOD, STEEL, GLASS); finishes at real size (SUBWAY-3X6, TILE-12X24, PENNY, HEX-2, FISHSCALE, PLANK-5, HERRINGBONE-3X18, BRICK-RUNNING, CMU-RUNNING, ASHLAR-RANDOM, CEILING-2X2, SIDING-LAP-6, SHINGLE and more); site (GRASS, WATER, MULCH, PEBBLES); decorative (LINES, GRID, DOTS, HONEYCOMB, CIRCLES); a finish made to size, by a name of its sizes in millimetres: TILE:WxH:offset:joint, BRICK:WxH:offset:joint or PLANK:LxW:0:joint (W along the course, H the course, joints included; offset 0 stacked, 2 half, 3 third, 4 quarter; joint 0 for single-line joints), e.g. TILE:609.6x304.8:3:3.175; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`. Curves on a hidden layer bound areas like any others: when some are among the edges of the area filled, the result says so (`bounded_by_hidden`) and how to have each layer's areas found on their own (set_rules).",
             schema: object(
                 json!({
                     "at": coord(), "kind": { "type": "string", "enum": ["solid", "paper", "hatch"], "description": "paper: opaque in the paper's colour, hiding what is beneath it" },
                     "pattern": { "type": "string" }, "scale": { "type": "number" }, "angle": { "type": "number" },
-                    "color": { "type": "string", "description": "#rrggbb" }, "opacity": { "type": "number" },
+                    "color": { "type": "string", "description": "#rrggbb" }, "opacity": { "type": "number", "description": "0 to 1 (default 1: opaque, covering what is on the layers beneath it)" },
                     "layer": layer
                 }),
                 &["at"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "set_rules",
+            description: "Change the drawing's rules for closed areas and fills (Drawing settings in Drift; drawing_info gives them as `rules`); one undo step, and the fills there follow. `areas_by_layer`: closed areas are found among each layer's curves on their own, so lines on other layers (a hidden shelf behind a door, furniture, notes) neither cut an area up nor close it; an outline must then be all on one layer. Off (the default), every layer's curves bound areas together, a hidden layer's too. `fills_cover`: each fill is drawn over what is on the layers beneath it, its outline on top (the default); off, every fill is under every curve. `follow_divided_fills`: a fill whose area an edit divides moves to the part round its seed; off (the default) it is kept whole and flagged.",
+            schema: object(
+                json!({
+                    "areas_by_layer": { "type": "boolean" },
+                    "fills_cover": { "type": "boolean" },
+                    "follow_divided_fills": { "type": "boolean" }
+                }),
+                &[],
             ),
             read_only: false,
         },

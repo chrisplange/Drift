@@ -300,6 +300,7 @@ pub(super) fn info(s: &mut Session) -> Res {
         "relations": rels,
         "dimensions": dims,
         "fills": doc.fills().count(),
+        "rules": super::edit::rules_json(doc.rules()),
         "texts": doc.texts().count(),
         "blocks": blocks,
         "block_copies": doc.instances().count(),

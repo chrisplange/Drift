@@ -356,6 +356,7 @@ impl Session {
             }
             "layers" => self.step(&step("layers"), |s| edit::layers(s, a)),
             "add_fill" => self.step(&step("fill"), |s| edit::add_fill(s, a)),
+            "set_rules" => self.step(&step("drawing settings"), |s| edit::set_rules(s, a)),
             "add_text" => self.step(&step("text"), |s| text::add_text(s, a)),
             "edit_text" => self.step(&step("edit text"), |s| text::edit_text(s, a)),
             "blocks" => {
@@ -386,6 +387,8 @@ impl Session {
         self.editor.out.fill_changes.clear();
         let notice_before = self.editor.out.notice.clone();
         let info_before = self.editor.out.info.clone();
+        // Where every point is, to say so if the edit shifts the sketch as a whole.
+        let was = self.point_places();
         let result = f(self);
         if self.editor.doc.in_transaction() {
             self.editor.doc.rollback();
@@ -414,6 +417,19 @@ impl Session {
                     }
                     if let Some(notice) = notice {
                         o.insert("notice".into(), json!(notice));
+                    }
+                    // (A move asked for is no surprise.)
+                    if !label.ends_with("transform")
+                        && !label.ends_with("batch")
+                        && let Some(by) = self.shifted_whole(&was)
+                    {
+                        o.insert(
+                            "sketch_moved".into(),
+                            json!({
+                                "by": args::pt(by),
+                                "note": "nothing pins the sketch in place, and this edit moved what was already drawn, all together, by that much: texts, fills' seeds and anything placed by coordinates are where they were. Fix a point (add_relations fix) to keep the sketch where it is, or undo",
+                            }),
+                        );
                     }
                     o.insert("sketch".into(), self.status());
                 }
@@ -467,6 +483,47 @@ impl Session {
                 }),
             })
             .collect()
+    }
+
+    /// Where each point of the sketch is.
+    fn point_places(&self) -> Vec<(drift_core::EntityId, drift_core::DVec2)> {
+        let doc = &self.editor.doc;
+        doc.iter()
+            .filter_map(|(id, e)| match e.kind {
+                drift_core::EntityKind::Point(p) => Some((id, p)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How far the sketch has moved as a whole since `was`: when nearly all of the points
+    /// that were there (nine in ten, and eight at least) have gone the same way by the same
+    /// distance, and it is more than a hair.
+    fn shifted_whole(
+        &self,
+        was: &[(drift_core::EntityId, drift_core::DVec2)],
+    ) -> Option<drift_core::DVec2> {
+        let doc = &self.editor.doc;
+        let moves: Vec<drift_core::DVec2> = was
+            .iter()
+            .filter_map(|(id, p)| Some(doc.point(*id).ok()? - *p))
+            .collect();
+        if moves.len() < 8 {
+            return None;
+        }
+        // The move most of them made: the median, each way.
+        let median = |pick: fn(&drift_core::DVec2) -> f64| {
+            let mut v: Vec<f64> = moves.iter().map(pick).collect();
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let by = drift_core::DVec2::new(median(|m| m.x), median(|m| m.y));
+        if by.length() < 0.01 {
+            return None;
+        }
+        let near = by.length() * 1e-3 + 1e-6;
+        let same = moves.iter().filter(|m| m.distance(by) <= near).count();
+        (same * 10 >= moves.len() * 9).then_some(by)
     }
 
     /// Run `f` with the files it saves held back, for [`Self::write_held`] once all is well

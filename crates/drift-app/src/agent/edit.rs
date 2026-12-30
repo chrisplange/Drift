@@ -749,7 +749,8 @@ pub(super) fn fill_style(s: &mut Session, a: &Value) -> Result<FillStyle, String
     Ok(FillStyle {
         kind,
         color,
-        opacity: args::opt_f64(a, "opacity")?.unwrap_or(0.35).clamp(0.0, 1.0),
+        // (Opaque, as a fill made in Drift is.)
+        opacity: args::opt_f64(a, "opacity")?.unwrap_or(1.0).clamp(0.0, 1.0),
         weight: None,
     })
 }
@@ -775,6 +776,22 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     let regions = ed.regions();
     let area = drift_geom::regions::region_at(&regions, at).map(|r| r.area);
     let mut out = json!({ "id": id.to_string(), "area_mm2": area.map(args::num) });
+    // An edge on a hidden layer is an edge all the same: say so, and what stops it.
+    let doc = &ed.doc;
+    let mut unseen: Vec<String> = (doc.fill(id).into_iter())
+        .flat_map(|f| f.boundary.iter())
+        .filter_map(|e| doc.get(*e))
+        .filter_map(|e| doc.layer(e.layer).filter(|l| !l.visible))
+        .map(|l| l.name.clone())
+        .collect();
+    unseen.sort();
+    unseen.dedup();
+    if !unseen.is_empty() && !doc.rules().regions_by_layer {
+        out["bounded_by_hidden"] = json!({
+            "layers": unseen,
+            "note": "curves on a hidden layer are among this area's edges: closed areas are found among the curves of every layer, seen or not, so they cut it up. set_rules with `areas_by_layer`: true finds each layer's areas on their own",
+        });
+    }
     if restyled {
         out["restyled"] = json!(true);
         out["note"] = json!(format!(
@@ -827,4 +844,35 @@ pub(super) fn set_scale(s: &mut Session, a: &Value) -> Res {
     Ok(
         json!({ "scale": drift_core::sheets::scale_label(n, imperial), "text_height": args::num(style.text_world_height()) }),
     )
+}
+
+/// The drawing's rules for closed areas and fills, as the tools name them.
+pub(super) fn rules_json(r: drift_core::DrawingRules) -> Value {
+    json!({
+        "areas_by_layer": r.regions_by_layer,
+        "fills_cover": r.stacked_fills,
+        "follow_divided_fills": r.follow_divided_fills,
+    })
+}
+
+/// Change the drawing's rules for closed areas and fills (Drawing settings in Drift).
+pub(super) fn set_rules(s: &mut Session, a: &Value) -> Res {
+    let by_layer = args::opt_bool(a, "areas_by_layer")?;
+    let cover = args::opt_bool(a, "fills_cover")?;
+    let follow = args::opt_bool(a, "follow_divided_fills")?;
+    if by_layer.is_none() && cover.is_none() && follow.is_none() {
+        return Err(
+            "nothing to change: give `areas_by_layer`, `fills_cover` or `follow_divided_fills`"
+                .into(),
+        );
+    }
+    let ed = &mut s.editor;
+    ed.change_rules(|r| {
+        r.regions_by_layer = by_layer.unwrap_or(r.regions_by_layer);
+        r.stacked_fills = cover.unwrap_or(r.stacked_fills);
+        r.follow_divided_fills = follow.unwrap_or(r.follow_divided_fills);
+    });
+    // (The fills follow the areas as they are found now.)
+    ed.settle_areas();
+    Ok(json!({ "rules": rules_json(ed.doc.rules()) }))
 }

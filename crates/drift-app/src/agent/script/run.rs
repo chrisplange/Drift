@@ -2730,20 +2730,43 @@ impl<'s> Runner<'s> {
     }
 
     /// Fill or hatch an area, or set the fill walls are drawn with.
-    fn fill_at(&mut self, of: &Path, mut base: Value) -> R<()> {
+    fn fill_at(&mut self, of: &Path, base: Value) -> R<()> {
         if let Target::Band(walls) = self.resolve(of)? {
             let ids: Vec<Value> = walls.iter().map(|w| json!(w.to_string())).collect();
             self.exec("set_walls", json!({ "ids": ids, "fill": base }))?;
             return Ok(());
         }
-        base["at"] = xy(self.centre_of(of)?);
-        let v = self.exec("add_fill", base)?;
-        let id = v["id"]
-            .as_str()
-            .and_then(|v| v.strip_prefix('f')?.parse().ok());
-        if let Some(id) = id {
-            self.filled
-                .push((self.line, of.to_string(), drift_core::FillId(id)));
+        // A shape is filled whole: every closed area inside its outline, so one with a
+        // shape drawn inside it (a door with a panel) isn't filled in its middle alone.
+        let mut spots = match self.resolve(of)? {
+            Target::Area(outline) if outline.len() >= 3 => {
+                let regions = self.s.editor.regions();
+                let mut inside: Vec<(f64, DVec2)> = regions
+                    .iter()
+                    .map(|r| (r.area, crate::agent::regions::inside(r)))
+                    .filter(|(_, at)| in_polygon(&outline, *at))
+                    .collect();
+                inside.sort_by(|a, b| b.0.total_cmp(&a.0));
+                inside.into_iter().map(|(_, at)| at).collect()
+            }
+            _ => Vec::new(),
+        };
+        if spots.is_empty() {
+            spots.push(self.centre_of(of)?);
+        }
+        for at in spots {
+            let mut one = base.clone();
+            one["at"] = xy(at);
+            let v = self.exec("add_fill", one)?;
+            let id = v["id"]
+                .as_str()
+                .and_then(|v| v.strip_prefix('f')?.parse().ok());
+            // (An area filled already keeps its fill, with the new style: said once.)
+            if let Some(id) = id.map(drift_core::FillId)
+                && !self.filled.iter().any(|(_, _, f)| *f == id)
+            {
+                self.filled.push((self.line, of.to_string(), id));
+            }
         }
         Ok(())
     }
@@ -2895,4 +2918,16 @@ impl<'s> Runner<'s> {
         }
         e
     }
+}
+
+/// Whether `p` is inside the polygon `ring` (even-odd).
+fn in_polygon(ring: &[DVec2], p: DVec2) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    inside
 }

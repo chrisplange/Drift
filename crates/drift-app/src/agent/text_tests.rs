@@ -434,3 +434,125 @@ fn render_draws_a_fill_on_a_higher_layer_over_text() {
         "the text is over the fill"
     );
 }
+
+/// A script's `fill` fills a shape whole: one with a shape drawn inside it gets a fill in
+/// each closed area inside its outline, opaque.
+#[test]
+fn a_script_fills_a_shape_with_a_shape_inside_it_whole() {
+    let mut s = Session::new();
+    let out = s.call(
+        "run_script",
+        &json!({ "script": "rect door 900 x 2000 at 0,0 fixed\nrect panel 500 x 1400 at 200,300\nfill door #806040" }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let fills: Vec<_> = s.editor.doc.fills().map(|(_, f)| f.clone()).collect();
+    assert_eq!(fills.len(), 2, "the frame round the panel, and the panel");
+    assert!(fills.iter().all(|f| f.opacity == 1.0), "{fills:?}");
+    // A shape with nothing in it gets one, as before.
+    let mut s = Session::new();
+    let out = s.call(
+        "run_script",
+        &json!({ "script": "rect slab 900 x 2000 at 0,0 fixed\nfill slab #806040 opacity 0.5" }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let fills: Vec<_> = s.editor.doc.fills().map(|(_, f)| f.opacity).collect();
+    assert_eq!(fills, [0.5]);
+}
+
+/// An edit that shifts an unpinned sketch as a whole says so, with how far; one on a pinned
+/// sketch, or a move that was asked for, says nothing.
+#[test]
+fn an_edit_that_moves_the_whole_sketch_says_so() {
+    let grid = json!({ "items": [
+        { "type": "rectangle", "corner": [0, 0], "width": 400, "height": 300 },
+        { "type": "rectangle", "corner": [600, 0], "width": 400, "height": 300 },
+        { "type": "rectangle", "corner": [1200, 0], "width": 400, "height": 300 }
+    ]});
+    let mut s = Session::new();
+    ok(&mut s, "add_geometry", grid.clone());
+    // Moved behind the tools' back, as a solve that lets the sketch drift would.
+    let moved = s.step("Assistant: test", |s| {
+        let ids: Vec<_> = s.point_places();
+        s.editor.doc.begin();
+        for (id, p) in ids {
+            let _ = s
+                .editor
+                .doc
+                .set_point(id, p + drift_core::DVec2::new(150.8, 0.0));
+        }
+        s.editor.commit("Shift");
+        Ok(json!({}))
+    });
+    let v = moved.expect("the step");
+    assert_eq!(v["sketch_moved"]["by"], json!([150.8, 0.0]), "{v}");
+    // A move that was asked for.
+    let all: Vec<String> = (s.editor.doc.iter())
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id.to_string())
+        .collect();
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "move", "ids": all, "by": [10, 0] }),
+    );
+    assert!(v["sketch_moved"].is_null(), "{v}");
+    // An edit that moves a part of it.
+    let v = ok(
+        &mut s,
+        "move_point",
+        json!({ "point": "e1", "to": [-50, -50] }),
+    );
+    assert!(v["sketch_moved"].is_null(), "{v}");
+}
+
+/// A line on a hidden layer cuts a filled area in two, and the fill says so; with each
+/// layer's areas found on their own, the fill is the whole door.
+#[test]
+fn a_hidden_layers_line_cutting_a_fill_is_said_and_can_be_stopped() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Shelves" }] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "rectangle", "corner": [0, 0], "width": 400, "height": 800 }] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 400], "to": [400, 400] }], "layer": "Shelves" }),
+    );
+    ok(
+        &mut s,
+        "layers",
+        json!({ "update": [{ "layer": "Shelves", "visible": false }] }),
+    );
+    let v = ok(
+        &mut s,
+        "add_fill",
+        json!({ "at": [200, 200], "kind": "solid" }),
+    );
+    assert_eq!(v["area_mm2"], 160_000.0, "half the door: {v}");
+    assert_eq!(v["bounded_by_hidden"]["layers"], json!(["Shelves"]), "{v}");
+    assert_eq!(
+        ok(&mut s, "drawing_info", json!({}))["rules"]["areas_by_layer"],
+        false
+    );
+    ok(&mut s, "undo", json!({}));
+    let steps = s.editor.history.recorded();
+    let v = ok(&mut s, "set_rules", json!({ "areas_by_layer": true }));
+    assert_eq!(s.editor.history.recorded(), steps + 1, "one undo step");
+    assert_eq!(v["rules"]["areas_by_layer"], true, "{v}");
+    let v = ok(
+        &mut s,
+        "add_fill",
+        json!({ "at": [200, 200], "kind": "solid" }),
+    );
+    assert_eq!(v["area_mm2"], 320_000.0, "the whole door: {v}");
+    assert!(v["bounded_by_hidden"].is_null(), "{v}");
+    let e = err(&mut s, "set_rules", json!({}));
+    assert!(e.contains("nothing to change"), "{e}");
+}

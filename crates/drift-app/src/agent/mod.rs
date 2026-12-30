@@ -34,6 +34,7 @@ mod regions;
 mod render;
 mod schema;
 mod script;
+mod sheets;
 mod simplify;
 pub(crate) mod sketch;
 mod text;
@@ -361,6 +362,11 @@ impl Session {
                 let label = blocks::label(a);
                 self.step(&step(label), |s| blocks::blocks(s, a, image))
             }
+            "views" => self.step(&step(sheets::views_label(a)), |s| sheets::views(s, a)),
+            "sheets" => self.step(&step(sheets::sheets_label(a)), |s| sheets::sheets(s, a)),
+            "sheet_dimensions" => self.step(&step(sheets::dims_label(a)), |s| {
+                sheets::sheet_dimensions(s, a)
+            }),
             "import_file" => self.step(&step("import"), |s| files::import(s, a, image)),
             "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a, image)),
             "batch" => self.step(&step("batch"), |s| {
@@ -603,3 +609,6 @@ mod hunt_tests;
 
 #[cfg(test)]
 mod text_tests;
+
+#[cfg(test)]
+mod sheets_tests;

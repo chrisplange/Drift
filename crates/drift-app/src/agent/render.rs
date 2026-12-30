@@ -126,7 +126,83 @@ fn extent(s: &mut Session) -> Bounds {
     }
 }
 
+/// A sheet as it prints: its views in their frames, its own notes and dimensions, its title
+/// block and border.
+fn render_sheet(s: &mut Session, a: &Value, which: &Value, image: &mut Option<Vec<u8>>) -> Res {
+    for key in [
+        "region",
+        "relations",
+        "labels",
+        "dof_colors",
+        "points",
+        "dimensions",
+    ] {
+        if a.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "`{key}` is for a picture of the model, not of a sheet: a sheet is drawn as \
+                 it prints (what a view shows is the view's own: views update, `shows`)"
+            ));
+        }
+    }
+    let id = super::sheets::sheet(&s.editor.doc, which)?;
+    let max_px = args::opt_f64(a, "width")?
+        .unwrap_or(1600.0)
+        .clamp(64.0, 4096.0);
+    let painter = s.painter();
+    s.patterns.update(s.editor.doc.custom_patterns());
+    let patterns = &s.patterns;
+    let drawing = crate::output::as_finished(&mut s.editor, |ed| {
+        let sheet = ed.doc.sheet(id)?.clone();
+        let count = ed.doc.sheets().count();
+        let place = ed.doc.sheets().position(|(x, _)| x == id).unwrap_or(0);
+        let views = ed.doc.placed_views(&sheet);
+        let number = (place + 1, count);
+        Some(crate::output::sheet_drawing(
+            ed, patterns, &painter, &sheet, &views, number,
+        ))
+    })
+    .ok_or("no such sheet")?;
+    let size = drawing.size;
+    if size.min_element() <= 0.0 {
+        return Err("the sheet has no size".into());
+    }
+    let mm_per_px = size.max_element() / max_px;
+    let (w, h) = (
+        (size.x / mm_per_px).round().max(16.0) as u32,
+        (size.y / mm_per_px).round().max(16.0) as u32,
+    );
+    let mut canvas = Canvas::new(w, h, size).ok_or("the picture is too big")?;
+    raster::draw_over(&mut canvas, &drawing, |_| {});
+    *image = Some(canvas.png()?);
+    let doc = &s.editor.doc;
+    let views: Vec<Value> = doc
+        .sheet(id)
+        .map(|sh| doc.placed_views(sh))
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let b = v.frame.bounds();
+            json!({
+                "index": i, "name": v.name,
+                "frame": [args::num(b.min.x), args::num(b.min.y), args::num(b.max.x), args::num(b.max.y)],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "sheet": id.to_string(),
+        "width": w, "height": h,
+        "paper_size": args::pt(size),
+        "mm_per_pixel": args::num(mm_per_px),
+        "pixel_to_paper": "x = px * mm_per_pixel; y = paper_size[1] - py * mm_per_pixel (paper mm from the bottom left corner, y up)",
+        "views": views,
+    }))
+}
+
 pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
+    if let Some(which) = a.get("sheet").filter(|v| !v.is_null()) {
+        return render_sheet(s, a, which, image);
+    }
     let region = match a.get("region") {
         Some(Value::Array(v)) if v.len() == 4 => {
             let n: Vec<f64> = v.iter().filter_map(Value::as_f64).collect();

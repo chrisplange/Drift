@@ -22,6 +22,10 @@ Coordinates and lengths are millimetres with y up; angles are degrees counter-cl
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
 
+Text (signs, lettering, labels): add_text and edit_text set its words, font, bold, italic, height \
+and layer; list_texts says where each is and the box its letters take up; transform moves, turns, \
+scales and mirrors it by its id, with or without geometry.
+
 Work the way Drift is meant to be used, not by computing exact coordinates:
 1. To build or change geometry, write a Drift script and call run_script: rooms, walls, openings, \
 grids, arrays, relations and dimensions by name, in one call that is one undo step (its description \
@@ -532,13 +536,13 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "transform",
-            description: "Move, rotate, scale or mirror curves, or array them. ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
+            description: "Move, rotate, scale or mirror curves and texts (t.. ids, alone or with curves), or array curves. A text moves by its anchor, turns with its angle, scales with its height (by one factor) and is mirrored by its middle, still reading forwards (`created_texts`). ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
 mirror {axis line, keep_original (default true)}; linear_array {count, by} or {two of count, spacing, length; direction?, clear?}, rows? for a grid; circular_array {about, count, angle (total, default 360)}; path_array {along (a curve; those joined to it end to end too), count and spacing (as many as fit), or count alone (evenly), or spacing alone (at most that, evenly); align (default true: turned with the path), reverse (the other way than it goes by itself: towards the longer part)}. What an op has no use for is refused. \
 An array (`array`: its id) follows its original: change the original and every copy changes, and count, spacing, length and angles take variables. Its copies take no relations, dimensions or trims of their own; `plain: true` makes copies that do. Change it with edit_array. `copy` transforms a copy (move, rotate, scale).",
             schema: object(
                 json!({
                     "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array", "path_array"] },
-                    "ids": ids("Curves to transform"),
+                    "ids": ids("Curves (e..) and texts (t..) to transform"),
                     "by": coord(), "angle": value(), "about": coord(),
                     "factor": { "anyOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
                     "axis": id("Mirror line"), "keep_original": { "type": "boolean" },
@@ -643,13 +647,17 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "layers",
-            description: "Create, change or delete layers, move entities onto one, or choose the current layer (where new geometry goes).",
+            description: "Create, change or delete layers, move things onto one (`assign`: curves e.., texts t.., fills f.., block copies i.. and walls w..), change the order they are drawn in (`reorder`), or choose the current layer (where new geometry goes). `layers` in the result is in draw order, bottom to top: a layer's fills and text cover what is on the layers before it.",
             schema: object(
                 json!({
                     "create": { "type": "array", "items": { "type": "object", "properties": layer_props.clone(), "required": ["name"] } },
                     "update": { "type": "array", "items": { "type": "object", "description": "{layer, ...properties as in create}", "properties": layer_update } },
                     "delete": { "type": "array", "items": { "type": "string" } },
                     "assign": { "type": "object", "properties": { "layer": { "type": "string" }, "ids": { "type": "array", "items": { "type": "string" } } } },
+                    "reorder": { "type": "array", "description": "Each moves one layer in the draw order: just `above` or just `below` another layer, or `to` the top or the bottom", "items": { "type": "object", "properties": {
+                        "layer": layer.clone(), "above": layer.clone(), "below": layer.clone(),
+                        "to": { "type": "string", "enum": ["top", "bottom"] }
+                    }, "required": ["layer"] } },
                     "current": layer
                 }),
                 &[],
@@ -672,16 +680,51 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "add_text",
-            description: "Add a line (or lines) of text. Height is the capital height in mm (default: readable when printed at the drawing scale).",
+            description: "Add a line (or lines) of text. Height is the capital height in mm (default: readable when printed at the drawing scale). `font`: `sans` (the default) or `mono`, which are built in, or the family name of a font in the drawing or installed on this computer (\"Gotham\", \"Arial\"); one that is neither is refused, with the names near it, rather than shown in another font. A font is kept in the drawing where its licence allows, so the file reads the same elsewhere. Returns the text as list_texts does, with the `bounds` its letters take up: check those against the space it should fit.",
             schema: object(
                 json!({
                     "text": { "type": "string" }, "at": coord(), "height": { "type": "number" },
                     "angle": { "type": "number" }, "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "font": { "type": "string", "description": "sans, mono, or a font family's name" },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "line_spacing": { "type": "number", "description": "From one baseline to the next, in capital heights (default 1.6)" },
+                    "wrap": { "type": ["number", "null"], "description": "Lines longer than this (mm) are broken at spaces (default: only where the text has a line break)" },
                     "layer": layer
                 }),
                 &["text", "at"],
             ),
             read_only: false,
+        },
+        ToolSpec {
+            name: "edit_text",
+            description: "Change texts (t..) that are there: only what is given changes, on every text in `ids`, and the rest of each stays as it is (a new height keeps the font). One undo step. `at` places one text; to move several, or to move, turn, scale or mirror text with geometry, use transform, which takes text ids too. `wrap`: null takes the wrapping off. Returns the texts as list_texts does.",
+            schema: object(
+                json!({
+                    "ids": ids("Text ids (t..)"),
+                    "text": { "type": "string" }, "at": coord(), "height": { "type": "number" },
+                    "angle": { "type": "number" }, "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "font": { "type": "string", "description": "sans, mono, or a font family's name" },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "line_spacing": { "type": "number", "description": "From one baseline to the next, in capital heights" },
+                    "wrap": { "type": ["number", "null"], "description": "Lines longer than this (mm) are broken at spaces; null: only where the text has a line break" },
+                    "layer": layer
+                }),
+                &["ids"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "list_texts",
+            description: "List the drawing's texts: id, text, at (the anchor: on the first line's baseline, at its start, middle or end as `align` says), height (capital height, mm), angle, align, font, bold, italic, line_spacing, layer, and the `bounds` [min_x, min_y, max_x, max_y] and `size` its letters take up as drawn. `font_missing` marks a text whose font is neither in the drawing nor on this computer (`shown_in` says what it is drawn in).",
+            schema: object(
+                json!({
+                    "layer": layer,
+                    "within": region,
+                    "ids": ids("Only these texts")
+                }),
+                &[],
+            ),
+            read_only: true,
         },
         ToolSpec {
             name: "blocks",

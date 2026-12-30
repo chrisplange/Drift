@@ -320,6 +320,9 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Automation and AI
 - Standalone stdio MCP server. `apps/mcp/src/router.rs`
 - Agent tools: files, geometry, relations, dimensions, fills, text, offset, fillet/chamfer, trim/extend/split, transform, measure, analyze, render, batch, undo/redo, import, export, layers, blocks (make, place, explode, block ↔ group). `crates/drift-app/src/agent/schema.rs`
+- Text over the AI link and in Drift script: `add_text` takes a font (built in, in the drawing or installed; one that isn't there is refused and the names near it given), bold, italic, line spacing and wrap; `edit_text` changes texts that are there, only what is named, several in one undo step; `list_texts` gives each text with the box its letters take up; `transform` moves, turns, scales and mirrors texts with or without curves; in script, `text "OPEN" at 0,0 font "Gotham" bold italic`, and a script returns the texts it made. `crates/drift-app/src/agent/text.rs`
+- Layers over the AI link: `layers` puts texts, fills, block copies and walls on a layer by id as well as curves, and `reorder` moves a layer above or below another, or to the top or bottom. `crates/drift-app/src/agent/edit.rs`
+- A picture from `render` or Export PNG stacks as the canvas does: where fills cover what is beneath them, a fill on a higher layer is drawn over the lines and text of the layers under it. `crates/drift-app/src/agent/raster.rs`
 - Render to PNG with ids and status colours. `crates/drift-app/src/agent/render.rs`
 - Analyze: DOF, conflicts, open ends, closed areas. `crates/drift-app/src/agent/analyze.rs`
 - Drift script (rooms, walls, openings, grids, arrays, relations, dimensions; one undo step). `crates/drift-app/src/agent/script/run.rs`

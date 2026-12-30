@@ -36,6 +36,7 @@ mod schema;
 mod script;
 mod simplify;
 pub(crate) mod sketch;
+mod text;
 mod walls;
 
 use std::path::PathBuf;
@@ -322,6 +323,7 @@ impl Session {
             "library" => library::list(self, a),
             "list_entities" => inspect::list_entities(self, a),
             "list_constraints" => inspect::list_constraints(self, a),
+            "list_texts" => text::list_texts(self, a),
             "measure" => inspect::measure(self, a),
             "render" => render::render(self, a, image),
             "analyze" => analyze::analyze(self),
@@ -353,7 +355,8 @@ impl Session {
             }
             "layers" => self.step(&step("layers"), |s| edit::layers(s, a)),
             "add_fill" => self.step(&step("fill"), |s| edit::add_fill(s, a)),
-            "add_text" => self.step(&step("text"), |s| edit::add_text(s, a)),
+            "add_text" => self.step(&step("text"), |s| text::add_text(s, a)),
+            "edit_text" => self.step(&step("edit text"), |s| text::edit_text(s, a)),
             "blocks" => {
                 let label = blocks::label(a);
                 self.step(&step(label), |s| blocks::blocks(s, a, image))
@@ -597,3 +600,6 @@ mod tests;
 
 #[cfg(test)]
 mod hunt_tests;
+
+#[cfg(test)]
+mod text_tests;

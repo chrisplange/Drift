@@ -56,7 +56,7 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim angle a to b at p = 60°    (points: about p, counter-clockwise from a to b, up to 360°) | dim x ref
   dim plan [south east north west]   |   dim bed    (a floor plan's rows of dimensions outside it: openings, walls, overall; and a room's clear width and depth inside it. Prefer these to dimensioning a plan's walls one by one)
   label bed \"BEDROOM 1\" [centred]    (a room's goes where it covers nothing, near the middle, once all else is drawn: don't work out a place for it with `text`)
-  text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
+  text \"N\" at 0,12 m [align centre] [angle 90] [font \"Gotham\"] [bold] [italic]    (sized for the drawing's scale; `height 250` only for a size of its own; the texts made come back as `texts`, with their ids and the box each takes up)
   hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
@@ -321,6 +321,9 @@ fn run_at(
                 "plain_numbers_in": r.unit().symbol(),
                 "scale": r.scale_label(),
             });
+            if !r.texts.is_empty() {
+                v["texts"] = json!(r.texts);
+            }
             if let Some(line) = wants_scale(statements, annotates) {
                 if scale.is_some() {
                     r.note(line, format!(

@@ -104,6 +104,8 @@ pub(super) struct Runner<'s> {
     /// The tool calls made, as a batch takes them.
     pub calls: Vec<Value>,
     pub did: Vec<Value>,
+    /// The texts made (labels too), with their ids.
+    pub texts: Vec<Value>,
     pub skipped: Vec<Value>,
     /// Things that ran but look like mistakes (a door a few millimetres wide).
     pub warnings: Vec<Value>,
@@ -722,6 +724,7 @@ impl<'s> Runner<'s> {
             lines_of: HashMap::new(),
             calls: Vec::new(),
             did: Vec::new(),
+            texts: Vec::new(),
             skipped: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
@@ -798,6 +801,13 @@ impl<'s> Runner<'s> {
     fn exec(&mut self, tool: &str, args: Value) -> R<Value> {
         self.calls.push(json!({ "tool": tool, "args": args }));
         let out = self.s.run_call(tool, &args, &mut self.image);
+        if tool == "add_text"
+            && let Ok(v) = &out
+        {
+            self.texts.push(json!({
+                "id": v["id"], "text": v["text"], "at": v["at"], "bounds": v["bounds"],
+            }));
+        }
         out.map_err(|e| e.trim_end_matches(" (nothing was changed)").to_owned())
     }
 
@@ -1646,8 +1656,20 @@ impl<'s> Runner<'s> {
                 height,
                 align,
                 angle,
+                font,
+                bold,
+                italic,
             } => {
                 let mut args = json!({ "text": text, "at": xy(self.xy(at)?) });
+                if let Some(f) = font {
+                    args["font"] = json!(f);
+                }
+                if *bold {
+                    args["bold"] = json!(true);
+                }
+                if *italic {
+                    args["italic"] = json!(true);
+                }
                 if let Some(h) = height {
                     args["height"] = json!(self.len(h)?);
                 }

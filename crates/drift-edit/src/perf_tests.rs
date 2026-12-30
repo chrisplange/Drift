@@ -390,6 +390,7 @@ fn sheet_import_with(cells: usize, fill_every: usize, overshoot: f64) -> drift_i
                         .collect(),
                 ],
                 solid: true,
+                swatch: None,
                 pattern: "SOLID".into(),
                 scale: 1.0,
                 angle: 0.0,

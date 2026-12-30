@@ -108,6 +108,8 @@ struct PageDrawing {
     cut_short: bool,
     /// An Illustrator file saved without its PDF copy has only a page saying so.
     stands_in: bool,
+    /// Areas are filled with patterns (gradients, or tiles), which aren't read.
+    patterns: bool,
     /// What Illustrator keeps in the file for itself, where the page isn't all there is to
     /// read: it is a stand-in, or has no layers.
     own: Option<Result<Vec<u8>, String>>,
@@ -291,7 +293,8 @@ impl PageDrawing {
     }
 
     /// The drawing of a file whose page has no layers (one saved as Illustrator CS or
-    /// earlier), from Illustrator's own data, if that has them and shows all the page does.
+    /// earlier), or has a pattern's tiles where Drift has a hatch, from Illustrator's own data,
+    /// if that has them and shows all the page does.
     /// What a mask made of text hides comes in whole that way, which is easier to put right
     /// than a drawing with all its layers in one; an image left out isn't.
     fn layered_artwork(&self, name: &str) -> Option<Artwork> {
@@ -301,10 +304,21 @@ impl PageDrawing {
             .skipped
             .keys()
             .all(|what| what == crate::ai::MASKS || what == crate::ai::HIDDEN);
-        if art.layers.len() < 2 || !whole {
+        let hatched = || {
+            let mut swatches = art.paths.iter().filter_map(|p| p.swatch.as_ref());
+            swatches.any(|s| s.hatch(DVec2::ZERO, drift_draft::find).is_some())
+        };
+        let why = if !whole {
             return None;
-        }
-        art.note("Its layers are from Illustrator's own data: the file's PDF copy has none");
+        } else if self.layer_order.is_empty() && art.layers.len() >= 2 {
+            "Its layers are from Illustrator's own data: the file's PDF copy has none"
+        } else if self.patterns && hatched() {
+            "It is read from Illustrator's own data, which has its hatches: the file's PDF copy \
+             has tiles in their place"
+        } else {
+            return None;
+        };
+        art.note(why);
         Some(art)
     }
 }
@@ -475,6 +489,7 @@ pub fn read_artwork(bytes: &[u8], number: u32, name: &str) -> Result<Artwork, St
                 dashes: s.dashes.iter().map(|d| d * mm).collect(),
             }),
             fill: path.fill.map(|(color, _)| color),
+            swatch: None,
             fill_rule: path.fill.map_or_else(FillRule::default, |(_, rule)| rule),
             fill_opacity: path.fill_opacity,
         });
@@ -630,6 +645,7 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         soft_masks: false,
         cut_short: false,
         stands_in: false,
+        patterns: false,
     };
     let content = doc.get_page_content(page_id);
     let (resources, inherited_ids) = doc
@@ -680,10 +696,11 @@ fn read_drawing(bytes: &[u8], number: u32, outline_text: bool) -> Result<PageDra
         soft_masks: reader.soft_masks,
         cut_short: reader.cut_short,
         stands_in: reader.stands_in,
+        patterns: reader.patterns,
         own: None,
     };
     page.stands_in |= page.texts.iter().any(|t| says_no_content(&t.text));
-    if page.stands_in || (page.layer_order.is_empty() && count == 1) {
+    if page.stands_in || ((page.layer_order.is_empty() || page.patterns) && count == 1) {
         page.own = illustrator_data(&doc, page_id);
     }
     Ok(page)
@@ -936,6 +953,8 @@ struct Reader<'a> {
     cut_short: bool,
     /// It says the file has no PDF copy of its drawing.
     stands_in: bool,
+    /// Areas are filled with patterns (gradients, or tiles), which aren't read.
+    patterns: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -1516,6 +1535,7 @@ impl<'a> Reader<'a> {
                         gs.stroke_space = space;
                         gs.stroke = initial.unwrap_or(gs.stroke);
                     } else {
+                        self.patterns |= matches!(space, Space::Pattern);
                         gs.fill_space = space;
                         gs.fill = initial.unwrap_or(gs.fill);
                     }

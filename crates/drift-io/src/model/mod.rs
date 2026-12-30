@@ -682,6 +682,7 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
                 // (Made a hatch below: a DXF one carries its lines at real size, and this is to be
                 // at paper size, as Drift's own are.)
                 solid: true,
+                swatch: None,
                 pattern: String::new(),
                 scale: 1.0,
                 angle: 0.0,

@@ -82,6 +82,7 @@ fn every_menu_item_comes_from_the_registry() {
         "Combine",
         "Appearance",
         "Dimensions and notes",
+        "Hatches as Illustrator patterns",
         "System",
         "Midnight",
         "Obsidian",

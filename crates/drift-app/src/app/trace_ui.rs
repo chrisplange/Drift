@@ -25,6 +25,9 @@ pub(crate) struct Tracing {
     /// A trace under way on a thread of its own, to be taken when it is done (a newer one
     /// takes its place: what an older one finds is never looked at).
     waiting: Option<std::sync::mpsc::Receiver<Vec<Shape>>>,
+    /// How many times it has been traced (for the tests: a frame that changes nothing
+    /// mustn't trace again).
+    pub(crate) started: u32,
 }
 
 impl DriftApp {
@@ -40,6 +43,7 @@ impl DriftApp {
             hide: true,
             refused: None,
             waiting: None,
+            started: 0,
         });
         self.retrace(ctx);
     }
@@ -50,6 +54,7 @@ impl DriftApp {
     fn retrace(&mut self, ctx: &egui::Context) {
         let Some(trace) = &mut self.trace else { return };
         trace.waiting = None;
+        trace.started += 1;
         let job = match self.drawing.editor.trace_job(trace.id, &trace.options) {
             Ok(job) => job,
             Err(why) => {

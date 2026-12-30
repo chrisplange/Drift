@@ -775,7 +775,10 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     h.get_by_label("Trace…").click();
     h.run();
     traced(&mut h);
+    // (Frames that change nothing don't trace it again.)
+    h.run_steps(4);
     let trace = h.state().trace.as_ref().expect("a trace to look at");
+    assert_eq!(trace.started, 1);
     assert_eq!((trace.id, trace.shapes.len()), (id, 4));
     assert_eq!(lines(&h), 0);
     save_png("drift_ui_trace_preview.png", &mut h);
@@ -790,7 +793,14 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     traced(&mut h);
     h.get_by_label("Keep").click();
     h.run();
-    assert!(h.state().trace.is_none());
+    assert!(
+        h.state().trace.is_none(),
+        "Keep kept it: started {:?}",
+        h.state()
+            .trace
+            .as_ref()
+            .map(|t| (t.started, t.shapes.len()))
+    );
     assert_eq!(lines(&h), 4);
     let ed = &h.state().drawing.editor;
     assert_eq!(ed.selection.len(), 4);

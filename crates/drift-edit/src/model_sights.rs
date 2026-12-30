@@ -106,7 +106,7 @@ impl Editor {
                 }
                 Some((id, old)) => {
                     let from = sight.changed(&old).unwrap_or(old);
-                    let to = model.redraw(&from, file, from.unit_mm);
+                    let to = model.redraw_framed(&from, file, from.unit_mm, sight.frame.as_ref());
                     to.and_then(|to| self.update_model(id, &to)).map(|_| false)
                 }
                 None => model.first_sight(file, METER, &sight).and_then(|mut to| {

@@ -314,16 +314,20 @@ axonometric, a look down at one room.
 2. Save, or click **Send Now**. In Drift, click **Update views**.
 
 Each such camera gets a view to the right of the drawing, called as the camera is, with a view round it to
-put on a sheet. It shows all of the model from where the camera looks. Turn the camera in Blender and the
-same view is of the new side at the next update; rename it and Drift draws a new view, and leaves the old
+put on a sheet. It shows what is in the camera's frame, from where the camera looks: a line that goes on
+past the frame ends at it, and a circle it cuts is an arc. Turn the camera in Blender, move it, or change
+its **Orthographic Scale**, and the same view shows that at the next update; rename it and Drift draws a new view, and leaves the old
 one as it was. Delete the camera and its view stays.
 
 **Limit What Is Sent**, the tick beside it, is apart from that: only the objects that reach into that
 camera's frame, between its clip start and end, go into the model at all, each of them whole. Use it to
 keep a big site out of the sections of one house. With several such cameras, what any of them sees goes.
 
-- A camera's view isn't cut off at its frame, nor at its clip start: it is the camera's direction that
-  counts. To see less, limit what is sent, or leave parts out.
+- The frame is the camera's, as the render's shape has it: change the scene's resolution and it is another
+  shape. Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
+  far. To see less of that, limit what is sent.
+- A camera that has nothing of the model in its frame draws nothing, and Drift says so. One that had a
+  view keeps it as it was.
 - Hidden lines aren't drawn in these views.
 
 ## 8. Any Blender scene, without a plan

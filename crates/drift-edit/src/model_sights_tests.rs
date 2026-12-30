@@ -169,3 +169,77 @@ fn a_camera_of_the_file_is_a_view_beside_the_drawing_and_follows_the_camera() {
         assert!(Extras::said(&plan_with(&bad)).cameras.is_empty(), "{bad}");
     }
 }
+
+/// What a camera's view draws, as a box round its lines, in millimeters from the view's middle.
+fn drawn(ed: &Editor, camera: &str) -> drift_core::Bounds {
+    let (_, m) = ed.doc.models().find(|(_, m)| m.camera == camera).unwrap();
+    let mut all = drift_core::Bounds::EMPTY;
+    for b in m.views[0].curves.iter().map(|c| c.shape.bounds()) {
+        all.include(b.min);
+        all.include(b.max);
+    }
+    all
+}
+
+#[test]
+fn a_cameras_view_is_cut_off_at_its_frame() {
+    // Two meters wide and one high, on the middle of the south side, a meter and a half up.
+    let narrow = SOUTH
+        .replace("\"width\": 12", "\"width\": 2")
+        .replace("\"height\": 6", "\"height\": 1");
+    let (model, file, extras) = read(&plan_with(&narrow));
+    let mut ed = Editor::new(Document::new());
+    let done = ed.update_sights(&model, &file, &extras);
+    assert_eq!((done.new, &done.notes[..]), (2, &[][..]));
+    let seen = drawn(&ed, "South");
+    let size = seen.size();
+    assert!(
+        size.x <= 2000.0 + 1e-6 && size.y <= 1000.0 + 1e-6,
+        "{size:?}"
+    );
+    assert!(
+        size.x > 500.0 && size.y > 500.0,
+        "something is in it: {size:?}"
+    );
+    // The frame is where the camera has it: its middle 1.5 m up, on x = 2.5 m. (The view's own
+    // middle is the model's.)
+    let (_, m) = ed.doc.models().find(|(_, m)| m.camera == "South").unwrap();
+    let middle = m.middle * m.unit_mm;
+    let frame = drift_core::Bounds::from_center_half_size(
+        DVec2::new(2500.0 - middle.x, 1500.0 - middle.z),
+        DVec2::new(1000.0 + 1e-6, 500.0 + 1e-6),
+    );
+    assert!(
+        seen.min.cmpge(frame.min).all() && seen.max.cmple(frame.max).all(),
+        "{seen:?} isn't in {frame:?}"
+    );
+    // Something is cut at it: a line ends on its top or its bottom.
+    assert!((seen.max.y - frame.max.y).abs() < 1e-3 || (seen.min.y - frame.min.y).abs() < 1e-3);
+    // Its view on a sheet is round what is drawn, not the whole model.
+    let view = ed.doc.view(m.views[0].view.unwrap()).unwrap();
+    assert!(view.size.x < 3000.0, "{:?}", view.size);
+    // Widened in Blender, the same view shows more at the next update; moved off the model, it
+    // is said, and the view stays as it was.
+    let (model, file, extras) = read(&plan_with(SOUTH));
+    let done = ed.update_sights(&model, &file, &extras);
+    assert_eq!((done.new, done.again, &done.notes[..]), (0, 2, &[][..]));
+    let wide = drawn(&ed, "South");
+    assert!(wide.size().x > 6000.0, "{wide:?}");
+    let away = SOUTH.replace("[2.5, -9, 1.5]", "[2.5, -9, 40]");
+    let (model, file, extras) = read(&plan_with(&away));
+    let done = ed.update_sights(&model, &file, &extras);
+    assert!(drawn(&ed, "South").size().x > 6000.0);
+    assert_eq!(done.again, 1, "{done:?}");
+    assert!(
+        done.notes.len() == 1 && done.notes[0].starts_with("South: "),
+        "{done:?}"
+    );
+    // A camera that sees nothing from the start draws nothing, and says so.
+    let mut ed = Editor::new(Document::new());
+    let done = ed.update_sights(&model, &file, &extras);
+    assert_eq!(done.new, 1);
+    assert!(
+        done.notes[0].contains("nothing of the model in its frame"),
+        "{done:?}"
+    );
+}

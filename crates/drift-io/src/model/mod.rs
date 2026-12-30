@@ -8,6 +8,7 @@
 mod arcs;
 mod beside;
 pub mod cad;
+mod crop;
 mod cut;
 mod edges;
 mod faces;
@@ -51,7 +52,7 @@ pub use project::{Camera, Drawn};
 pub use snap::{Caught, Features, Level};
 pub use solid::{Lens, Shot, Solid, Veil};
 pub use turn::Turn;
-pub use update::{ModelFile, Redrawn, RedrawnView, Sight, ViewNow};
+pub use update::{Framed, ModelFile, Redrawn, RedrawnView, Sight, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
 use parts::Solids;
@@ -364,9 +365,23 @@ struct Posed {
     size: DVec3,
     across: f64,
     frame: Frame,
+    /// What its views are cut off at, in the view's own millimeters: a camera's frame.
+    crop: Option<Bounds>,
 }
 
 impl Posed {
+    /// Cut the views off at the frame of a camera of the file.
+    fn framed(&mut self, frame: Option<&Framed>) {
+        self.crop = frame.map(|f| {
+            let middle = Side::Front.camera().flat(self.frame.place(f.at));
+            let half = DVec2::new(f.width, f.height) * (0.5 * self.frame.unit_mm);
+            Bounds {
+                min: middle - half,
+                max: middle + half,
+            }
+        });
+    }
+
     /// Of `shown`, which is all of the model `whole` or some of its parts: its size and its place
     /// are the whole's.
     fn new(whole: &Mesh, shown: &Mesh, options: &Options) -> Result<Self, String> {
@@ -392,6 +407,7 @@ impl Posed {
             size: hi - lo,
             across,
             frame,
+            crop: None,
         })
     }
 
@@ -402,6 +418,10 @@ impl Posed {
         let hidden = hidden && !side.is_section() && side != Side::Isometric;
         let cut: Vec<Stretch> = cut.map(Stretch::whole).into_iter().collect();
         let drawn = self.drawn(&camera, &cut, hidden);
+        let drawn = match self.crop {
+            Some(frame) => crop::cropped(drawn, frame),
+            None => drawn,
+        };
         // Its box on the view, whatever is drawn: views of one model line up by it.
         let half = if side == Side::Isometric {
             let corner = |s: DVec3| camera.flat(self.size * 0.5 * s).abs();

@@ -91,6 +91,14 @@ pub struct ViewNow {
     pub of: Vec<Option<usize>>,
 }
 
+/// A camera's frame, in the file's unit and axes: its middle, and how wide and high it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framed {
+    pub at: DVec3,
+    pub width: f64,
+    pub height: f64,
+}
+
 /// One view of a model that isn't of the views an import sets out: as a camera of its file has
 /// it, or over the plan.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +111,8 @@ pub struct Sight {
     pub side: Side,
     /// The parts that aren't drawn.
     pub left_out: BTreeSet<String>,
+    /// What the view is cut off at: a camera sees what is in its frame.
+    pub frame: Option<Framed>,
 }
 
 impl Sight {
@@ -114,6 +124,11 @@ impl Sight {
             turn: camera.turn(),
             side: Side::Front,
             left_out: BTreeSet::new(),
+            frame: Some(Framed {
+                at: camera.at,
+                width: camera.width,
+                height: camera.height,
+            }),
         }
     }
 
@@ -125,6 +140,7 @@ impl Sight {
             turn: Turn::NONE,
             side: Side::Top,
             left_out: own.iter().cloned().collect(),
+            frame: None,
         }
     }
 
@@ -170,7 +186,8 @@ impl Model {
         if shown.mesh.triangles.is_empty() {
             return Err("there is nothing in it but what the drawing has already".into());
         }
-        let posed = self.posed(&shown, &options)?;
+        let mut posed = self.posed(&shown, &options)?;
+        posed.framed(sight.frame.as_ref());
         let (_, drawn) = posed.view(sight.side, None, false);
         let boxes = drawn.shapes.iter().map(|(s, _)| s.bounds());
         let bounds = boxes.fold(Bounds::EMPTY, |mut all, b| {
@@ -179,7 +196,10 @@ impl Model {
             all
         });
         if bounds.is_empty() {
-            return Err("there is nothing of the model where it looks".into());
+            return Err(match sight.frame {
+                Some(_) => "there is nothing of the model in its frame".into(),
+                None => "there is nothing of the model where it looks".into(),
+            });
         }
         let placed = Placed {
             side: sight.side,
@@ -319,6 +339,17 @@ impl Model {
         file: &ModelFile,
         unit_mm: f64,
     ) -> Result<Redrawn, String> {
+        self.redraw_framed(old, file, unit_mm, None)
+    }
+
+    /// [`Self::redraw`], with the views cut off at `frame`: a camera's, as its file has it now.
+    pub fn redraw_framed(
+        &self,
+        old: &ModelSource,
+        file: &ModelFile,
+        unit_mm: f64,
+        frame: Option<&Framed>,
+    ) -> Result<Redrawn, String> {
         let sides = old.views.iter().filter_map(|v| Side::named(&v.side));
         let options = Options {
             unit_mm,
@@ -338,7 +369,13 @@ impl Model {
         if shown.mesh.triangles.is_empty() {
             return Err("all there is in it was left out of the drawing".into());
         }
-        let posed = self.posed(&shown, &options)?;
+        let mut posed = self.posed(&shown, &options)?;
+        posed.framed(frame);
+        // (A camera turned away from the model would leave its view with nothing in it: the
+        // view stays as it was, and that is said.)
+        if frame.is_some() && posed.view(Side::Front, None, false).1.shapes.is_empty() {
+            return Err("there is nothing of the model in its frame".into());
+        }
         let near = (old.size.length().max(posed.across) * SAME_PLACE).max(1e-9);
         let laid = self.laid(old, &posed, &options, near);
         let recentered = laid.recentered;

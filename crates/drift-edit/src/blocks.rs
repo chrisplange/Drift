@@ -1577,7 +1577,9 @@ impl Editor {
         self.doc.begin();
         let block = self.doc.block_named(&entry.block.name).unwrap_or_else(|| {
             let block = crate::library::par::localized(&entry.block, self.doc.units());
-            self.doc.add_block(block)
+            let id = self.doc.add_block(block);
+            crate::library::kinds::classify(&mut self.doc, id);
+            id
         });
         self.put_block(block, true);
         self.commit("Change size");
@@ -1694,7 +1696,8 @@ impl Editor {
         let n = missing.len();
         self.doc.begin();
         for b in missing {
-            self.doc.add_block(b);
+            let id = self.doc.add_block(b);
+            crate::library::kinds::classify(&mut self.doc, id);
         }
         self.commit(if n == 1 { "Add block" } else { "Add blocks" });
         n
@@ -1709,6 +1712,7 @@ impl Editor {
         let block = crate::library::par::localized(&entry.block, self.doc.units());
         self.doc.begin();
         let id = self.doc.add_block(block);
+        crate::library::kinds::classify(&mut self.doc, id);
         self.commit("Add block");
         id
     }

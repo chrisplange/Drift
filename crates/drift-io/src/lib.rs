@@ -249,7 +249,9 @@ pub const EXTENSION: &str = "drift";
 /// 54.25 where views of 3D models came from (`models`);
 /// 54.26 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`;
 /// 54.27 whether driven dimensions are in brackets (`brackets` in `drafting`);
-/// 54.28 where a 3D model's file was from the drawing (`relative` on a model).
+/// 54.28 where a 3D model's file was from the drawing (`relative` on a model);
+/// 54.29 the drawing's `categories`, a block's `category`, and how high a category, a block
+/// and a block's type are (`bottom` and `height`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1219,6 +1221,9 @@ struct FileRecord {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's categories, in the order of its list (54.29).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<blocks::CategoryRecord>,
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
@@ -1655,6 +1660,9 @@ struct FileOut<'a> {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's categories, in the order of its list (54.29).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<blocks::CategoryRecord>,
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
@@ -1936,6 +1944,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .iter()
             .map(sheets::view_template_record)
             .collect(),
+        categories: doc.categories().map(blocks::category_record).collect(),
         rooms: doc.rooms().map(rooms::room_record).collect(),
         keynotes: match &as_read.keynotes {
             Some(as_read) => as_read.clone(),
@@ -2208,6 +2217,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     let mut said: Vec<String> = note.into_iter().collect();
     // Layers, blocks and copies first: a dimension may be on a copy's geometry.
     read_layers(&mut doc, file.layers)?;
+    // (Before the blocks, which are checked against them.)
+    blocks::insert_categories(&mut doc, file.categories)?;
     doc.reserve_ids(layers.ids());
     read_blocks(
         &mut doc,

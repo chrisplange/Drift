@@ -789,69 +789,51 @@ impl Editor {
             && (report.unwritten || self.new_conflict_named(report) || self.newly_failing(report)))
             || self.left_a_gap_unmet()
             || self.left_a_wall_no_room()
-            || self.asks_too_tight_a_wall()
     }
 
-    /// Whether the edit set a radius on a curved wall's face that would put its centreline
-    /// through its centre: that is lowered to nothing, so the solve passes it over and it was
-    /// taken with the wall left as it was. One already so (in a file) blocks nothing.
-    fn asks_too_tight_a_wall(&self) -> bool {
+    /// Whether the edit leaves a curved wall that was there before it no room for a size on it:
+    /// its inner face at or through its centre where a driving radius, diameter or gap names
+    /// its centreline or a face of it, or a radius typed for a face that would put the
+    /// centreline there. The wall can't be made then: it was left drawn as before with the new
+    /// size on it (the late review of #860). A wall that had no room before the edit is the
+    /// drawing's, and so is a copy of one: neither blocks anything (the review of #1030).
+    fn left_a_wall_no_room(&self) -> bool {
         if !self.doc.has_walls() {
             return false;
         }
-        let sizes = |id: &ConstraintId| {
-            !self.doc.is_driven(*id)
-                && matches!(
-                    self.doc.constraint(*id),
-                    Some(Constraint::Radius { .. } | Constraint::Diameter { .. })
-                )
-        };
-        // (A wall made thicker asks it of every radius on it.)
-        let (walls, _) = self.doc.walls_and_paths_touched_in_transaction();
-        let thicker = walls.into_iter().any(|w| {
-            let offsets = |w: Option<&drift_core::Wall>| w.map(drift_core::Wall::offsets);
-            offsets(self.doc.wall(w)) != offsets(self.doc.wall_before_transaction(w).as_ref())
-        });
-        let asked: Vec<ConstraintId> = if thicker {
-            self.doc.constraints().map(|(id, _)| id).collect()
-        } else {
-            self.doc.constraints_touched_in_transaction()
-        };
-        asked.iter().filter(|id| sizes(id)).any(|id| {
-            self.doc.constraint(*id).is_some_and(|c| {
-                matches!(
-                    drift_geom::walls::lower::lower_constraint(&self.doc, c),
-                    Some(Err(why)) if why == drift_geom::walls::lower::TOO_TIGHT
-                )
-            })
-        })
-    }
-
-    /// Whether a size on a curved wall (a driving radius, diameter or gap, on its centreline
-    /// or a face of it) leaves it no room inside: its inner face at or through its centre. The
-    /// wall can't be made then, and was left drawn as before with the new size on it (the late
-    /// review of #860). Only where the edit left it so: a wall without room before it is the
-    /// drawing's, and blocks nothing.
-    fn left_a_wall_no_room(&self) -> bool {
+        // The radii this edit typed (or took off a reference): the rest ask nothing new of a
+        // wall whose record stays.
+        let typed: HashSet<ConstraintId> = (self.doc.constraints_touched_in_transaction())
+            .into_iter()
+            .filter(|c| self.radius_asked(*c).is_some())
+            .collect();
         self.doc.walls().any(|(id, wall)| {
             let Some(path) = self.doc.path(wall.centre) else {
                 return false;
             };
-            // (Hardly ever: no arc is as tight as its wall is thick, and nothing more is read.)
-            let tight = |c: &EntityId| {
-                matches!(
-                    self.doc.get(*c).map(|e| e.kind),
+            let arc = |c: EntityId| {
+                let arc = matches!(
+                    self.doc.get(c).map(|e| e.kind),
                     Some(EntityKind::Arc { .. })
-                ) && drift_solver::radius_of(&self.doc, *c)
-                    .is_some_and(|r| r <= wall.thickness * (1.0 + 1e-6))
+                );
+                arc.then(|| drift_solver::radius_of(&self.doc, c)).flatten()
             };
-            if !path.curves.iter().any(tight) {
+            // (Hardly ever: no arc is as tight as its wall is thick.)
+            let tight = (path.curves.iter())
+                .any(|c| arc(*c).is_some_and(|r| r <= wall.thickness * (1.0 + 1e-6)));
+            let was = self.doc.wall_before_transaction(id);
+            let Some(was) =
+                was.filter(|w| tight || !typed.is_empty() || w.offsets() != wall.offsets())
+            else {
+                return false;
+            };
+            if !tight && !path.curves.iter().any(|c| arc(*c).is_some()) {
                 return false;
             }
             let Ok((segs, ..)) = drift_geom::walls::regen::centreline(&self.doc, wall) else {
                 return false;
             };
-            let was = self.doc.wall_before_transaction(id);
+            let thicker = was.offsets() != wall.offsets();
             path.curves
                 .iter()
                 .zip(&segs)
@@ -860,25 +842,56 @@ impl Editor {
                     let drift_geom::walls::Seg::Arc { radius, ccw, .. } = *seg else {
                         return false;
                     };
-                    let room = |w: &drift_core::Wall, radius: f64| {
-                        // (Turning left, counter-clockwise, the left face is towards the centre.)
-                        let (left, right) = w.offsets();
-                        let inner = if ccw {
-                            left.max(right)
-                        } else {
-                            -left.min(right)
-                        };
-                        // (Past what a solve leaves over: a size for no room at all can land a hair
-                        // inside it.)
-                        radius - inner > 1e-6 * w.thickness.max(1.0)
+                    // How much larger than the centreline's a face's radius is. (Turning left,
+                    // counter-clockwise, the left face is towards the centre.)
+                    let larger = |w: &drift_core::Wall, left: bool| {
+                        let (l, r) = w.offsets();
+                        let o = if left { l } else { r };
+                        if ccw { -o } else { o }
                     };
-                    !room(wall, radius)
-                        && was
-                            .as_ref()
-                            .is_none_or(|w| self.arc_radius_before(arc).is_none_or(|r| room(w, r)))
-                        && self.sized_on_wall(wall, k, arc)
+                    // (Past what a solve leaves over: a size for no room at all can land a hair
+                    // inside it.)
+                    let room = |w: &drift_core::Wall, radius: f64| {
+                        radius + larger(w, true).min(larger(w, false)) > 1e-6 * w.thickness.max(1.0)
+                    };
+                    let left_none = !room(wall, radius)
+                        && self.arc_radius_before(arc).is_some_and(|r| room(&was, r))
+                        && self.sized_on_wall(wall, k, arc);
+                    // A radius for a face is lowered to its centreline's: to nothing where that
+                    // is none, so the solve passes it over.
+                    let asked_none = || {
+                        (wall.made.curves.iter())
+                            .filter(|(key, _)| usize::from(key.seg) == k)
+                            .filter_map(|(key, face)| match key.part {
+                                drift_core::Part::Left => Some((true, *face)),
+                                drift_core::Part::Right => Some((false, *face)),
+                                _ => None,
+                            })
+                            .any(|(left, face)| {
+                                self.doc.constraints_on(face).any(|c| {
+                                    let Some(r) = self.radius_asked(c) else {
+                                        return false;
+                                    };
+                                    r - larger(wall, left) <= 0.0
+                                        && (typed.contains(&c) || r - larger(&was, left) > 0.0)
+                                })
+                            })
+                    };
+                    left_none || ((thicker || !typed.is_empty()) && asked_none())
                 })
         })
+    }
+
+    /// The radius a driving radius or diameter asks for; None for any other constraint.
+    fn radius_asked(&self, id: ConstraintId) -> Option<f64> {
+        if self.doc.is_driven(id) {
+            return None;
+        }
+        match *self.doc.constraint(id)? {
+            Constraint::Radius { value, .. } => Some(value),
+            Constraint::Diameter { value, .. } => Some(value / 2.0),
+            _ => None,
+        }
     }
 
     /// An arc's radius as the open transaction began, if it was there.

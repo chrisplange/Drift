@@ -1081,40 +1081,155 @@ fn an_active_wall_flings_no_wall_the_relation_can_leave_alone() {
     }
 }
 
-/// The same for a size typed (the review's third case): the free wall is carried off, and the
-/// L beside it keeps its lengths.
+/// A distance typed past a detail beside a sized house stretches the detail's line, however
+/// far: the house it is measured from stays (the review of #1030: past three times the
+/// line's length the house was moved instead). As drawn, with nothing active and with either
+/// of the two.
 #[test]
-fn a_distance_typed_between_faces_flings_no_wall_beside_them() {
-    let (mut ed, lines, faces) = ell_and_free(v(4000.0, 3000.0), v(6000.0, 3300.0));
-    for l in [lines[1][0], lines[2][0]] {
-        ed.add_constraints("Vertical", &[Constraint::Vertical { line: l }])
-            .unwrap();
-    }
-    let was = lengths(&ed, &lines);
-    let far = [faces[1], faces[2]]
-        .into_iter()
-        .max_by(|a, b| {
-            let x = |f: &EntityId| ed.doc.ref_point(*f).unwrap().x;
-            x(a).total_cmp(&x(b))
-        })
-        .unwrap();
-    let c = Constraint::PointLineDistance {
-        point: far,
-        line: faces[0],
-        value: 1.0,
-    };
-    let reads = drift_solver::measure(&ed.doc, &c).unwrap();
-    for active in [None, Some(far), Some(faces[0])] {
-        let mut ed2 = Editor::new(ed.doc.clone());
-        let d = ed2.add_dimension(c.with_value(reads), None).unwrap();
-        ed2.selection = [faces[0], far].into();
-        ed2.set_active(active);
-        ed2.set_dimension(d, 10.0 * reads).unwrap();
-        assert!((ed2.dimension_value(d).unwrap() - 10.0 * reads).abs() < 1e-4);
-        for (l0, l1) in was.iter().zip(lengths(&ed2, &lines)) {
-            assert!((l0 - l1).abs() < 0.01 * l0, "{active:?}: {l0} -> {l1}");
+fn a_typed_distance_never_moves_what_it_is_measured_from() {
+    for typed in [2300.0, 4990.0, 5010.0, 6000.0] {
+        for active in 0..3 {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let p = [
+                v(0.0, 0.0),
+                v(12000.0, 0.0),
+                v(12000.0, 8000.0),
+                v(0.0, 8000.0),
+            ]
+            .map(|p| ed.doc.add_point(p));
+            let sides: Vec<EntityId> = (0..4)
+                .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+                .collect();
+            let q = [
+                v(14000.0, 700.0),
+                v(14000.0, 1000.0),
+                v(15000.0, 1000.0),
+                v(15000.0, 1600.0),
+            ]
+            .map(|p| ed.doc.add_point(p));
+            let run: Vec<EntityId> = (0..3)
+                .map(|i| ed.doc.add_line(q[i], q[i + 1]).unwrap())
+                .collect();
+            ed.commit("House and detail");
+            for (line, level) in [
+                (sides[0], true),
+                (sides[1], false),
+                (sides[2], true),
+                (sides[3], false),
+                (run[0], false),
+                (run[1], true),
+                (run[2], false),
+            ] {
+                let c = if level {
+                    Constraint::Horizontal { line }
+                } else {
+                    Constraint::Vertical { line }
+                };
+                ed.add_constraints("Square", &[c]).unwrap();
+            }
+            for (a, b, value) in [(p[0], p[1], 12000.0), (p[1], p[2], 8000.0)] {
+                ed.add_dimension(Constraint::Distance { a, b, value }, None)
+                    .unwrap();
+            }
+            let d = ed
+                .add_dimension(
+                    Constraint::PointLineDistance {
+                        point: q[2],
+                        line: sides[1],
+                        value: 3000.0,
+                    },
+                    None,
+                )
+                .unwrap();
+            let picked = [None, Some(sides[1]), Some(q[2])][active];
+            ed.selection = picked.into_iter().collect();
+            ed.set_active(picked);
+            let house = p.map(|p| at(&ed, p));
+            ed.set_dimension(d, typed).unwrap();
+            if active < 2 {
+                let moved = (p.iter().zip(house))
+                    .map(|(p, was)| at(&ed, *p).distance(was))
+                    .fold(0.0, f64::max);
+                assert!(moved < 1e-6, "{typed}, active {active}: {moved}");
+            }
+            assert!((ed.dimension_value(d).unwrap() - typed).abs() < 1e-5);
         }
     }
+}
+
+/// A file that holds a curved wall too tight for a radius on its face blocks no work on
+/// others, nor on it (the review of #1030: every edit of any wall's record was undone).
+#[test]
+fn a_wall_too_tight_in_a_file_blocks_no_other_wall() {
+    let (mut ed, arcs, walls, [a, _]) = curved_walls(200.0);
+    size(&mut ed, a, 105.0);
+    let mut doc = ed.doc.clone();
+    doc.begin();
+    let thick = |doc: &mut drift_core::Document, w: drift_core::WallId, t: f64| {
+        let mut wall = doc.wall(w).unwrap().clone();
+        wall.thickness = t;
+        doc.set_wall(w, wall).unwrap();
+    };
+    thick(&mut doc, walls[0], 230.0);
+    doc.commit("File");
+    let open = || Editor::new(doc.clone());
+
+    let mut ed = open();
+    ed.doc.begin();
+    let l = line(&mut ed, v(900.0, 0.0), v(950.0, 0.0));
+    wall_along(&mut ed, l.0);
+    assert!(ed.commit("New wall"), "{:?}", ed.out.notice);
+
+    let mut ed = open();
+    ed.doc.begin();
+    thick(&mut ed.doc, walls[1], 20.0);
+    assert!(ed.commit("Another thicker"), "{:?}", ed.out.notice);
+
+    let mut ed = open();
+    ed.doc.begin();
+    ed.doc.remove_wall(walls[1]);
+    assert!(ed.commit("Another deleted"), "{:?}", ed.out.notice);
+
+    // (Still not enough, but better.)
+    let mut ed = open();
+    ed.doc.begin();
+    thick(&mut ed.doc, walls[0], 220.0);
+    assert!(ed.commit("Thinner"), "{:?}", ed.out.notice);
+
+    // One with room is still held to it.
+    let (mut ed, ..) = curved_walls(200.0);
+    let _ = arcs;
+    let w = ed.doc.walls().next().unwrap();
+    let (w, a) = (w.0, face(&ed, w.0, drift_core::Part::Right));
+    size(&mut ed, a, 105.0);
+    ed.doc.begin();
+    thick(&mut ed.doc, w, 230.0);
+    assert!(!ed.commit("Too thick"));
+}
+
+/// A curved wall without room is copied as it is, its size with it (the review of #1030).
+#[test]
+fn a_curved_wall_without_room_can_be_copied() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let ps = [v(0.0, 0.0), v(4.0, 0.0), v(0.0, 4.0)].map(|p| ed.doc.add_point(p));
+    let arc = ed.doc.add_arc(ps[0], ps[1], ps[2]).unwrap();
+    wall_along(&mut ed, arc);
+    assert!(ed.commit("Wall"));
+    size(&mut ed, arc, 4.0);
+    // What a paste does: a second one like it, wall and size, in one step.
+    ed.doc.begin();
+    let ps = [v(50.0, 0.0), v(54.0, 0.0), v(50.0, 4.0)].map(|p| ed.doc.add_point(p));
+    let copy = ed.doc.add_arc(ps[0], ps[1], ps[2]).unwrap();
+    wall_along(&mut ed, copy);
+    ed.doc
+        .add_constraint(Constraint::Radius {
+            curve: copy,
+            value: 4.0,
+        })
+        .unwrap();
+    assert!(ed.commit("Paste"), "{:?}", ed.out.notice);
 }
 
 /// Equal to the active line still takes its length, though a side the relation doesn't name

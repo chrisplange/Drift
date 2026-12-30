@@ -636,77 +636,57 @@ impl Editor {
                 bits(&whole_left) == bits(&left),
                 "the keeping try's geometry, whole drawing and its part"
             );
-            return taken
-                && !self.better_not_kept(ids, named, keep, degenerate_before, saved, shapes);
+            return taken && !self.better_not_kept(ids, named, degenerate_before, saved, shapes);
         }
         self.keep_in_place_in(ids, named, keep, degenerate_before, saved, shapes, false)
-            && !self.better_not_kept(ids, named, keep, degenerate_before, saved, shapes)
+            && !self.better_not_kept(ids, named, degenerate_before, saved, shapes)
     }
 
-    /// After constraints `ids` were met with an element kept in place: whether that flung a
-    /// line they don't name (past [`FLUNG`] times its length, or under that share of it)
-    /// where the solve without it (or, for a size, with another of those it names kept in its
-    /// stead) leaves every such line its length. An active wall squared
-    /// to one leg of an L left the other leg 18 m long from 4, and the plain solve turned
-    /// both walls and stretched nothing (the late review of #860). True with the drawing as
-    /// that solve left it; else it is left as it was kept. (Not by which moves less: keeping
-    /// one always moves the other farther than the two sharing the change. And not where the
-    /// plain solve stretches such a line too: an Equal side's opposite follows it, kept or
-    /// not. A typed radius has its own rule: `went_past_the_change`.)
+    /// After relations `ids` were met with an element kept in place: whether that flung a line
+    /// they don't name (past [`FLUNG`] times its length, or under that share of it) where the
+    /// solve without it leaves every such line its length. An active wall squared to one leg
+    /// of an L left the other leg 18 m long from 4, and the plain solve turned both walls and
+    /// stretched nothing (the late review of #860). True with the drawing as that solve left
+    /// it; else it is left as it was kept. (Not by which moves less: keeping one always moves
+    /// the other farther than the two sharing the change. And not where the plain solve
+    /// stretches such a line too: an Equal side's opposite follows it, kept or not.)
+    ///
+    /// Relations only. A size names a line's end, not the line, and often asks just that: a
+    /// distance from a house to the end of a line beside it stretches the line, and sparing
+    /// the line moved the house (the review of #1030).
     fn better_not_kept(
         &mut self,
         ids: &[ConstraintId],
         named: &HashSet<EntityId>,
-        keep: EntityId,
         degenerate_before: &[EntityId],
         saved: &Geometry,
         shapes: Shapes,
     ) -> bool {
-        if !self.sized_rounds(ids).is_empty() {
+        if !self.only_relations(ids) {
             return false;
         }
         // (A face's centreline is what a relation on it names.)
-        let centres = drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied());
         let mut asked = named.clone();
-        asked.extend(centres.values().map(|(centre, _)| *centre));
+        asked.extend(
+            drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied())
+                .values()
+                .map(|(centre, _)| *centre),
+        );
         if !self.resized_a_line(saved, &asked, FLUNG) {
             return false;
         }
         let kept = self.points_and_circles();
         self.restore_geometry(saved);
         let report = self.solve_new_constraints(ids, named.clone(), None, shapes);
-        if !self.new_conflicts(&report)
+        let better = !self.new_conflicts(&report)
             && !self.unfinished(&report)
             && !self.new_degeneracy(degenerate_before)
             && !self.left_a_sliver(saved)
-            && !self.resized_a_line(saved, &asked, KEPT_LENGTH)
-        {
-            return true;
+            && !self.resized_a_line(saved, &asked, KEPT_LENGTH);
+        if !better {
+            self.restore_geometry(&kept);
         }
-        self.restore_geometry(saved);
-        // (Not for relations: Equal to a longer active line, met by shortening that one
-        // instead, would stretch nothing either.)
-        let mut others: Vec<EntityId> = if self.only_relations(ids) {
-            Vec::new()
-        } else {
-            (named.iter())
-                .map(|e| centres.get(e).map_or(*e, |(centre, _)| *centre))
-                .filter(|e| *e != keep)
-                .collect()
-        };
-        others.sort_unstable();
-        others.dedup();
-        for other in others {
-            if self.keep_in_place_in(ids, named, other, degenerate_before, saved, shapes, false)
-                && !self.left_a_sliver(saved)
-                && !self.resized_a_line(saved, &asked, KEPT_LENGTH)
-            {
-                return true;
-            }
-            self.restore_geometry(saved);
-        }
-        self.restore_geometry(&kept);
-        false
+        better
     }
 
     /// Whether a line not in `asked` is now over `times` its length in `saved`, or under that

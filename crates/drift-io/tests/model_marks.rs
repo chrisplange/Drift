@@ -463,7 +463,7 @@ fn a_mark_naming_a_placement_that_is_gone_reads_the_first() {
     assert!(!save(&back, &meta).contains("w99"));
 }
 
-/// An elevation that looks two ways, each with a range of its own (54.30).
+/// An elevation that looks two ways, each with a range of its own (54.31).
 fn ranged() -> Document {
     let mut doc = Document::new();
     let range = |left, right, depth| Some(drift_core::MarkRange { left, right, depth });

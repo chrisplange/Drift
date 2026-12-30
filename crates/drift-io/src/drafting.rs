@@ -611,12 +611,12 @@ pub(crate) struct MarkSetRecord {
     coarsest: Option<f64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
-    /// What an elevation's first way sees (54.30); absent is all there is on its side.
+    /// What an elevation's first way sees (54.31); absent is all there is on its side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<RangeRecord>,
 }
 
-/// What a way of an elevation mark sees, from where the mark stands (54.30): from `left` to
+/// What a way of an elevation mark sees, from where the mark stands (54.31): from `left` to
 /// `right` along the picture's right, and `depth` far, in mm.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct RangeRecord {
@@ -705,7 +705,7 @@ pub(crate) struct ArmRecord {
     /// The viewport of the view it reads (54.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<String>,
-    /// What it sees (54.30).
+    /// What it sees (54.31).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<RangeRecord>,
 }

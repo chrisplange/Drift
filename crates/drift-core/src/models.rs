@@ -48,6 +48,13 @@ pub struct ModelSource {
     /// asks for the file. With it a changed file is found again, and its views offered, without
     /// being asked for. Never the whole path: see `file`.
     pub relative: String,
+    /// The camera of the file that the one view is of, by its name there; "" for views that are
+    /// of no camera. Its `turn` is that camera's, as the file last had it, and the view is the
+    /// front one: a build that knows nothing of cameras has a model turned that way.
+    pub camera: String,
+    /// The one view is what the file has besides the drawing's own, from above and where the
+    /// drawing has it: over the plan, at full size, and never moved to where it fits better.
+    pub in_place: bool,
     /// Millimetres to one unit of the file.
     pub unit_mm: f64,
     /// The views' X, Y and Z, in the file's axes.

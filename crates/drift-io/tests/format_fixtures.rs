@@ -400,8 +400,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
             }
-            // (54.30) What a mark saw.
+            // (54.30) The camera it is of.
             if (version, addition) < (54, 30) {
+                (want.camera, want.in_place) = Default::default();
+            }
+            // (54.31) What a mark saw.
+            if (version, addition) < (54, 31) {
                 want.undrawn.iter_mut().for_each(|m| m.range = None);
             }
             assert_eq!(models, [want], "{}", at("a model's views"));
@@ -632,8 +636,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) >= (54, 4) {
                 say_more(&doc, &mut want);
             }
-            // (54.30) What an elevation sees.
-            if (version, addition) >= (54, 30) {
+            // (54.31) What an elevation sees.
+            if (version, addition) >= (54, 31) {
                 see_less(&mut want);
             }
             assert_eq!(marks, want, "{}", at("marks"));
@@ -2561,7 +2565,7 @@ fn fixture_drawing() -> Document {
     for id in ids {
         let mut a = [doc.annotation(id).unwrap().clone()];
         say_more(&doc, &mut a);
-        // (54.30) What the elevation sees.
+        // (54.31) What the elevation sees.
         see_less(&mut a);
         let [a] = a;
         doc.set_annotation(id, a).unwrap();
@@ -2801,7 +2805,7 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         arm: 0,
         line: vec![v(-10.0, 5.0)],
         look: v(-1.0, 0.0),
-        // (54.30) What it saw then.
+        // (54.31) What it saw then.
         range: Some(fixture_range()),
     };
     let mut brick = Hatch::new("ANSI32");
@@ -2810,6 +2814,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         file: "house.obj".into(),
         hash: 0x1f2e_3d4c_5b6a_7988,
         relative: "models/house.obj".into(),
+        camera: "South".into(),
+        in_place: true,
         unit_mm: 25.4,
         // (Y up, as OBJ files are.)
         turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],
@@ -3157,7 +3163,7 @@ fn say_more(doc: &Document, marks: &mut [Annotation]) {
     }
 }
 
-/// What the fixture's elevation sees (54.30): its first way and the next have a range, to one
+/// What the fixture's elevation sees (54.31): its first way and the next have a range, to one
 /// side of the mark and round it; its last sees all there is.
 fn see_less(marks: &mut [Annotation]) {
     for a in marks {

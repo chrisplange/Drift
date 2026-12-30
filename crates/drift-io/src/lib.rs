@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod ai;
 mod ai_groups;
+pub mod ai_swatches;
 mod ai_text;
 pub mod blender_link;
 mod blocks;

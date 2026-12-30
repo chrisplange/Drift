@@ -1318,6 +1318,11 @@ impl DriftApp {
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
+                theme::checkbox(ui, &mut self.ai_swatches, "Hatches as Illustrator patterns")
+                    .on_hover_text(
+                        "Each hatch in an Illustrator file is one shape filled with a pattern \
+                         swatch named after its pattern. Off: loose lines",
+                    );
                 ui.separator();
                 self.command_items(
                     ui,

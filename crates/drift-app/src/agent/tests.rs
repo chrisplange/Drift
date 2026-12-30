@@ -801,6 +801,58 @@ fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A hatch goes into an Illustrator file as one shape filled with its pattern's swatch, and
+/// comes back that hatch; or as lines, when asked for.
+#[test]
+fn a_hatch_is_a_swatch_in_an_illustrator_file_or_lines() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-hatch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    let fill = json!({ "at": [1000, 1000], "kind": "hatch", "pattern": "ANSI37", "scale": 20,
+        "angle": 15 });
+    ok(&mut s, "add_fill", fill);
+    ok(&mut s, "export", json!({ "path": "room.ai" }));
+    let lines = json!({ "path": "lines.ai", "hatches": "lines" });
+    ok(&mut s, "export", lines);
+    let text =
+        |name: &str| String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap()).into_owned();
+    assert_eq!(text("room.ai").matches("%AI3_BeginPattern").count(), 1);
+    assert!(text("room.ai").contains("(ANSI37) 0 0 1 1 0 0 0 0 0 ["));
+    assert_eq!(text("lines.ai").matches("%AI3_BeginPattern").count(), 0);
+    assert!(text("lines.ai").matches("S\r\n").count() > 50);
+
+    let mut t = Session::new().with_root(dir.clone());
+    ok(&mut t, "import_file", json!({ "path": "room.ai" }));
+    let kinds: Vec<_> = t.editor.doc.fills().map(|(_, f)| f.kind.clone()).collect();
+    let was = s.editor.doc.fills().next().unwrap().1.kind.clone();
+    let (drift_core::FillKind::Hatch(was), [drift_core::FillKind::Hatch(now)]) = (&was, &kinds[..])
+    else {
+        panic!("{kinds:?}");
+    };
+    let n = if was.model {
+        1.0
+    } else {
+        s.editor.doc.draft_style().scale
+    };
+    assert_eq!((&now.pattern, now.angle), (&was.pattern, was.angle));
+    assert!((now.scale - was.scale * n).abs() < 1e-3 * now.scale);
+
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.svg", "hatches": "lines" }),
+    );
+    assert!(e.contains("Illustrator"), "{e}");
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.ai", "hatches": "solid" }),
+    );
+    assert!(e.contains("patterns or lines"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// In an Illustrator file each copy of a block is a group, and so is each group of the drawing
 /// (at every place of an array of it), with its fill and under its name. What is loose isn't.
 #[test]

@@ -167,6 +167,7 @@ fn drawing() -> Drawing {
             pattern: None,
             opacity: 0.5,
             paper: false,
+            whole: false,
         })),
     );
     // ANSI31 at scale 2, turned 15°, over a rectangle.
@@ -187,6 +188,7 @@ fn drawing() -> Drawing {
             )),
             opacity: 1.0,
             paper: false,
+            whole: false,
         })),
     );
     // A block, copied once mirrored and turned.
@@ -480,6 +482,7 @@ fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
                 pattern: None,
                 opacity: 1.0,
                 paper: true,
+                whole: false,
             }))),
             item(Prim::Line(DVec2::ZERO, DVec2::new(600.0, 0.0))),
         ],

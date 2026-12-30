@@ -375,9 +375,25 @@ pub use drift_core::FillStyle;
 pub struct PatternLibrary {
     source: String,
     custom: Vec<Pattern>,
+    whole: bool,
 }
 
 impl PatternLibrary {
+    /// The same patterns, for a page whose hatches are kept whole where their pattern is one
+    /// tile repeated (Illustrator's pattern swatches), not drawn as lines.
+    pub fn kept_whole(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            custom: self.custom.clone(),
+            whole: true,
+        }
+    }
+
+    /// Whether hatches are to be [kept whole](Self::kept_whole).
+    pub fn keeps_whole(&self) -> bool {
+        self.whole
+    }
+
     /// Refresh from the document's imported patterns (cheap when unchanged).
     pub fn update(&mut self, custom: &str) {
         if self.source != custom {

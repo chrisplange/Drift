@@ -1039,6 +1039,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                             subpaths: stroke_parts,
                             stroke,
                             fill,
+                            swatch: None,
                             fill_rule: style.fill_rule,
                             fill_opacity,
                         });
@@ -1052,6 +1053,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: stroke_parts,
                         stroke,
                         fill: None,
+                        swatch: None,
                         fill_rule: style.fill_rule,
                         fill_opacity: 1.0,
                     });
@@ -1062,6 +1064,7 @@ impl<'a, 'input> Reader<'a, 'input> {
                         subpaths: fill_parts,
                         stroke: None,
                         fill,
+                        swatch: None,
                         fill_rule: style.fill_rule,
                         fill_opacity,
                     });

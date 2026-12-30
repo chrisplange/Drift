@@ -101,6 +101,7 @@ mod offsets;
 mod style;
 pub mod svg;
 pub mod svg_import;
+mod sweeps;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -251,7 +252,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.27 whether driven dimensions are in brackets (`brackets` in `drafting`);
 /// 54.28 where a 3D model's file was from the drawing (`relative` on a model);
 /// 54.29 the drawing's `categories`, a block's `category`, and how high a category, a block
-/// and a block's type are (`bottom` and `height`).
+/// and a block's type are (`bottom` and `height`);
+/// 54.30 profiles run along paths (`sweeps`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1301,6 +1303,9 @@ struct FileRecord {
     /// v54.5).
     #[serde(default)]
     arrays: Vec<arrays::ArrayRecord>,
+    /// Profiles run along paths and what they made (an addition at 54: fixture v54.30).
+    #[serde(default)]
+    sweeps: Vec<sweeps::SweepRecord>,
     /// Drawings made against another part of the drawing, and what in them follows it (v54).
     #[serde(default)]
     linked_views: Vec<links::LinkedViewRecord>,
@@ -1713,6 +1718,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     arrays: Vec<arrays::ArrayRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    sweeps: Vec<sweeps::SweepRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     linked_views: Vec<links::LinkedViewRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     links: Vec<links::LinkRecord>,
@@ -2082,6 +2089,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .arrays()
             .map(|(id, a)| arrays::array_record(doc, id, a))
             .collect(),
+        sweeps: doc
+            .sweeps()
+            .map(|(id, s)| sweeps::sweep_record(doc, id, s))
+            .collect(),
         linked_views: doc
             .linked_views()
             .map(|(id, v)| links::linked_view_record(id, v))
@@ -2264,6 +2275,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     said.extend(arrays::insert_all(&mut doc, file.arrays)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
+    // (After all else that makes curves: none is made by two.)
+    said.extend(sweeps::insert_all(&mut doc, file.sweeps)?);
     links::insert_all(&mut doc, file.linked_views, file.links)?;
     // (Before the views, which are checked against them.)
     for r in file.view_templates {

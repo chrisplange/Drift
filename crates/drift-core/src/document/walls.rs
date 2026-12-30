@@ -119,6 +119,11 @@ impl Document {
                 out.of.insert(e, Owner::Offset(id));
             }
         }
+        for (&id, s) in self.sweeps.iter() {
+            for e in s.made.entities() {
+                out.of.insert(e, Owner::Sweep(id));
+            }
+        }
         for (&id, a) in self.arrays.iter() {
             for e in a.made.entities() {
                 out.of.insert(e, Owner::Array(id));
@@ -201,8 +206,8 @@ impl Document {
         }
     }
 
-    /// The entities walls (and the openings in them), offsets and arrays generated: never
-    /// solver unknowns.
+    /// The entities walls (and the openings in them), offsets, arrays and sweeps generated:
+    /// never solver unknowns.
     pub fn generated_entities(&self) -> std::collections::HashSet<EntityId> {
         self.walls
             .values()
@@ -210,6 +215,7 @@ impl Document {
             .chain(self.openings.values().flat_map(|o| o.made.entities()))
             .chain(self.offsets.values().flat_map(|o| o.made.entities()))
             .chain(self.arrays.values().flat_map(|a| a.made.entities()))
+            .chain(self.sweeps.values().flat_map(|s| s.made.entities()))
             .collect()
     }
 

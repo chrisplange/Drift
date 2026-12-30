@@ -55,6 +55,7 @@ impl Document {
             self.touch_key(Key::Block(id));
             self.blocks.insert(id, block);
             self.follow_block(id);
+            self.settle_swept_sets(id);
             if !gone.is_empty() {
                 self.forget_in_legends(|k| {
                     use crate::LegendKey::Block;
@@ -64,7 +65,8 @@ impl Document {
         }
     }
 
-    /// Delete a block and every copy of it, in the model and on sheets.
+    /// Delete a block and every copy of it, in the model and on sheets. Sweeps of it are
+    /// detached.
     pub fn remove_block(&mut self, id: BlockId) {
         let copies: Vec<InstanceId> = self
             .instances
@@ -76,6 +78,7 @@ impl Document {
             self.remove_instance(i);
         }
         if self.blocks.contains_key(&id) {
+            self.detach_sweeps_of(id);
             self.touch_key(Key::Block(id));
             self.blocks.remove(&id);
             // Its symbols on sheets go with it.

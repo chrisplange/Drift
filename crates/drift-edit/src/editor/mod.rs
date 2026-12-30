@@ -611,6 +611,7 @@ impl Editor {
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let sweeps_repaired = editor.repair_sweeps();
         let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
@@ -641,6 +642,12 @@ impl Editor {
         if repaired > 0 {
             notices.push(format!(
                 "Walls were brought up to date: {repaired} faces or corners rebuilt"
+            ));
+        }
+        if sweeps_repaired > 0 {
+            notices.push(format!(
+                "Sweeps were repaired: {sweeps_repaired} lines or corners edited outside the \
+                 sweep were rebuilt"
             ));
         }
         if arrays_repaired > 0 {

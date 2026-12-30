@@ -354,7 +354,8 @@ impl Editor {
         let own: Vec<EntityId> = picked
             .iter()
             .copied()
-            .filter(|c| self.build_at(*c).is_none() && self.offset_of(*c).is_none())
+            .filter(|c| self.build_at(*c).is_none())
+            .filter(|c| self.offset_of(*c).is_none() && self.sweep_of(*c).is_none())
             .collect();
         let (mut shapes, left) = self.closed_shapes_among(&own);
         let (made, stray) = self.areas_among(&mut shapes, left);
@@ -500,7 +501,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
+        self.build_at(id).is_some() || self.only_follows(id)
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.

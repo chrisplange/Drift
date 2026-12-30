@@ -663,6 +663,10 @@ impl Editor {
                 return set;
             }
         }
+        // A line of a sweep picks the sweep.
+        if let Some(s) = self.sweep_of(id) {
+            return self.sweep_pick_set(s);
+        }
         // A copy's curve picks its array: every copy (in the open one, that copy).
         if self.array_of(id).is_some() {
             return self.whole_copies([id]);
@@ -683,7 +687,7 @@ impl Editor {
     /// Widen the selection to whole groups (except the open one).
     pub fn expand_groups(&mut self) {
         // (Walls' faces picked by a box are their walls; an offset's pieces, the offset.)
-        if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
+        if self.doc.has_made() {
             let faces: Vec<EntityId> = self
                 .selection
                 .iter()
@@ -725,6 +729,7 @@ impl Editor {
         // check, as in `pick_set`.)
         let mut built = HashMap::new();
         let mut offsets = HashMap::new();
+        let mut sweeps = HashSet::new();
         let mut copies = Vec::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
@@ -746,6 +751,12 @@ impl Editor {
                     .entry(x)
                     .or_insert_with(|| gather(self.offset_pick_set(x), &mut out))
             {
+                continue;
+            }
+            if let Some(s) = self.sweep_of(id) {
+                if sweeps.insert(s) {
+                    out.extend(self.sweep_pick_set(s));
+                }
                 continue;
             }
             if self.array_of(id).is_some() {

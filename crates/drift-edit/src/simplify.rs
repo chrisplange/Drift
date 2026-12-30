@@ -180,7 +180,7 @@ impl Editor {
     }
 
     /// Everything something else depends on: what a relation, dimension or note is on, an
-    /// array's or offset's source, a link's source, a curve shown only for some values.
+    /// array's, offset's or sweep's source, a link's source, a curve shown only for some values.
     fn depended_on(&self) -> HashSet<EntityId> {
         let doc = &self.doc;
         let mut tied: HashSet<EntityId> = HashSet::new();
@@ -196,6 +196,7 @@ impl Editor {
                 .flat_map(|(_, a)| a.layout.path().iter().copied()),
         );
         tied.extend(doc.offsets().flat_map(|(_, o)| o.source.iter().copied()));
+        tied.extend(doc.sweeps().flat_map(|(_, s)| s.source.iter().copied()));
         tied.extend(doc.links().flat_map(|(_, l)| l.source.entities()));
         tied.extend(doc.shown_whens().map(|(id, _)| id));
         tied

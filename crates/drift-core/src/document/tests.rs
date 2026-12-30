@@ -1295,7 +1295,27 @@ mod reopened {
         doc.add_opening(Opening::new(wall, 0, 3.0)).unwrap();
         doc.add_offset(Offset::new(vec![lines[6]], crate::Side::Left, 1.5))
             .unwrap();
+        let block = doc.add_block(swept_block(true));
+        let mut sweep = crate::Sweep::new(vec![lines[5], lines[6]], crate::Side::Left, block);
+        sweep.set = 1;
+        doc.add_sweep(sweep).unwrap();
         doc
+    }
+
+    /// A block to sweep, with a type (1) or without.
+    fn swept_block(typed: bool) -> crate::Block {
+        let mut block = crate::Block {
+            name: "Casing".into(),
+            ..Default::default()
+        };
+        if typed {
+            let wide = crate::blocks::ValueSet {
+                name: "Wide".into(),
+                ..Default::default()
+            };
+            block.sets.insert(1, wide);
+        }
+        block
     }
 
     /// Whatever every journal query says of `doc` now.
@@ -1313,7 +1333,10 @@ mod reopened {
             doc.created_in_transaction(),
             doc.walls_and_paths_touched_in_transaction(),
             doc.openings_touched_in_transaction(),
-            doc.offsets_touched_in_transaction(),
+            (
+                doc.offsets_touched_in_transaction(),
+                doc.sweeps_touched_in_transaction()
+            ),
             doc.instances_created_in_transaction(),
             doc.texts_created_in_transaction(),
         );
@@ -1327,7 +1350,7 @@ mod reopened {
         }
         for n in 1..12 {
             out += &format!(
-                "f{n} {:?} {}\nw{n} {:?}\np{n} {:?} {}\no{n} {:?}\nx{n} {:?}\n",
+                "f{n} {:?} {}\nw{n} {:?}\np{n} {:?} {}\no{n} {:?}\nx{n} {:?}\nS{n} {:?}\n",
                 doc.fill_before_transaction(crate::FillId(n)),
                 doc.fill_created_in_transaction(crate::FillId(n)),
                 doc.wall_before_transaction(crate::WallId(n)),
@@ -1335,6 +1358,7 @@ mod reopened {
                 doc.path_created_in_transaction(crate::PathId(n)),
                 doc.opening_before_transaction(crate::OpeningId(n)),
                 doc.offset_before_transaction(crate::OffsetId(n)),
+                doc.sweep_before_transaction(crate::SweepId(n)),
             );
         }
         out
@@ -1347,7 +1371,7 @@ mod reopened {
         let ids: Vec<EntityId> = doc.iter().map(|(id, _)| id).collect();
         let pick = ids[(k / 16) % ids.len()];
         let n = (k / 1024) % 5;
-        match k % 13 {
+        match k % 15 {
             0 | 1 => {
                 if let Ok(at) = doc.point(pick) {
                     let _ = doc.set_point(pick, at + v(n as f64 - 2.0, 0.25));
@@ -1412,6 +1436,22 @@ mod reopened {
                 if let Some((id, mut o)) = found {
                     o.distance = 0.5 + n as f64;
                     let _ = doc.set_offset(id, o);
+                }
+            }
+            12 => {
+                let found = doc.sweeps().next().map(|(id, s)| (id, s.clone()));
+                if let Some((id, mut s)) = found {
+                    s.reveal.value = n as f64;
+                    let _ = doc.set_sweep(id, s);
+                }
+            }
+            13 => {
+                // Its type goes or comes back, or its block goes and takes it along.
+                let found = doc.blocks().next().map(|(id, _)| id);
+                match found {
+                    Some(id) if n == 0 => doc.remove_block(id),
+                    Some(id) => doc.set_block(id, swept_block(n.is_multiple_of(2))),
+                    None => {}
                 }
             }
             11 => {
@@ -2696,4 +2736,163 @@ fn an_arrays_kinds_undo_redo_and_roll_back() {
     assert_eq!(doc.array_kinds(id), None);
     assert!(history.undo(&mut doc));
     assert_eq!(doc.array_kinds(id), Some(&kinds(5.0)));
+}
+
+#[cfg(test)]
+mod sweeps {
+    use super::*;
+    use crate::blocks::{AS_DRAWN, ValueSet};
+    use crate::{Block, LineKind, Offset, Side, Sweep, SweepPart};
+
+    fn block() -> Block {
+        let set = |name: &str| ValueSet {
+            name: name.into(),
+            ..Default::default()
+        };
+        Block {
+            name: "Casing".into(),
+            sets: [(1, set("Narrow")), (2, set("Wide"))].into(),
+            ..Default::default()
+        }
+    }
+
+    /// Two construction lines with a sweep along them that made one line of its own.
+    fn drawing() -> (Document, crate::SweepId, [EntityId; 3]) {
+        let mut doc = Document::new();
+        let p = [(0.0, 0.0), (0.0, 9.0), (9.0, 9.0), (1.0, 1.0), (2.0, 2.0)]
+            .map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        let path = [(0, 1), (1, 2)].map(|(a, b)| doc.add_line(p[a], p[b]).unwrap());
+        for c in path {
+            doc.set_style(c, LineKind::Construction);
+        }
+        let made = doc.add_line(p[3], p[4]).unwrap();
+        let profile = doc.add_block(block());
+        let mut s = Sweep::new(path.to_vec(), Side::Left, profile);
+        s.set = 2;
+        let part = SweepPart::Cap { last: false };
+        s.made.curves.insert(part, made);
+        let id = doc.add_sweep(s).unwrap();
+        (doc, id, [path[0], path[1], made])
+    }
+
+    #[test]
+    fn one_needs_a_path_a_block_and_a_type_it_has() {
+        let (mut doc, id, [a, ..]) = drawing();
+        let s = doc.sweep(id).unwrap().clone();
+        let refused = |doc: &mut Document, s: Sweep| doc.add_sweep(s).is_err();
+        assert!(refused(
+            &mut doc,
+            Sweep {
+                source: vec![],
+                ..s.clone()
+            }
+        ));
+        assert!(refused(
+            &mut doc,
+            Sweep {
+                profile: crate::BlockId(99),
+                ..s.clone()
+            }
+        ));
+        assert!(refused(
+            &mut doc,
+            Sweep {
+                set: 7,
+                ..s.clone()
+            }
+        ));
+        assert!(refused(
+            &mut doc,
+            Sweep {
+                reveal: f64::NAN.into(),
+                ..s.clone()
+            }
+        ));
+        assert!(doc.holds_id(&id.to_string()) && !doc.holds_id("S999"));
+        assert!(doc.has_made() && doc.contains(a));
+    }
+
+    #[test]
+    fn its_line_is_its_own_and_not_the_solvers() {
+        let (doc, id, [path, _, made]) = drawing();
+        let owners = doc.wall_owners();
+        assert_eq!(owners.sweep(made), Some(id));
+        assert!(owners.generated(made) && !owners.generated(path));
+        assert!(doc.generated_entities().contains(&made));
+    }
+
+    #[test]
+    fn a_block_deleted_leaves_its_sweeps_lines_plain() {
+        let (mut doc, id, [.., made]) = drawing();
+        let was = doc.clone();
+        doc.begin();
+        doc.remove_block(doc.sweep(id).unwrap().profile);
+        let mut history = History::default();
+        history.push(doc.commit("Delete block"));
+        assert!(!doc.has_sweeps() && doc.contains(made));
+        history.undo(&mut doc);
+        assert!(doc == was);
+    }
+
+    #[test]
+    fn a_type_that_goes_leaves_it_as_drawn_and_never_as_another() {
+        let (mut doc, id, _) = drawing();
+        let profile = doc.sweep(id).unwrap().profile;
+        assert_eq!(doc.sets_swept(profile), [2].into());
+        let mut b = block();
+        b.sets.remove(&2);
+        doc.set_block(profile, b);
+        assert_eq!(doc.sweep(id).unwrap().set, AS_DRAWN);
+        // (The next type made takes the number.)
+        doc.set_block(profile, block());
+        assert_eq!(doc.sweep(id).unwrap().set, AS_DRAWN);
+    }
+
+    #[test]
+    fn it_goes_with_its_path_and_with_its_lines() {
+        let (mut doc, id, [a, b, made]) = drawing();
+        doc.delete([a]);
+        assert!(doc.sweep(id).is_some(), "part of its path is left");
+        doc.delete([b]);
+        assert!(!doc.has_sweeps() && !doc.contains(made));
+
+        // Its lines deleted: a path that was there stays, one drawn for it goes, but for
+        // what something else follows.
+        let (mut doc, _, [a, b, made]) = drawing();
+        doc.delete([made]);
+        assert!(!doc.has_sweeps() && doc.contains(a) && doc.contains(b));
+        let (mut doc, id, [a, b, made]) = drawing();
+        let s = doc.sweep(id).unwrap().clone();
+        doc.set_sweep(
+            id,
+            Sweep {
+                own_path: true,
+                ..s
+            },
+        )
+        .unwrap();
+        doc.add_offset(Offset::new(vec![b], Side::Left, 1.0))
+            .unwrap();
+        doc.delete([made]);
+        assert!(!doc.has_sweeps() && !doc.contains(a) && doc.contains(b));
+    }
+
+    #[test]
+    fn a_variable_renamed_is_renamed_in_its_reveal() {
+        let (mut doc, id, _) = drawing();
+        let v = doc
+            .add_variable(crate::Variable {
+                name: "gap".into(),
+                expr: "5".into(),
+                kind: crate::Kind::Length,
+            })
+            .unwrap();
+        let mut s = doc.sweep(id).unwrap().clone();
+        s.reveal.expr = Some("gap * 2".into());
+        doc.set_sweep(id, s).unwrap();
+        assert_eq!(doc.users_of_variable(v), [format!("sweep {id}")]);
+        doc.rename_variable(v, "set_back").unwrap();
+        let expr = doc.sweep(id).unwrap().reveal.expr.clone();
+        assert_eq!(expr.as_deref(), Some("set_back * 2"));
+    }
 }

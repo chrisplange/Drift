@@ -226,7 +226,10 @@ one part without a name. A STEP file's parts list is to fill the same types.
   void in it. (A mirrored part buried whole in another can't be told from that, and is left blank.)
   A hatch leaves out whatever is wholly inside its outline, so what one solid fills of another's
   hole there, as a peg a hair too thick for it does, is a piece of its own (`holes.rs`): of the
-  inmost solid round the hole, and only if no other fits it, as a pipe does its sleeve.
+  inmost solid round the hole, and only if no other fits it, as a pipe does its sleeve. The bore of
+  what is itself inside the other solid stays blank: a pipe cast into a wall is empty, whether or not
+  the wall has an opening for it. What two solids are cut as alike, as one that is in the file twice
+  is, is hatched once, as the first of them.
   - Surfaces of one object that have gaps are cut together as one solid, as nothing says which
     belong to which: those that overlap are still blank where they do.
   - Where solids share an edge, which faces go on into which is told by the file's order (it has all

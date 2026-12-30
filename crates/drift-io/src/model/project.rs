@@ -11,7 +11,7 @@ use drift_core::{CurveOrigin, DVec2, DVec3, Shape};
 
 use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
 use super::edges::{Sharp, circled, sharp};
-use super::holes::covered;
+use super::holes::{covered, repeated};
 use super::lines::{Ellipse, Ink, Linework, broken, joined, less};
 use super::mesh::Mesh;
 use super::solids::Solids;
@@ -201,6 +201,12 @@ pub fn draw_solids(
             out.cut_of.push(material);
             solid.push(own[0].solid);
         }
+    }
+    let twice = repeated(&out.cut, size);
+    for i in (0..twice.len()).rev().filter(|i| twice[*i]) {
+        out.cut.remove(i);
+        out.cut_of.remove(i);
+        solid.remove(i);
     }
     for (of, piece) in covered(&out.cut, &solid, size) {
         out.cut.push(piece);

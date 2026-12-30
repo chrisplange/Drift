@@ -1,8 +1,10 @@
-//! What a section hatches inside the holes of what it cuts. A hatch covers a drawing's area up to
+//! Which of the pieces a section cuts are hatched, and what is inside their holes. A hatch covers a drawing's area up to
 //! whatever is wholly inside that, which it leaves to be hatched on its own. So where a hole of
-//! one solid is wholly inside another (a peg a hair thicker than its hole, a sleeve cast into a
-//! slab), nothing would be hatched in it, though the other solid is there: that takes a piece
-//! of its own. But only where no third solid fills the hole, as a pipe does its sleeve's.
+//! one solid is wholly inside another (a peg a hair thicker than its hole), nothing would be hatched
+//! in it, though the other solid is there: that takes a piece of its own. But only where no third
+//! solid fills the hole, as a pipe does its sleeve's, and not where the solid with the hole is
+//! itself inside the other: a pipe cast into a wall is empty, whether or not the wall has an opening
+//! for it.
 
 use drift_core::{Bounds, DVec2, Shape};
 
@@ -36,6 +38,19 @@ impl Around {
         let near = |p: DVec2| o.sides.iter().any(|side| apart(p, *side) <= tol);
         let mut points = self.sides.iter().flat_map(|(a, b)| [*a, (*a + *b) * 0.5]);
         points.all(|p| o.has(p) || near(p))
+    }
+
+    /// Whether it is the same loop as `o` to within `tol`, wherever each starts.
+    fn same(&self, o: &Around, tol: f64) -> bool {
+        let on = |a: &Around, b: &Around| {
+            let mut points = a.sides.iter().flat_map(|(p, q)| [*p, (*p + *q) * 0.5]);
+            points.all(|p| b.sides.iter().any(|side| apart(p, *side) <= tol))
+        };
+        let near = |a: DVec2, b: DVec2| (a - b).abs().max_element() <= tol * 2.0;
+        near(self.bounds.min, o.bounds.min)
+            && near(self.bounds.max, o.bounds.max)
+            && on(self, o)
+            && on(o, self)
     }
 
     /// Whether they cross, or come within `tol` of each other.
@@ -73,6 +88,46 @@ fn apart(p: DVec2, (a, b): (DVec2, DVec2)) -> f64 {
     p.distance(a.lerp(b, along.clamp(0.0, 1.0)))
 }
 
+/// Whether each piece a section cuts is there already, as one before it: the same solid twice in a
+/// file, or two that are cut alike there. Hatched twice, one would lie on the other.
+pub(super) fn repeated(cut: &[Piece], size: f64) -> Vec<bool> {
+    let tol = size * 1e-5;
+    let mut out = vec![false; cut.len()];
+    let bounds = |piece: &Piece| -> Bounds {
+        let outer = piece.iter().take(1).flatten();
+        outer.map(Shape::bounds).collect()
+    };
+    let bounds: Vec<Bounds> = cut.iter().map(bounds).collect();
+    let around = |i: usize| -> Vec<Around> { cut[i].iter().map(|l| Around::new(l, tol)).collect() };
+    let mut by_x: Vec<usize> = (0..cut.len()).collect();
+    // (Those at one x in their order, so the first of them is the one that is kept.)
+    by_x.sort_by(|a, b| bounds[*a].min.x.total_cmp(&bounds[*b].min.x));
+    for (n, i) in by_x.iter().enumerate() {
+        let near = by_x[n + 1..]
+            .iter()
+            .take_while(|j| bounds[**j].min.x - bounds[*i].min.x <= tol * 2.0);
+        let near = near.filter(|j| {
+            let (a, b) = (&bounds[*i], &bounds[**j]);
+            let apart = (a.min - b.min).abs().max((a.max - b.max).abs());
+            cut[*i].len() == cut[**j].len() && apart.max_element() <= tol * 2.0
+        });
+        let near: Vec<usize> = near.copied().collect();
+        if near.is_empty() {
+            continue;
+        }
+        let own = around(*i);
+        for j in near {
+            let other = around(j);
+            let there = |l: &Around| other.iter().any(|o| l.same(o, tol));
+            // (Neither has a loop twice, so as many that are all there are the same.)
+            if !out[*i] && !out[j] && own[0].same(&other[0], tol) && own.iter().all(there) {
+                out[(*i).max(j)] = true;
+            }
+        }
+    }
+    out
+}
+
 /// The pieces to hatch besides those a section cuts, each with which of those it is more of.
 /// `solid` is the solid each of `cut` is of.
 pub(super) fn covered(cut: &[Piece], solid: &[u32], size: f64) -> Vec<(usize, Piece)> {
@@ -107,6 +162,10 @@ pub(super) fn covered(cut: &[Piece], solid: &[u32], size: f64) -> Vec<(usize, Pi
                 if solid.get(j).is_none_or(|of| *of == solid[i])
                     || inmost.as_ref().is_some_and(further)
                 {
+                    continue;
+                }
+                // Cast into the other, its bore is empty.
+                if own[0].within(outer, tol * 3.0) {
                     continue;
                 }
                 // The other's own holes there are holes in it still. (Where one crosses this

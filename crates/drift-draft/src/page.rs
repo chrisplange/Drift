@@ -5,6 +5,7 @@
 //! The SVG, PDF and DXF writers in `drift-io` read this, so every output shows the same thing.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use drift_core::{Bounds, DVec2, LineType, Rgb, SheetColours};
 
@@ -165,7 +166,7 @@ pub enum Prim {
         font: Option<drift_core::TextFont>,
     },
     /// A fill or hatch kept whole, for formats with hatches of their own (DXF and DWG
-    /// R2018): see [`HatchPrim`]. Only drawings made for them have these.
+    /// R2018, Illustrator): see [`HatchPrim`]. Only drawings made for them have these.
     Hatch(Box<HatchPrim>),
     /// A picture (#755): see [`PicturePrim`]. Formats without pictures leave it out.
     Picture(Box<PicturePrim>),
@@ -256,6 +257,9 @@ pub struct HatchPrim {
     pub opacity: f64,
     /// An opaque patch in the paper's colour, hiding what is beneath it.
     pub paper: bool,
+    /// Where a window cuts it its area is cut, for a format whose hatch is that area
+    /// (Illustrator); otherwise it is made its lines, and they are.
+    pub whole: bool,
 }
 
 /// A hatch drawn as a light solid fill (too dense to draw, or its pattern unknown) is this
@@ -362,6 +366,7 @@ impl HatchPrim {
             pattern,
             opacity: self.opacity,
             paper: self.paper,
+            whole: self.whole,
         }
     }
 }
@@ -452,6 +457,34 @@ pub struct Item {
     /// Part of a hatch (its pattern's lines, or the colour behind them), for formats that
     /// keep hatching on layers of its own (Illustrator).
     pub hatch: bool,
+    /// The block copy or the group of the drawing it is part of, for formats that keep what
+    /// belongs together in a group (Illustrator).
+    pub group: Option<Group>,
+}
+
+/// A block copy or a group of the drawing, as its items have it: its name, and which it is
+/// ([`Group::is`]; two copies of one block have the same name, and are equal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group(Arc<str>);
+
+impl Group {
+    pub fn new(name: &str) -> Self {
+        Self(name.into())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `other` is this very one, not only one of the same name.
+    pub fn is(&self, other: &Group) -> bool {
+        self.id() == other.id()
+    }
+
+    /// Which it is, as a number: no two there are at a time have the same.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0).cast::<u8>().addr()
+    }
 }
 
 impl Item {
@@ -529,6 +562,7 @@ impl Item {
                 prim,
                 clip: self.clip,
                 hatch: true,
+                group: self.group.clone(),
             })
     }
 }
@@ -607,6 +641,7 @@ impl Drawing {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         });
     }
 
@@ -847,6 +882,7 @@ impl Drawing {
                         scale: *scale,
                         mirror: *mirror,
                     };
+                    let group = item.group.clone().unwrap_or_else(|| Group::new(block));
                     for inner in &def.items {
                         d.items.push(Item {
                             layer: if inner.layer == "0" {
@@ -858,6 +894,7 @@ impl Drawing {
                             prim: placed_prim(&t, &inner.prim),
                             clip: item.clip,
                             hatch: inner.hatch || item.hatch,
+                            group: Some(group.clone()),
                         });
                     }
                 }
@@ -1127,6 +1164,7 @@ mod tests {
                 prim: Prim::Hatch(Box::new(h)),
                 clip: None,
                 hatch: false,
+                group: None,
             };
             let Prim::Hatch(h) = &item.prim else {
                 unreachable!()
@@ -1146,6 +1184,7 @@ mod tests {
             )),
             opacity: 1.0,
             paper: false,
+            whole: false,
         });
         assert_eq!(dense.len(), 1);
         assert!(matches!(dense[0].prim, Prim::Fill { .. }));
@@ -1156,6 +1195,7 @@ mod tests {
             pattern: None,
             opacity: 0.5,
             paper: false,
+            whole: false,
         });
         assert_eq!(half[0].pen.color, Rgb([128, 128, 128]));
     }
@@ -1172,6 +1212,7 @@ mod tests {
                     prim: Prim::Line(DVec2::ZERO, DVec2::new(x, 0.0)),
                     clip: None,
                     hatch: false,
+                    group: None,
                 }],
             });
         }
@@ -1236,6 +1277,7 @@ mod tests {
                 },
                 clip: None,
                 hatch: false,
+                group: None,
             }],
         });
         let colours = |d: &Drawing| -> Vec<Rgb> {

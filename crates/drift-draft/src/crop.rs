@@ -21,7 +21,9 @@ use drift_core::shape::{
 use drift_core::tolerance::FLATTEN_MM;
 use drift_core::{Bounds, DVec2, Shape};
 
-use crate::page::{Align, Drawing, Item, Prim, line_width_in};
+use drift_geom::regions::{Edge, Loop, Region};
+
+use crate::page::{Align, Drawing, HatchPrim, Item, Prim, line_width_in};
 
 /// How far outside its window something still counts as inside (page mm): the output's own
 /// tolerance, so nothing that shows is lost. Cut pieces no longer than this are left out.
@@ -68,6 +70,15 @@ impl Drawing {
                 (Reach::Crosses, Some(clip)) => {
                     let window = window(clip);
                     match &item.prim {
+                        Prim::Hatch(h) if h.whole => {
+                            if let Some(region) = cut_area(&h.region, &window) {
+                                let prim = Prim::Hatch(Box::new(HatchPrim {
+                                    region,
+                                    ..(**h).clone()
+                                }));
+                                out.push(Item { prim, ..item });
+                            }
+                        }
                         Prim::Hatch(h) => {
                             for part in item.hatch_parts(h) {
                                 let prim = part.prim.clone();
@@ -584,6 +595,21 @@ fn clip_ring(ring: &[DVec2], window: &Bounds) -> Vec<DVec2> {
     poly
 }
 
+/// The part of an area inside the window, its curves as lines (`None`: there is none).
+fn cut_area(area: &Region, window: &Bounds) -> Option<Region> {
+    let cut = |l: &Loop| {
+        let ring = clip_ring(&l.polygon(FLATTEN_MM), window);
+        let sides = ring.iter().zip(ring.iter().cycle().skip(1));
+        let edges: Vec<Edge> = sides.map(|(a, b)| Edge::Line { a: *a, b: *b }).collect();
+        (edges.len() > 2).then(|| Loop {
+            sources: (0..edges.len()).collect(),
+            edges,
+        })
+    };
+    let holes = area.holes.iter().filter_map(cut).collect();
+    Some(Region::from_loops(cut(&area.outer)?, holes))
+}
+
 /// A cut fill ring's edges off its window's edge (`clip`, the item's window): where it was
 /// cut it runs along the window's edge, in places doubling back with nothing between, so
 /// an output that strokes a fill's edges strokes only these. `None` when no side of it lies
@@ -650,6 +676,7 @@ mod tests {
                 prim,
                 clip: Some(W),
                 hatch: false,
+                group: None,
             });
         }
         d.crop_to_windows();

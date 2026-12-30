@@ -78,6 +78,17 @@ impl Stack {
     }
 }
 
+/// The stack as last made, and what it was made of.
+pub(crate) struct KeptStack {
+    revision: u64,
+    lineage: u64,
+    structure: u64,
+    copies: Vec<(InstanceId, drift_core::Instance)>,
+    /// The curves each fill is of ([`FillShape::curves`](crate::fills::FillShape::curves)).
+    outlines: Vec<(FillId, Vec<EntityId>)>,
+    stack: Rc<Stack>,
+}
+
 /// Something that stacks on a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Unit {
@@ -144,13 +155,47 @@ impl Editor {
     /// doesn't change.
     pub fn stack(&mut self) -> Rc<Stack> {
         let revision = self.doc.revision();
-        if let Some((r, stack)) = &self.stack
-            && *r == revision
+        if let Some(kept) = &self.stack
+            && kept.revision == revision
         {
-            return stack.clone();
+            return kept.stack.clone();
+        }
+        // Since it was made things only moved (a drag's every frame): it goes by the
+        // drawing's make-up, the copies and the curves each fill is of, not by where
+        // anything is (#253).
+        let shapes = self.fill_shapes();
+        let revision = self.doc.revision();
+        if let Some(mut kept) = self.stack.take()
+            && kept.lineage == self.doc.lineage()
+            && kept.structure == self.doc.structure()
+            && self
+                .doc
+                .instances()
+                .map(|(id, i)| (id, *i))
+                .eq(kept.copies.iter().copied())
+            && (shapes.iter().map(|(id, s)| (*id, &s.curves)))
+                .eq(kept.outlines.iter().map(|(id, c)| (*id, c)))
+        {
+            debug_assert!(
+                *kept.stack == self.build_stack(),
+                "the stack kept through a move"
+            );
+            kept.revision = revision;
+            let stack = kept.stack.clone();
+            self.stack = Some(kept);
+            return stack;
         }
         let stack = Rc::new(self.build_stack());
-        self.stack = Some((revision, stack.clone()));
+        self.stack = Some(KeptStack {
+            revision,
+            lineage: self.doc.lineage(),
+            structure: self.doc.structure(),
+            copies: self.doc.instances().map(|(id, i)| (id, *i)).collect(),
+            outlines: (shapes.iter())
+                .map(|(id, s)| (*id, s.curves.clone()))
+                .collect(),
+            stack: stack.clone(),
+        });
         stack
     }
 

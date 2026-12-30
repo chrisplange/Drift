@@ -244,7 +244,7 @@ thread_local! {
 }
 
 /// The parameter at a curve's end (see [`Shape::point_at`]).
-fn end_of(shape: &Shape) -> f64 {
+pub(crate) fn end_of(shape: &Shape) -> f64 {
     match *shape {
         Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => sweep,
         Shape::Circle { .. } => std::f64::consts::TAU,
@@ -956,22 +956,33 @@ fn around(b: &Bounds, by: f64) -> Bounds {
 
 /// Whether all of `curve` runs along one or another of `parts`.
 fn runs_along(curve: &Shape, parts: &[&Shape], near: f64) -> bool {
-    let end = end_of(curve);
-    let on = |s: &Shape, p: DVec2| drift_geom::distance(s, p) <= near;
-    let mut stops = vec![0.0, end];
+    stretches(curve, parts, near).into_iter().all(|[from, to]| {
+        let p = curve.point_at((from + to) / 2.0);
+        parts.iter().any(|s| drift_geom::distance(s, p) <= near)
+    })
+}
+
+/// The stretches of `curve`, longer than `near`, that the ends of `parts` on it cut it into:
+/// all of one runs along a part, or none of it does.
+pub(crate) fn stretches(curve: &Shape, parts: &[&Shape], near: f64) -> Vec<[f64; 2]> {
+    let mut stops = vec![0.0, end_of(curve)];
     for s in parts {
         let ends = [s.point_at(0.0), s.point_at(end_of(s))];
         stops.extend(
             (ends.into_iter())
-                .filter(|p| on(curve, *p))
+                .filter(|p| drift_geom::distance(curve, *p) <= near)
                 .map(|p| combine::param_at(curve, p)),
         );
     }
     stops.sort_by(f64::total_cmp);
     stops
         .windows(2)
-        .map(|w| (curve.point_at(w[0]), curve.point_at((w[0] + w[1]) / 2.0)))
-        .all(|(from, p)| from.distance(p) <= near || parts.iter().any(|s| on(s, p)))
+        .map(|w| [w[0], w[1]])
+        .filter(|[from, to]| {
+            let middle = curve.point_at((from + to) / 2.0);
+            curve.point_at(*from).distance(middle) > near
+        })
+        .collect()
 }
 
 /// The curve of `curves` an edge of an area runs along: a chord of an ellipse or a Bézier

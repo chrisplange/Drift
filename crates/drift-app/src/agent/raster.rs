@@ -18,6 +18,99 @@ pub(crate) enum Ground {
     WhiteInk,
 }
 
+/// How heavy a picture export's lines are beside the drawing's own: chosen as it is exported,
+/// for the look, and nothing of the drawing changes. Text and filled areas stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineWeights {
+    /// Every line is this many times as wide.
+    pub weight: f64,
+    /// How far apart thin and thick are: at 0 every line is the [`Self::MIDDLE`] weight, at 1
+    /// they are as drawn, and at 2 each is as many times the middle weight again.
+    pub contrast: f64,
+}
+
+impl Default for LineWeights {
+    fn default() -> Self {
+        Self {
+            weight: 1.0,
+            contrast: 1.0,
+        }
+    }
+}
+
+impl LineWeights {
+    /// The weight that contrast leaves alone (paper mm): an ordinary pen.
+    pub const MIDDLE: f64 = 0.25;
+    /// As light and as heavy as `weight` goes.
+    pub const WEIGHTS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+    /// As little and as much as `contrast` goes.
+    pub const CONTRASTS: std::ops::RangeInclusive<f64> = 0.0..=2.0;
+
+    /// How wide a line of `width` (paper mm) is drawn: no wider than [`WIDEST`], unless it
+    /// already is.
+    pub fn of(&self, width: f64) -> f64 {
+        if *self == Self::default() || width <= 0.0 {
+            return width;
+        }
+        let spread = Self::MIDDLE * (width / Self::MIDDLE).powf(self.contrast);
+        (self.weight * spread).min(WIDEST.max(width))
+    }
+
+    /// As it is kept in the settings.
+    pub fn to_pref(self) -> String {
+        format!("{},{}", self.weight, self.contrast)
+    }
+
+    /// Read back from the settings: `None` for anything else, values out of range brought in.
+    pub fn from_pref(text: &str) -> Option<Self> {
+        let (weight, contrast) = text.split_once(',')?;
+        let number = |t: &str, range: std::ops::RangeInclusive<f64>| {
+            let v = t.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+            Some(v.clamp(*range.start(), *range.end()))
+        };
+        Some(Self {
+            weight: number(weight, Self::WEIGHTS)?,
+            contrast: number(contrast, Self::CONTRASTS)?,
+        })
+    }
+}
+
+/// No line is drawn as wide as this (paper mm), unless the drawing has it wider.
+const WIDEST: f64 = 5.0;
+
+/// How a picture export's lines are drawn: by hand or not, and how heavy. (A hand-drawn
+/// look, or none, by itself is one with the drawing's own weights.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Lines {
+    pub sketch: Option<SketchStyle>,
+    pub weights: LineWeights,
+}
+
+impl Lines {
+    /// For a picture of model page `d` at 1 : `n`: what a hand does by the picture's size
+    /// goes by what is drawn.
+    fn of(self, d: &Drawing, n: f64) -> Self {
+        Self {
+            sketch: sized(self.sketch, d, n),
+            ..self
+        }
+    }
+}
+
+/// A hand-drawn look for a picture of model page `d` at 1 : `n`.
+fn sized(sketch: Option<SketchStyle>, d: &Drawing, n: f64) -> Option<SketchStyle> {
+    sketch.map(|s| s.across(drawn_size(d).max_element() / n))
+}
+
+impl From<Option<SketchStyle>> for Lines {
+    fn from(sketch: Option<SketchStyle>) -> Self {
+        Self {
+            sketch,
+            weights: LineWeights::default(),
+        }
+    }
+}
+
 /// A picture of a page: page millimetres (y up, from the lower left) onto pixels.
 pub(crate) struct Canvas {
     pub pixmap: Pixmap,
@@ -37,6 +130,8 @@ pub(crate) struct Canvas {
     start: [u32; 2],
     /// Only part of a picture: what is well off it needn't be drawn.
     part: bool,
+    /// How heavy its lines are beside the drawing's own.
+    weights: LineWeights,
 }
 
 fn color(c: Rgb, alpha: f64) -> Color {
@@ -67,6 +162,7 @@ impl Canvas {
             start: [0; 2],
             part: false,
             white_ink: false,
+            weights: LineWeights::default(),
         })
     }
 
@@ -83,6 +179,7 @@ impl Canvas {
             start: [0; 2],
             part: false,
             white_ink: false,
+            weights: LineWeights::default(),
         })
     }
 
@@ -229,8 +326,6 @@ impl Canvas {
             let far = DVec2::splat(b.size().max_element() + 2.0 * lines * height);
             (b.min, b.max) = (*at - far, *at + far);
         }
-        // (Paper mm: no line is as wide as this.)
-        const WIDEST: f64 = 5.0;
         let stray = ((sketch.map_or(0.0, |s| s.margin()) + WIDEST) * self.pen_k) as f32;
         let ((x0, y1), (x1, y0)) = (self.px(b.min), self.px(b.max));
         let (w, h) = (self.pixmap.width() as f32, self.pixmap.height() as f32);
@@ -609,7 +704,7 @@ pub(super) fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
 
 /// Line widths (page mm) and dash patterns into pixels.
 fn pen_px(canvas: &Canvas, pen: &Pen, line_type_scale: f64) -> (f32, Option<Vec<f32>>) {
-    let width = ((pen.width * canvas.pen_k) as f32).max(1.0);
+    let width = ((canvas.weights.of(pen.width) * canvas.pen_k) as f32).max(1.0);
     let pattern = drift_draft::page::dash_pattern(pen.line_type);
     let dash = (!pattern.is_empty()).then(|| {
         pattern
@@ -643,7 +738,7 @@ fn draw(
             start: canvas.start,
             height: canvas.page_height * paper,
         };
-        Hand::new(style, frame, &d, canvas.white_ink)
+        Hand::new(style, frame, &d, canvas.white_ink).weighted(canvas.weights)
     });
     let lts = if d.line_type_scale > 0.0 {
         d.line_type_scale
@@ -969,9 +1064,10 @@ fn draw_page(
     n: f64,
     pen_k: f64,
     white_ink: bool,
-    sketch: Option<SketchStyle>,
+    lines: Lines,
     part: Option<([u32; 2], [u32; 2])>,
 ) -> Result<Pixmap, String> {
+    let sketch = lines.sketch;
     let (start, [w, h]) = part.unwrap_or(([0; 2], page_pixels(d, n, pen_k, sketch)));
     let mut canvas = Canvas::clear(w, h, d.size, pen_k).ok_or("the picture is too big")?;
     canvas.k = pen_k / n;
@@ -979,6 +1075,7 @@ fn draw_page(
     canvas.start = start;
     canvas.part = part.is_some();
     canvas.white_ink = white_ink;
+    canvas.weights = lines.weights;
     draw(&mut canvas, d, |_| {}, sketch);
     Ok(canvas.pixmap)
 }
@@ -1002,11 +1099,14 @@ fn draw_cropped(
     n: f64,
     pen_k: f64,
     white_ink: bool,
-    sketch: Option<SketchStyle>,
+    lines: Lines,
 ) -> Result<(Pixmap, DVec2), String> {
-    let page = draw_page(d, n, pen_k, white_ink, sketch, None)?;
+    let page = draw_page(d, n, pen_k, white_ink, lines, None)?;
     let (picture, from) = crop(&page, PAD_PX).ok_or("nothing to draw")?;
-    Ok((picture, DVec2::splat(page_inset(pen_k, sketch)) - from))
+    Ok((
+        picture,
+        DVec2::splat(page_inset(pen_k, lines.sketch)) - from,
+    ))
 }
 
 /// A model page (`d`, at 1 : 1 with its annotations and line types sized for 1 : `n`) as a
@@ -1018,9 +1118,9 @@ pub(crate) fn model_png(
     n: f64,
     size: PngSize,
     ground: Ground,
-    sketch: Option<SketchStyle>,
+    lines: impl Into<Lines>,
 ) -> Result<Vec<u8>, String> {
-    let (pixmap, ppi) = model_picture(d, n, size, ground, sketch)?;
+    let (pixmap, ppi) = model_picture(d, n, size, ground, lines)?;
     let png = pixmap.encode_png().map_err(|e| e.to_string())?;
     Ok(with_ppi(png, ppi))
 }
@@ -1031,12 +1131,13 @@ pub(crate) fn model_picture(
     n: f64,
     size: PngSize,
     ground: Ground,
-    sketch: Option<SketchStyle>,
+    lines: impl Into<Lines>,
 ) -> Result<(Pixmap, f64), String> {
     let n = if n > 0.0 { n } else { 1.0 };
+    let lines = lines.into().of(d, n);
     let white_ink = ground == Ground::WhiteInk;
     let plan = png_plan(d, n, size).ok_or("nothing to draw")?;
-    let (mut pixmap, _) = draw_cropped(d, n, plan.pen_k, white_ink, sketch)?;
+    let (mut pixmap, _) = draw_cropped(d, n, plan.pen_k, white_ink, lines)?;
     let mut ppi = plan.ppi();
     // An exact width or height: what's drawn measured, drawn again to fit, then set in a
     // picture of just that size.
@@ -1049,7 +1150,7 @@ pub(crate) fn model_picture(
         let pad = 2 * PAD_PX;
         if got != want && got > pad && want > pad {
             let k = plan.pen_k * f64::from(want - pad) / f64::from(got - pad);
-            (pixmap, _) = draw_cropped(d, n, k, white_ink, sketch)?;
+            (pixmap, _) = draw_cropped(d, n, k, white_ink, lines)?;
             ppi = k * INCH;
         }
         let (w, h) = match size {
@@ -1122,7 +1223,7 @@ pub(crate) fn exact_pen_k(size: PngSize, drawn: DVec2) -> Option<f64> {
 /// Pixels per paper mm that make a page's picture no more than `most` pixels.
 pub(crate) fn fitting(d: &Drawing, n: f64, most: DVec2, sketch: Option<SketchStyle>) -> f64 {
     let n = if n > 0.0 { n } else { 1.0 };
-    let stray = sketch.map_or(0.0, |s| 2.0 * s.margin());
+    let stray = sized(sketch, d, n).map_or(0.0, |s| 2.0 * s.margin());
     let page = (d.size / n + DVec2::splat(stray)).max(DVec2::splat(1e-6));
     (most / page).min_element()
 }
@@ -1133,13 +1234,13 @@ pub(crate) fn preview(
     n: f64,
     pen_k: f64,
     white_ink: bool,
-    sketch: Option<SketchStyle>,
+    lines: impl Into<Lines>,
 ) -> Result<Preview, String> {
     let n = if n > 0.0 { n } else { 1.0 };
     if d.size.min_element() <= 0.0 || pen_k <= 0.0 {
         return Err("nothing to draw".into());
     }
-    let (pixmap, page) = draw_cropped(d, n, pen_k, white_ink, sketch)?;
+    let (pixmap, page) = draw_cropped(d, n, pen_k, white_ink, lines.into().of(d, n))?;
     Ok(Preview {
         pixmap,
         at: -page / pen_k,
@@ -1156,9 +1257,11 @@ pub(crate) fn preview_part(
     pen_k: f64,
     [lo, hi]: [DVec2; 2],
     white_ink: bool,
-    sketch: Option<SketchStyle>,
+    lines: impl Into<Lines>,
 ) -> Option<Preview> {
     let n = if n > 0.0 { n } else { 1.0 };
+    let lines = lines.into().of(d, n);
+    let sketch = lines.sketch;
     let inset = page_inset(pen_k, sketch);
     let page = page_pixels(d, n, pen_k, sketch);
     let clamped = |v: f64, most: u32| v.clamp(0.0, f64::from(most)) as u32;
@@ -1175,7 +1278,7 @@ pub(crate) fn preview_part(
     let start = from.map(|v| v.saturating_sub(more));
     let end = [0, 1].map(|i| (to[i] + more).min(page[i]));
     let size = [end[0] - start[0], end[1] - start[1]];
-    let drawn = draw_page(d, n, pen_k, white_ink, sketch, Some((start, size))).ok()?;
+    let drawn = draw_page(d, n, pen_k, white_ink, lines, Some((start, size))).ok()?;
     let pixmap = cut(
         &drawn,
         [from[0] - start[0], from[1] - start[1]],
@@ -1294,6 +1397,7 @@ mod tests {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         }
     }
 
@@ -1520,7 +1624,7 @@ mod tests {
                 .width()
         };
         assert!((1000..1030).contains(&width(0.0)), "{}", width(0.0));
-        assert!(width(3.0) > width(0.0) + 25, "{}", width(3.0));
+        assert!(width(1.0) > width(0.0) + 8, "{}", width(1.0));
     }
 
     #[test]
@@ -1561,7 +1665,8 @@ mod tests {
         let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
         for sketch in [None].into_iter().chain(looks) {
             let k = 9.0;
-            let (whole, page) = draw_cropped(&d, 1.0, k, false, sketch).unwrap();
+            let (whole, page) =
+                draw_cropped(&d, 1.0, k, false, Lines::from(sketch).of(&d, 1.0)).unwrap();
             let area = [DVec2::new(37.3, 21.7), DVec2::new(71.9, 44.1)];
             let part = preview_part(&d, 1.0, k, area, false, sketch).unwrap();
             assert!(
@@ -1645,6 +1750,180 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Pixmap {
         Pixmap::decode_png(bytes).expect("a png")
+    }
+
+    /// A thin line (0.13 mm) over a thick one (0.7 mm), 100 mm long.
+    fn thin_and_thick() -> Drawing {
+        let mut d = Drawing::new(DVec2::new(110.0, 40.0));
+        for (y, width) in [(30.0, 0.13), (10.0, 0.7)] {
+            let mut it = item(Prim::Line(DVec2::new(5.0, y), DVec2::new(105.0, y)));
+            it.pen = Pen::new(width);
+            d.items.push(it);
+        }
+        d
+    }
+
+    /// How many pixels down the middle of a picture of [`thin_and_thick`] each line inks:
+    /// the thin one's, then the thick one's.
+    fn inked_down_the_middle(p: &Pixmap) -> [usize; 2] {
+        let x = p.width() / 2;
+        let inked = |rows: std::ops::Range<u32>| {
+            rows.filter(|y| p.pixel(x, *y).unwrap().alpha() > 127)
+                .count()
+        };
+        [inked(0..p.height() / 2), inked(p.height() / 2..p.height())]
+    }
+
+    #[test]
+    fn line_weights_as_drawn_change_nothing() {
+        let same = LineWeights::default();
+        for w in [0.0, 0.05, 0.13, 0.25, 0.7, 2.0, 9.0] {
+            assert_eq!(same.of(w), w);
+        }
+        let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        for sketch in [None].into_iter().chain(looks) {
+            let size = PngSize::Width(900);
+            let d = thin_and_thick();
+            let plain = model_png(&d, 1.0, size, Ground::Clear, sketch).unwrap();
+            let lines = Lines {
+                sketch,
+                weights: LineWeights::default(),
+            };
+            let weighted = model_png(&d, 1.0, size, Ground::Clear, lines).unwrap();
+            assert!(plain == weighted, "{sketch:?}");
+        }
+    }
+
+    #[test]
+    fn line_weight_makes_every_line_heavier_or_lighter() {
+        let d = thin_and_thick();
+        let picture = |weight: f64, sketch| {
+            let weights = LineWeights {
+                weight,
+                contrast: 1.0,
+            };
+            let lines = Lines { sketch, weights };
+            // (20 pixels to the mm.)
+            let (p, _) = model_picture(&d, 1.0, PngSize::Ppi(508.0), Ground::Clear, lines).unwrap();
+            inked_down_the_middle(&p)
+        };
+        let [thin, thick] = picture(1.0, None);
+        assert!(
+            (2..=4).contains(&thin) && (13..=15).contains(&thick),
+            "{thin} {thick}"
+        );
+        let [thin2, thick2] = picture(2.0, None);
+        assert!(
+            (5..=6).contains(&thin2) && (27..=29).contains(&thick2),
+            "{thin2} {thick2}"
+        );
+        let [_, light] = picture(0.5, None);
+        assert!((6..=8).contains(&light), "{light}");
+        // By hand too.
+        let hand = Some(SketchStyle {
+            looseness: 0.0,
+            ..SketchStyle::PRAIRIE
+        });
+        let ([_, was], [_, heavy]) = (picture(1.0, hand), picture(2.0, hand));
+        assert!(heavy as f64 > 1.6 * was as f64, "{was} {heavy}");
+    }
+
+    #[test]
+    fn contrast_sets_thin_and_thick_lines_further_apart_or_closer() {
+        let weights = |contrast| LineWeights {
+            weight: 1.0,
+            contrast,
+        };
+        // With none every line is the middle weight; the middle weight never changes.
+        for w in [0.13, 0.25, 0.7] {
+            assert!((weights(0.0).of(w) - LineWeights::MIDDLE).abs() < 1e-12);
+        }
+        for c in [0.0, 0.5, 1.5, 2.0] {
+            assert!((weights(c).of(LineWeights::MIDDLE) - LineWeights::MIDDLE).abs() < 1e-12);
+        }
+        // With more, thin is thinner and thick thicker.
+        assert!(weights(2.0).of(0.13) < 0.13 && weights(2.0).of(0.7) > 0.7);
+        assert!(weights(0.5).of(0.13) > 0.13 && weights(0.5).of(0.7) < 0.7);
+        // No line comes out wider than any is, unless it already was.
+        let most = LineWeights {
+            weight: 4.0,
+            contrast: 2.0,
+        };
+        assert_eq!(most.of(2.0), WIDEST);
+        assert_eq!(most.of(9.0), 9.0);
+        // In the picture: alike with none.
+        let d = thin_and_thick();
+        let lines = Lines {
+            sketch: None,
+            weights: weights(0.0),
+        };
+        let (p, _) = model_picture(&d, 1.0, PngSize::Ppi(508.0), Ground::Clear, lines).unwrap();
+        let [thin, thick] = inked_down_the_middle(&p);
+        assert!(thin == thick && (4..=6).contains(&thin), "{thin} {thick}");
+    }
+
+    #[test]
+    fn the_preview_has_the_exported_pictures_line_weights() {
+        let d = thin_and_thick();
+        let weights = LineWeights {
+            weight: 3.0,
+            contrast: 0.5,
+        };
+        let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        for sketch in [None].into_iter().chain(looks) {
+            let lines = Lines { sketch, weights };
+            let size = PngSize::Ppi(254.0);
+            let (made, _) = model_picture(&d, 1.0, size, Ground::Clear, lines).unwrap();
+            let shown = preview(&d, 1.0, 10.0, false, lines).unwrap().pixmap;
+            assert!(made.data() == shown.data(), "{sketch:?}");
+            assert!(
+                made.data() != preview(&d, 1.0, 10.0, false, sketch).unwrap().pixmap.data(),
+                "{sketch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn line_weights_are_kept_as_text() {
+        let w = LineWeights {
+            weight: 1.5,
+            contrast: 0.4,
+        };
+        assert_eq!(LineWeights::from_pref(&w.to_pref()), Some(w));
+        // Out of range is brought in; nonsense is nothing.
+        let far = LineWeights::from_pref("90,-3").unwrap();
+        assert_eq!((far.weight, far.contrast), (4.0, 0.0));
+        for bad in ["", "1", "a,b", "nan,1"] {
+            assert_eq!(LineWeights::from_pref(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn overshoot_is_the_same_share_of_a_picture_whatever_scale_it_is_drawn_at() {
+        // The same square as it is on paper at 1 : 1 and at 1 : 50, in a picture as wide.
+        let style = SketchStyle {
+            looseness: 0.0,
+            overshoot: 1.0,
+            ..SketchStyle::PRAIRIE
+        };
+        let width = |n: f64, overshoot: f64| {
+            let style = SketchStyle { overshoot, ..style };
+            let size = PngSize::Ppi(254.0 * n);
+            let (p, _) =
+                model_picture(&square_page(), n, size, Ground::Clear, Some(style)).unwrap();
+            f64::from(p.width())
+        };
+        let past = |n: f64| width(n, 1.0) - width(n, 0.0);
+        // (Lines run on by half to one and a quarter of it, at both ends.)
+        let most = 2.0 * 1.25 * SketchStyle::MOST_OVERSHOOT * 1000.0;
+        assert!(
+            past(1.0) > 0.3 * most && past(1.0) <= most + 2.0,
+            "{}",
+            past(1.0)
+        );
+        // (How far each line runs on is by chance, by where it is on paper.)
+        let small = past(50.0);
+        assert!(small > 0.3 * most && small <= most + 2.0, "{small}");
     }
 
     #[test]

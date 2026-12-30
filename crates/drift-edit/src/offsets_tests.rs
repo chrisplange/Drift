@@ -516,6 +516,29 @@ fn an_offset_round_trips_through_a_file_and_is_repaired_on_opening() {
     let _ = ids;
 }
 
+/// An offset just made past a rounded corner, saved and opened, is as it was: nothing is
+/// "repaired". (Its new arc's end was put on the arc's circle, off the corner it shares, and
+/// opening moved it back.)
+#[test]
+fn a_new_offset_past_a_rounded_corner_is_not_repaired_on_opening() {
+    for k in 0..24 {
+        let mut ed = related();
+        let up = f64::from(k) * 9.7;
+        let ids = polyline(
+            &mut ed,
+            &[v(0.0, 0.0), v(400.0, 13.0), v(310.0, 120.0 + up)],
+            false,
+        );
+        let corner = ed.doc.get(ids[0]).unwrap().kind.ends().unwrap()[1];
+        ed.fillet(corner, 25.0).unwrap();
+        ed.offset(ids[0], 10.0, v(200.0, -50.0)).unwrap();
+        let text = drift_io::save(&ed.doc, &drift_io::Metadata::default());
+        let opened = Editor::new(drift_io::load(&text).unwrap().0);
+        assert_eq!(opened.out.info, None, "case {k}");
+        assert!(opened.doc == ed.doc, "case {k}");
+    }
+}
+
 /// Files from before #247 hold offsets as plain curves with hidden distance dimensions, one
 /// shown: those are still found as a family and changed together.
 #[test]

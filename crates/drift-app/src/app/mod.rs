@@ -55,6 +55,8 @@ pub(crate) mod model_3d;
 pub(crate) mod model_follow;
 pub(crate) mod model_ui;
 pub(crate) mod model_update;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod model_watch;
 pub(crate) mod named_styles_ui;
 pub(crate) mod new_drawing;
 pub(crate) mod note_look;
@@ -115,6 +117,7 @@ pub(crate) mod text_ui;
 pub(crate) mod title_block_editor;
 pub(crate) mod title_block_ui;
 pub(crate) mod title_ui;
+pub(crate) mod trace_ui;
 pub(crate) mod type_picker;
 pub(crate) mod types_table;
 pub(crate) mod typing;

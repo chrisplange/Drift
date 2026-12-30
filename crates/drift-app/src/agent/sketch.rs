@@ -49,8 +49,13 @@ pub(crate) struct SketchStyle {
     pub lettering: bool,
     /// How far lines wander: 0 (ruled) to 1.
     pub looseness: f64,
-    /// How far lines run on past their corners, in paper mm; 0 stops them there.
+    /// How far lines run on past their corners: 0 stops them there, 1 is the furthest
+    /// ([`Self::MOST_OVERSHOOT`] of the picture's longer side). A share of the picture, not a
+    /// length on paper: so it looks the same whatever scale the drawing is at and however
+    /// many pixels the picture has.
     pub overshoot: f64,
+    /// The longer side of what the picture draws (paper mm): 0 until a picture is made of it.
+    pub across: f64,
     /// Which of the pictures these choices make.
     pub seed: u32,
 }
@@ -68,21 +73,22 @@ impl SketchStyle {
         tone: Tone::Wash,
         lettering: true,
         looseness: 0.1,
-        overshoot: 2.0,
+        overshoot: 0.4,
+        across: 0.0,
         seed: 1,
     };
     /// A sharp, hard pencil, its tone all fine lines: Eliel Saarinen.
     pub const NORDIC: Self = Self {
         medium: Medium::Pencil,
         tone: Tone::Lines,
-        overshoot: 1.0,
+        overshoot: 0.2,
         ..Self::PRAIRIE
     };
     /// A first idea, quick and loose: Eero Saarinen.
     pub const CONCEPT: Self = Self {
         tone: Tone::Marker,
         looseness: 0.75,
-        overshoot: 3.0,
+        overshoot: 0.6,
         ..Self::PRAIRIE
     };
     /// Watercolour laid over a pencil drawing.
@@ -90,7 +96,7 @@ impl SketchStyle {
         medium: Medium::Pencil,
         tone: Tone::Water,
         looseness: 0.3,
-        overshoot: 1.5,
+        overshoot: 0.3,
         ..Self::PRAIRIE
     };
     pub const PRESETS: [(&'static str, &'static str, Self); 4] = [
@@ -116,15 +122,34 @@ impl SketchStyle {
         ),
     ];
 
-    /// The same look, whichever drawing of it.
+    /// The furthest lines run on, as a share of the picture's longer side. (5 mm, the most
+    /// there was while this was a length on paper, on a picture 400 mm across.)
+    pub const MOST_OVERSHOOT: f64 = 0.0125;
+
+    /// The same look, whichever drawing of it and whatever it is of.
     pub fn looks_like(&self, other: &Self) -> bool {
-        Self { seed: 0, ..*self } == Self { seed: 0, ..*other }
+        let look = |s: &Self| Self {
+            seed: 0,
+            across: 0.0,
+            ..*s
+        };
+        look(self) == look(other)
+    }
+
+    /// For a picture whose longer side is `across` paper mm.
+    pub fn across(self, across: f64) -> Self {
+        Self { across, ..self }
+    }
+
+    /// How far lines run on past their corners in this picture (paper mm).
+    pub fn overshoot_mm(&self) -> f64 {
+        self.overshoot * Self::MOST_OVERSHOOT * self.across
     }
 
     /// It as kept with Drift's settings.
     pub fn to_pref(self) -> String {
         format!(
-            "{},{},{},{:.3},{:.2}",
+            "{},{},{},{:.3},{:.0}%",
             match self.medium {
                 Medium::Felt => "felt",
                 Medium::Pencil => "pencil",
@@ -137,7 +162,7 @@ impl SketchStyle {
             },
             u8::from(self.lettering),
             self.looseness,
-            self.overshoot
+            self.overshoot * 100.0
         )
     }
 
@@ -167,14 +192,19 @@ impl SketchStyle {
             },
             lettering: lettering == "1",
             looseness: number(looseness, 1.0)?,
-            overshoot: number(overshoot, 5.0)?,
+            // (Kept as millimetres on paper, 0 to 5, before it was a share of the picture.)
+            overshoot: match overshoot.strip_suffix('%') {
+                Some(percent) => number(percent, 100.0)? / 100.0,
+                None => number(overshoot, 5.0)? / 5.0,
+            },
+            across: 0.0,
             seed: 1,
         })
     }
 
     /// Paper mm to leave round the page for what strays off it.
     pub fn margin(&self) -> f64 {
-        self.overshoot * 1.3 + self.looseness + 1.0
+        self.overshoot_mm() * 1.3 + self.looseness + 1.0
     }
 }
 
@@ -419,6 +449,8 @@ pub(crate) struct Hand {
     tooth: Vec<u8>,
     tile: u32,
     tiles: HashMap<([u8; 3], u8), Pixmap>,
+    /// How heavy its lines are beside the drawing's own.
+    weights: super::raster::LineWeights,
 }
 
 impl Hand {
@@ -450,7 +482,14 @@ impl Hand {
             tooth,
             tile,
             tiles: HashMap::new(),
+            weights: Default::default(),
         }
+    }
+
+    /// With its lines as heavy as `weights` make them. (Its lettering stays as it is.)
+    pub fn weighted(mut self, weights: super::raster::LineWeights) -> Self {
+        self.weights = weights;
+        self
     }
 
     /// Whether another line carries on straight from the end at `p` of one that goes `into`
@@ -463,7 +502,7 @@ impl Hand {
 
     /// How far a stroke runs on past the end `p` it leaves going `into` itself.
     fn run_on(&self, p: DVec2, into: DVec2, last: f64, len: f64, seed: u32) -> f64 {
-        if self.style.overshoot <= 0.0 || self.carried_on(p, into) {
+        if self.style.overshoot_mm() <= 0.0 || self.carried_on(p, into) {
             return 0.0;
         }
         // (A curve hardly runs on: straight on from its end isn't where a hand would go.)
@@ -472,7 +511,7 @@ impl Hand {
         } else {
             1.0
         };
-        (self.style.overshoot * curve * mix(0.5, 1.25, unit(7, 7, seed))).min(0.12 * len)
+        (self.style.overshoot_mm() * curve * mix(0.5, 1.25, unit(7, 7, seed))).min(0.12 * len)
     }
 
     /// Draw a line of the page. `dash` is its dashes and gaps in paper mm.
@@ -486,7 +525,13 @@ impl Hand {
     ) {
         let pts: Vec<DVec2> = pts.iter().map(|p| *p * self.frame.paper).collect();
         let (pieces, round) = split_corners(&pts, closed);
+        // (What is hatching is told by the weight it has in the drawing, however heavy
+        // the picture has it.)
         let fine = pen.width <= FINE;
+        let pen = &Pen {
+            width: self.weights.of(pen.width),
+            ..*pen
+        };
         for piece in pieces {
             let n = piece.len();
             let (a, b) = (piece[0], piece[n - 1]);
@@ -513,7 +558,7 @@ impl Hand {
             } else if round {
                 // Round from anywhere, and a little past where it began.
                 let from = len * unit(3, 3, s.seed);
-                (from, from + len + self.style.overshoot.min(0.06 * len))
+                (from, from + len + self.style.overshoot_mm().min(0.06 * len))
             } else {
                 let (la, lb) = (da.length(), db.length());
                 (
@@ -1157,6 +1202,20 @@ mod tests {
         assert!((130..160).contains(&b[29 * w + 20]), "{}", b[29 * w + 20]);
         // Wider than the mask is no matter.
         assert_eq!(blurred(&[255; 6], 3, 2, 9).len(), 6);
+    }
+
+    #[test]
+    fn an_overshoot_kept_in_millimetres_is_read_as_its_share() {
+        // (As it was kept while it was 0 to 5 mm on paper.)
+        let old = SketchStyle::from_pref("felt,wash,1,0.100,2.00").unwrap();
+        assert!((old.overshoot - 0.4).abs() < 1e-9, "{}", old.overshoot);
+        let new = SketchStyle::from_pref("felt,wash,1,0.100,40%").unwrap();
+        assert!(new.looks_like(&old));
+        assert!(new.looks_like(&SketchStyle::PRAIRIE));
+        // A share of the picture: nothing until there is one, then by its size.
+        assert_eq!(new.overshoot_mm(), 0.0);
+        assert!((new.across(400.0).overshoot_mm() - 2.0).abs() < 1e-9);
+        assert!(new.across(400.0).looks_like(&new));
     }
 
     #[test]

@@ -24,7 +24,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use drift_core::{DVec2, Document, EntityId, EntityKind, FillId, FillMesh, Shape, SketchItem};
+use drift_core::{
+    DVec2, Document, EntityId, EntityKind, FillId, FillMesh, IdMap, Shape, SketchItem,
+};
 use drift_edit::fills::FillShape;
 use drift_geom::regions::Region;
 
@@ -111,7 +113,7 @@ impl Run {
 pub(crate) struct SolveMotion {
     /// What `known` was last brought up to date with (none: not kept, the preference is off).
     seen: Option<(u64, u64)>,
-    known: HashMap<EntityId, Datum>,
+    known: IdMap<Datum>,
     run: Option<Run>,
     /// Animations started (tests).
     pub(crate) started: usize,
@@ -132,7 +134,7 @@ impl SolveMotion {
         if !gate.enabled {
             // Off: nothing is kept and nothing runs, as before the preference.
             self.seen = None;
-            self.known = HashMap::new();
+            self.known = IdMap::default();
             self.run = None;
             return;
         }

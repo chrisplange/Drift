@@ -801,6 +801,128 @@ fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A hatch goes into an Illustrator file as one shape filled with its pattern's swatch, and
+/// comes back that hatch; or as lines, when asked for.
+#[test]
+fn a_hatch_is_a_swatch_in_an_illustrator_file_or_lines() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-hatch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    let fill = json!({ "at": [1000, 1000], "kind": "hatch", "pattern": "ANSI37", "scale": 20,
+        "angle": 15 });
+    ok(&mut s, "add_fill", fill);
+    ok(&mut s, "export", json!({ "path": "room.ai" }));
+    let lines = json!({ "path": "lines.ai", "hatches": "lines" });
+    ok(&mut s, "export", lines);
+    let text =
+        |name: &str| String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap()).into_owned();
+    assert_eq!(text("room.ai").matches("%AI3_BeginPattern").count(), 1);
+    assert!(text("room.ai").contains("(ANSI37) 0 0 1 1 0 0 0 0 0 ["));
+    assert_eq!(text("lines.ai").matches("%AI3_BeginPattern").count(), 0);
+    assert!(text("lines.ai").matches("S\r\n").count() > 50);
+
+    let mut t = Session::new().with_root(dir.clone());
+    ok(&mut t, "import_file", json!({ "path": "room.ai" }));
+    let kinds: Vec<_> = t.editor.doc.fills().map(|(_, f)| f.kind.clone()).collect();
+    let was = s.editor.doc.fills().next().unwrap().1.kind.clone();
+    let (drift_core::FillKind::Hatch(was), [drift_core::FillKind::Hatch(now)]) = (&was, &kinds[..])
+    else {
+        panic!("{kinds:?}");
+    };
+    let n = if was.model {
+        1.0
+    } else {
+        s.editor.doc.draft_style().scale
+    };
+    assert_eq!((&now.pattern, now.angle), (&was.pattern, was.angle));
+    assert!((now.scale - was.scale * n).abs() < 1e-3 * now.scale);
+
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.svg", "hatches": "lines" }),
+    );
+    assert!(e.contains("Illustrator"), "{e}");
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.ai", "hatches": "solid" }),
+    );
+    assert!(e.contains("patterns or lines"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In an Illustrator file each copy of a block is a group, and so is each group of the drawing
+/// (at every place of an array of it), with its fill and under its name. What is loose isn't.
+#[test]
+fn block_copies_and_groups_are_groups_in_an_illustrator_file() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-groups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let sides = desk(&mut s);
+    ok(
+        &mut s,
+        "add_fill",
+        json!({ "at": [50, 25], "kind": "solid", "color": "#ccaa88" }),
+    );
+    ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "make", "ids": sides, "name": "Desk 100", "base": [0, 0] }),
+    );
+    let place = |s: &mut Session, at: [i32; 2], angle: i32| {
+        let v = ok(
+            s,
+            "blocks",
+            json!({ "op": "place", "block": "Desk 100", "at": at, "angle": angle }),
+        );
+        str_at(&v, &["copy", "id"]).to_owned()
+    };
+    place(&mut s, [100, 0], 0);
+    place(&mut s, [300, 0], 30);
+    // One desk loose again, as a group, in an array of three; and a loose line.
+    let copy = place(&mut s, [0, 200], 0);
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "explode", "copies": [copy], "to_group": true }),
+    );
+    let members = v["groups"][0]["members"].clone();
+    let group = v["groups"][0]["id"].as_str().unwrap().to_owned();
+    let id = drift_core::GroupId(group.trim_start_matches('g').parse().unwrap());
+    s.editor.doc.rename_group(id, "Bench");
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": members, "count": 3, "by": [150, 0] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 400], "to": [500, 400] }] }),
+    );
+    ok(&mut s, "export", json!({ "path": "desks.ai" }));
+    let bytes = std::fs::read(dir.join("desks.ai")).unwrap();
+    let ai = String::from_utf8(bytes.clone()).unwrap();
+    let named = |name: &str| ai.matches(&format!("({name}) ; (AI10_ArtUID)")).count();
+    assert_eq!((named("Desk_100"), named("Bench")), (3, 3), "{ai}");
+    let groups: Vec<&str> = ai
+        .split("\r\nu\r\n")
+        .skip(1)
+        .filter_map(|g| Some(g.split_once("\r\nU\r\n")?.0))
+        .collect();
+    assert_eq!(groups.len(), 6);
+    for g in &groups {
+        // Its fill, then its outline as one closed path.
+        let ends = |op: &str| g.matches(&format!("\r\n{op}")).count();
+        assert_eq!((ends("f"), ends("s")), (1, 1), "{g}");
+    }
+    let art = drift_io::ai::read(&bytes, "desks").unwrap();
+    assert_eq!(art.paths.len(), 13);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #245: the export tool's `placement` for a PDF with no sheets: `fit` (the default, as before)
 /// fits the drawing to an A3 sheet; `true-scale` prints it at 1 : 1 on a page of its size.
 #[test]
@@ -4328,4 +4450,177 @@ fn set_scale_takes_a_style() {
     assert!(s.editor.doc.draft_style().brackets);
     let e = err(&mut s, "set_scale", json!({ "scale": 1, "style": "din" }));
     assert!(e.contains("architectural"), "{e}");
+}
+
+/// A sheet of several views lists them, and a block is made of the one asked for, about
+/// its own middle.
+#[test]
+fn a_sheet_of_views_gives_a_block_of_the_one_asked_for() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-views-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let side = |k: usize| {
+            let (a, b) = (c[k], c[(k + 1) % 4]);
+            format!(
+                "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+                a.0, a.1, b.0, b.1
+            )
+        };
+        (0..4).map(side).collect::<String>()
+    };
+    // A front (top left), a side (top right, with a rail across it) and a plan (below).
+    let mut entities = rect(1000.0, 500.0, 200.0, 100.0);
+    entities += &rect(1400.0, 500.0, 80.0, 100.0);
+    entities += "0\nLINE\n8\n0\n10\n1400\n20\n550\n11\n1480\n21\n550\n";
+    entities += &rect(1000.0, 200.0, 200.0, 80.0);
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("sheet.dxf"), dxf).unwrap();
+    let insert = |extra: Value| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "op": "insert_file", "path": "sheet.dxf", "picture": false });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = s.call("blocks", &a);
+        let block = s.editor.doc.blocks().next().map(|(_, b)| b.clone());
+        (out, block)
+    };
+    // All of it: one block, and the views it holds, in reading order.
+    let (out, block) = insert(json!({ "simplify": true }));
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(block.unwrap().items.len(), 13);
+    let views = out.json["views"].as_array().unwrap().clone();
+    let curves: Vec<u64> = views
+        .iter()
+        .map(|v| v["curves"].as_u64().unwrap())
+        .collect();
+    assert_eq!(curves, [4, 5, 4], "{views:?}");
+    assert!(
+        views[0]["size"].as_str().unwrap().starts_with("200 × 100"),
+        "{views:?}"
+    );
+    // The side: that view alone, named for it, its middle at the base point.
+    let (out, block) = insert(json!({ "simplify": true, "view": 2 }));
+    assert!(!out.is_error, "{}", out.json);
+    let block = block.unwrap();
+    assert_eq!(
+        (block.name.as_str(), block.items.len()),
+        ("sheet (view 2)", 5)
+    );
+    let mut b = drift_core::Bounds::EMPTY;
+    for item in &block.items {
+        let bounds = item.shape.bounds();
+        b.include(bounds.min);
+        b.include(bounds.max);
+    }
+    assert!((b.min + b.max).length() < 1e-9, "{b:?}");
+    assert!(((b.max - b.min) - drift_core::DVec2::new(80.0, 100.0)).length() < 1e-9);
+    // A view it hasn't, and a view without mending.
+    let (out, _) = insert(json!({ "simplify": true, "view": 4 }));
+    assert!(
+        out.json["error"].as_str().unwrap().contains("3 view(s)"),
+        "{}",
+        out.json
+    );
+    let (out, _) = insert(json!({ "view": 1 }));
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    // One view drawn far from the origin is a block about its own middle too.
+    let far = format!(
+        "0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+        rect(7000.0, 1700.0, 60.0, 30.0)
+    );
+    std::fs::write(dir.join("far.dxf"), far).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "far.dxf", "simplify": true, "picture": false }),
+    );
+    assert!(v["views"].is_null(), "{v}");
+    let notes = v["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("far from the origin")),
+        "{v}"
+    );
+    let block = s.editor.doc.blocks().next().unwrap().1.clone();
+    assert!(
+        block
+            .items
+            .iter()
+            .all(|i| i.shape.bounds().max.length() <= 40.0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `outline` reduces a finely drawn file to its large parts as it comes in as a block.
+#[test]
+fn a_finely_drawn_file_comes_in_as_its_outline() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-outline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        (0..4)
+            .map(|k| line(c[k], c[(k + 1) % 4]))
+            .collect::<String>()
+    };
+    // A shade of forty ribs on a body.
+    let mut entities = rect(0.0, 0.0, 200.0, 100.0) + &rect(0.0, -60.0, 200.0, 60.0);
+    for k in 1..40 {
+        let x = f64::from(k) * 5.0;
+        entities += &line((x, 0.0), (x, 100.0));
+    }
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("shade.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "symmetric": false, "picture": false }),
+    );
+    let done = &v["simplified"];
+    assert_eq!(done["outlined"]["areas"], 41, "{v}");
+    assert_eq!(done["outlined"]["areas_kept"], 2, "{v}");
+    assert_eq!(done["after"]["regions"], 2, "{v}");
+    // (Its four sides and the line between the shade and the body.)
+    assert_eq!(s.editor.doc.blocks().next().unwrap().1.items.len(), 5);
+    // It goes with mending, and `detail` is a part of the whole.
+    let mut s = Session::new().with_root(dir.clone());
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "outline": true }),
+    );
+    assert!(
+        out.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("goes with `simplify`"),
+        "{}",
+        out.json
+    );
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "shade.dxf", "simplify": true, "outline": true, "detail": 0.9 }),
+    );
+    assert!(
+        out.json["error"].as_str().unwrap().contains("`detail`"),
+        "{}",
+        out.json
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

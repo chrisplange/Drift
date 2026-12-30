@@ -14,6 +14,7 @@ linked to Blender: see ``crates/drift-io/src/blender_link.rs`` in Drift for what
 
 import json
 import math
+import os
 
 FORMAT = "drift-profiles"
 VERSION = 1
@@ -26,6 +27,10 @@ LINK_FORMAT = "drift-link"
 LINK_VERSION = 1
 LINK_EXTENSION = ".drift-link.json"
 LINK_FILTER_GLOB = "*ift-link.json"
+
+#: A drawing itself, which stands for the files Drift keeps beside it.
+DRAWING_EXTENSION = ".drift"
+DRAWING_FILTER_GLOB = "*.drift"
 
 #: The planes a profile can be laid in: XY to sweep along a curve (a bevel object), XZ to
 #: lathe round Z (a Screw modifier), with the profile's x as the radius.
@@ -56,7 +61,7 @@ def check(data, newest):
         raise ProfileError("not a Drift file for Blender (no version)")
     if version > newest:
         raise ProfileError(
-            "this file is version {}: update the Drift profiles add-on".format(version)
+            "this file is version {}: update the Drift add-on".format(version)
         )
     if data.get("units") != "m":
         raise ProfileError("unknown units {!r}".format(data.get("units")))
@@ -270,6 +275,18 @@ def read(path):
 def read_link(path):
     """Read and check the link file at ``path``."""
     return parse_link(text_of(path))
+
+
+def is_drawing(path):
+    """Whether ``path`` is a drawing, by its name: its files beside it are what is read."""
+    return path.lower().endswith(DRAWING_EXTENSION)
+
+
+def beside(path):
+    """The files Drift keeps beside the drawing at ``path``: ``(link, profiles)``, each None where
+    there is none."""
+    there = [path + end[len(DRAWING_EXTENSION) :] for end in (LINK_EXTENSION, EXTENSION)]
+    return tuple(p if os.path.isfile(p) else None for p in there)
 
 
 def is_link(path):

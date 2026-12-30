@@ -86,6 +86,10 @@ impl CanvasPainter {
             viewport,
             &palette,
         );
+        // (Room for every fill's triangles at once: a big drawing has millions of them, and
+        // making room bit by bit copied them over and over, #253.)
+        let in_groups = groups.iter().flat_map(|g| g.fills);
+        frame.reserve_fills(fills.iter().chain(in_groups));
         // (Pictures in no group: beneath the groups, or over the fills without them.)
         frame.push_images(images, camera, viewport);
         if groups.is_empty() {

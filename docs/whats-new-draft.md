@@ -100,7 +100,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
   on it.
 - **Preset styles** for dimensions, notes and view templates, to start from.
-- **Seven fonts come with Drift**, two of them hand-drawn. Three are in the browser version.
+- **Seven fonts come with Drift**, two of them hand-drawn, in the browser version too.
 
 ## Panels and settings
 
@@ -262,6 +262,17 @@ update together. Keep a copy of anything you may need in an older version.
 - **Lopsided blocks come in symmetric.** A manufacturer's block that was meant to be the same
   on both sides and was drawn a little differently on each is made exactly symmetric as it is
   inserted over the AI link: the cleaner half is kept and mirrored.
+- **One view of a manufacturer's sheet as a block.** A DWG that holds a front, a side, a plan
+  and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
+  a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
+  repair tolerance now follows the size of what is drawn, not only the size of the sheet.
+- **Reduce to outline in the app.** The same as a command (**Reduce to outline**, OUTLINE)
+  and as a button in the Simplify panel, on what is picked or on the whole drawing. Its
+  panel has a **Detail** slider for how much stays.
+- **Reduce to outline.** `insert_file` with `outline` over the AI link turns a fitting drawn
+  with every rib of its shade, or a chair with its mesh, into its silhouette and the few
+  lines between its large parts: a block that reads at scale and fills in a click. It throws
+  drawn detail away, so it is only done when asked for.
 - **Smoother joints.** Simplify makes curves that meet a degree or two off smoothly meet
   smoothly: an arc is fitted to the two lines it rounds, and a curve carries on from the
   line it leaves.

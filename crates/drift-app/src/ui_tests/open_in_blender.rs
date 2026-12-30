@@ -28,15 +28,22 @@ fn a_drawing_is_linked_and_opened_in_blender() {
     l.h.state_mut().blender_app.places.programs = vec![found.clone()];
     l.h.state_mut().open_in_blender();
     let said = l.said();
-    assert!(
-        said.contains("Opening Plan.drift-link.json in Blender"),
-        "{said}"
-    );
+    assert!(said.contains("Opening Plan.drift in Blender"), "{said}");
     assert!(l.h.state().drawing.is_blender_linked());
     assert_eq!(l.lines(), 1);
     let link = l.link();
     assert!(link.is_absolute());
-    assert_eq!(l.h.state().blender_app.started, [(found, link.clone())]);
+    let launch = |blend: Option<PathBuf>, wants_model| crate::app::open_in_blender::Launch {
+        link: link.clone(),
+        blend,
+        addon: None,
+        wants_model,
+        drift: None,
+    };
+    assert_eq!(
+        l.h.state().blender_app.started,
+        [(found, launch(None, false))]
+    );
     // It follows as any linked drawing does.
     l.draw();
     l.live(1.0);
@@ -46,7 +53,80 @@ fn a_drawing_is_linked_and_opened_in_blender() {
     l.h.state_mut().choose_blender(&chosen);
     l.h.state_mut().open_in_blender();
     assert!(l.h.state().drawing.is_blender_linked() && link.exists());
-    assert_eq!(l.h.state().blender_app.started[1..], [(chosen, link)]);
+    assert_eq!(
+        l.h.state().blender_app.started[1..],
+        [(chosen.clone(), launch(None, false))]
+    );
+    // Once a .blend follows the drawing (the add-on says so beside it when that is saved), it is
+    // the one opened; and Blender is told where Drift draws views from the model it sends.
+    let blend = l.dir.join("House.blend");
+    std::fs::write(&blend, "").unwrap();
+    let said =
+        serde_json::json!({"format": "drift-blend", "blend": blend, "relative": "House.blend"});
+    std::fs::write(l.dir.join("Plan.drift-blend.json"), said.to_string()).unwrap();
+    l.h.state_mut().model_views = true;
+    l.h.state_mut().open_in_blender();
+    let said = l.said();
+    assert!(
+        said.contains("Opening House.blend in Blender, where Plan.drift was left"),
+        "{said}"
+    );
+    assert_eq!(
+        l.h.state().blender_app.started[2..],
+        [(chosen.clone(), launch(Some(blend), true))]
+    );
+    // Drift's own add-on goes with it, as a file in Drift's folder.
+    let kept = l.dir.join("drift's own");
+    l.h.state_mut().blender_app.addon_dir = Some(kept.clone());
+    l.h.state_mut().open_in_blender();
+    let started = &l.h.state().blender_app.started[3].1;
+    assert_eq!(started.addon, Some(kept.join("drift_profiles.zip")));
+    assert!(kept.join("drift_profiles.zip").is_file());
+    // While a Blender says it has that .blend open, none is started: the drawing is linked, and
+    // followed there.
+    let blend = l.dir.join("House.blend");
+    let marker = l.dir.join("drift-blender-1.open");
+    std::fs::write(&marker, blend.to_string_lossy().as_ref()).unwrap();
+    let said = serde_json::json!({
+        "format": "drift-blend", "blend": blend, "relative": "House.blend", "open": marker,
+    });
+    std::fs::write(l.dir.join("Plan.drift-blend.json"), said.to_string()).unwrap();
+    l.h.state_mut().open_in_blender();
+    let said = l.said();
+    assert!(
+        said.contains("House.blend is open in Blender already, and follows Plan.drift"),
+        "{said}"
+    );
+    assert_eq!(l.h.state().blender_app.started.len(), 4);
+    assert!(l.h.state().drawing.is_blender_linked());
+    // It quits, and the next one is started.
+    std::fs::remove_file(&marker).unwrap();
+    l.h.state_mut().open_in_blender();
+    assert_eq!(l.h.state().blender_app.started.len(), 5);
+    l.done();
+}
+
+/// The status bar says a drawing is linked, and has what there is to do about it.
+#[test]
+fn the_status_bar_has_the_link_to_blender() {
+    let Some(mut l) = Linked::new("blender pill") else {
+        return;
+    };
+    l.h.run();
+    let found = blender_in(&l.dir, "found");
+    l.h.state_mut().blender_app.places.programs = vec![found];
+    l.h.get_by_label("Linked to Blender").click();
+    l.h.run();
+    assert!(l.h.query_by_label("Update views").is_none());
+    l.h.get_by_label("Open in Blender").click();
+    l.h.run();
+    assert_eq!(l.h.state().blender_app.started.len(), 1);
+    l.h.get_by_label("Linked to Blender").click();
+    l.h.run();
+    l.h.get_by_label("Stop following").click();
+    l.h.run();
+    assert!(!l.h.state().drawing.is_blender_linked() && !l.link().exists());
+    assert!(l.h.query_by_label("Linked to Blender").is_none());
     l.done();
 }
 

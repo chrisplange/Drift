@@ -92,6 +92,7 @@ pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
 mod openings_props;
+pub mod outline;
 pub mod parametric;
 #[cfg(test)]
 mod perf_big;
@@ -99,6 +100,7 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod picks_at;
 pub mod point_angles;
 pub mod prefs;
 pub mod rooms;
@@ -120,6 +122,7 @@ pub mod test_sketches;
 pub mod texts;
 mod tips;
 pub mod tools;
+pub mod trace;
 pub mod transform;
 pub mod underlays;
 pub mod view_things;

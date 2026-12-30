@@ -34,6 +34,7 @@ use crate::{Constraint, ConstraintId, LineKind, Shape};
 mod arrays;
 mod block_refs;
 mod blocks;
+mod categories;
 mod constraints;
 mod drafting;
 mod entity;
@@ -126,6 +127,8 @@ pub struct Document {
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
+    /// The drawing's categories (see [`crate::categories`]).
+    categories: Shared<BTreeMap<crate::CategoryId, crate::Category>>,
     /// Title block masters, by id.
     sheet_masters: Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
@@ -392,6 +395,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
+            && self.categories == other.categories
             && self.sheet_masters == other.sheet_masters
             && self.rooms == other.rooms
             && self.keynotes == other.keynotes
@@ -447,6 +451,7 @@ impl Default for Document {
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
             view_templates: Shared::default(),
+            categories: Shared::default(),
             sheet_masters: Shared::default(),
             rooms: Shared::default(),
             keynotes: Shared::default(),
@@ -849,60 +854,7 @@ impl Document {
 
     /// The geometric shape of an entity, resolved from its points.
     pub fn shape(&self, id: EntityId) -> Option<Shape> {
-        let entity = self.get(id)?;
-        let p = |id| self.point(id).ok();
-        Some(match entity.kind {
-            EntityKind::Point(at) => Shape::Point(at),
-            EntityKind::Line { a, b } => Shape::Line { a: p(a)?, b: p(b)? },
-            EntityKind::Circle { center, radius } => Shape::Circle {
-                center: p(center)?,
-                radius,
-            },
-            EntityKind::Arc { center, start, end } => {
-                let (c, s, e) = (p(center)?, p(start)?, p(end)?);
-                arc_shape(c, s, e)
-            }
-            EntityKind::Ellipse {
-                center,
-                major,
-                minor,
-            } => {
-                let c = p(center)?;
-                Shape::Ellipse {
-                    center: c,
-                    major: p(major)? - c,
-                    minor: p(minor)?.distance(c),
-                    start: 0.0,
-                    sweep: TAU,
-                }
-            }
-            EntityKind::Bezier { a, c1, c2, b } => Shape::Bezier {
-                p: [p(a)?, p(c1)?, p(c2)?, p(b)?],
-            },
-            EntityKind::EllipseArc {
-                center,
-                major,
-                minor,
-                start,
-                end,
-            } => {
-                let c = p(center)?;
-                let (m, b) = (p(major)? - c, p(minor)?.distance(c));
-                let t0 = crate::shape::ellipse_angle(c, m, b, p(start)?);
-                let t1 = crate::shape::ellipse_angle(c, m, b, p(end)?);
-                let mut sweep = (t1 - t0).rem_euclid(TAU);
-                if sweep == 0.0 {
-                    sweep = TAU;
-                }
-                Shape::Ellipse {
-                    center: c,
-                    major: m,
-                    minor: b,
-                    start: t0,
-                    sweep,
-                }
-            }
-        })
+        shape_by(self.get(id)?.kind, |p| self.point(p).ok())
     }
 
     // ----- Transactions --------------------------------------------------------------------
@@ -914,6 +866,62 @@ pub fn dimension_kind(c: &Constraint) -> Kind {
         c if c.is_angle() => Kind::Angle,
         _ => Kind::Length,
     }
+}
+
+/// The geometric shape of an entity of `kind`, with its points where `p` says.
+fn shape_by(kind: EntityKind, p: impl Fn(EntityId) -> Option<DVec2>) -> Option<Shape> {
+    Some(match kind {
+        EntityKind::Point(at) => Shape::Point(at),
+        EntityKind::Line { a, b } => Shape::Line { a: p(a)?, b: p(b)? },
+        EntityKind::Circle { center, radius } => Shape::Circle {
+            center: p(center)?,
+            radius,
+        },
+        EntityKind::Arc { center, start, end } => {
+            let (c, s, e) = (p(center)?, p(start)?, p(end)?);
+            arc_shape(c, s, e)
+        }
+        EntityKind::Ellipse {
+            center,
+            major,
+            minor,
+        } => {
+            let c = p(center)?;
+            Shape::Ellipse {
+                center: c,
+                major: p(major)? - c,
+                minor: p(minor)?.distance(c),
+                start: 0.0,
+                sweep: TAU,
+            }
+        }
+        EntityKind::Bezier { a, c1, c2, b } => Shape::Bezier {
+            p: [p(a)?, p(c1)?, p(c2)?, p(b)?],
+        },
+        EntityKind::EllipseArc {
+            center,
+            major,
+            minor,
+            start,
+            end,
+        } => {
+            let c = p(center)?;
+            let (m, b) = (p(major)? - c, p(minor)?.distance(c));
+            let t0 = crate::shape::ellipse_angle(c, m, b, p(start)?);
+            let t1 = crate::shape::ellipse_angle(c, m, b, p(end)?);
+            let mut sweep = (t1 - t0).rem_euclid(TAU);
+            if sweep == 0.0 {
+                sweep = TAU;
+            }
+            Shape::Ellipse {
+                center: c,
+                major: m,
+                minor: b,
+                start: t0,
+                sweep,
+            }
+        }
+    })
 }
 
 /// Resolve an arc's points into a [`Shape::Arc`].

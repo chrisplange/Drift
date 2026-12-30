@@ -983,6 +983,7 @@ mod tests {
             },
             clip: window,
             hatch: false,
+            group: None,
         });
         d.text(
             "notes",

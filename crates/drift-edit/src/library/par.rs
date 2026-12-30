@@ -770,6 +770,7 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
             values: says,
             fills: par.fills(type_values),
             failed: None,
+            height: None,
         };
         sets.insert(k as u32 + 1, set);
     }

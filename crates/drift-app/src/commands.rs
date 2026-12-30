@@ -91,6 +91,8 @@ pub(crate) enum Command {
     SelectOverlapping,
     Simplify,
     SimplifyOriginal,
+    /// Reduce the picked curves, or the whole drawing, to their outline.
+    ReduceToOutline,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -1388,7 +1390,8 @@ fn table() -> Vec<Spec> {
             K::OpenInBlender,
             "Open in Blender",
             "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
-             work. It needs the Drift Profiles add-on",
+             work: the .blend you left it in, once there is one. Drift's add-on for Blender is \
+             installed from here, after asking",
         )
         .when(When::Desktop)
         .words("start launch blender 3d walls add-on"),
@@ -1398,7 +1401,7 @@ fn table() -> Vec<Spec> {
             K::BlenderLink,
             "Link to Blender",
             "Keep a file of the drawing beside it, with its curves, blocks and walls, for the \
-             Drift Profiles add-on: Blender follows the drawing as you work. Again to stop",
+             Drift add-on: Blender follows the drawing as you work. Again to stop",
         )
         .when(When::Desktop)
         .words("live link blender 3d walls add-on"),
@@ -1407,7 +1410,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportProfiles,
             "Export Blender profiles…",
-            "The blocks marked as Blender profiles, for the Drift Profiles add-on (they are kept \
+            "The blocks marked as Blender profiles, for the Drift add-on (they are kept \
              beside the drawing too)",
         )
         .menu("Blender profiles…"),
@@ -2042,6 +2045,19 @@ fn table() -> Vec<Spec> {
              so every difference can be seen. It shows until the drawing changes again",
         )
         .words("simplify before compare difference overlay ghost changed"),
+        Spec::new(
+            "edit.reduce_to_outline",
+            C::Edit,
+            K::ReduceToOutline,
+            "Reduce to outline",
+            "Leave the picked curves, or the whole drawing if nothing is picked, as their \
+             silhouette and the lines between their large parts: for a thing drawn in more \
+             detail than a block wants (every rib of a shade, a mesh). Small and thin closed \
+             areas become one with their neighbours and loose strokes go. It removes drawn \
+             detail; one undo step. Simplify first, so that outlines are closed",
+        )
+        .aliases(&["OUTLINE"])
+        .words("silhouette simplify block detail ribs texture manufacturer clean fewer lines"),
         Spec::new(
             "edit.select_similar",
             C::Edit,

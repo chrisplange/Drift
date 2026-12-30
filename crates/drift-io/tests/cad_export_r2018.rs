@@ -167,6 +167,7 @@ fn drawing() -> Drawing {
             pattern: None,
             opacity: 0.5,
             paper: false,
+            whole: false,
         })),
     );
     // ANSI31 at scale 2, turned 15°, over a rectangle.
@@ -187,6 +188,7 @@ fn drawing() -> Drawing {
             )),
             opacity: 1.0,
             paper: false,
+            whole: false,
         })),
     );
     // A block, copied once mirrored and turned.
@@ -199,6 +201,7 @@ fn drawing() -> Drawing {
                 prim: Prim::Line(DVec2::ZERO, DVec2::new(900.0, 0.0)),
                 clip: None,
                 hatch: false,
+                group: None,
             },
             Item {
                 layer: "0".into(),
@@ -212,6 +215,7 @@ fn drawing() -> Drawing {
                 },
                 clip: None,
                 hatch: false,
+                group: None,
             },
         ],
     });
@@ -462,6 +466,7 @@ fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
         prim,
         clip: None,
         hatch: false,
+        group: None,
     };
     let mut d = Drawing::new(DVec2::new(1000.0, 1000.0));
     let top = drift_geom::regions::Region::rectangle(DVec2::ZERO, DVec2::new(600.0, 400.0));
@@ -477,6 +482,7 @@ fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
                 pattern: None,
                 opacity: 1.0,
                 paper: true,
+                whole: false,
             }))),
             item(Prim::Line(DVec2::ZERO, DVec2::new(600.0, 0.0))),
         ],
@@ -554,6 +560,7 @@ fn bold_text_has_a_bold_text_style() {
             prim,
             clip: None,
             hatch: false,
+            group: None,
         });
     };
     text("PLAIN", false, None);

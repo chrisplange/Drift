@@ -96,7 +96,7 @@ Desktop:
 cargo run -p drift --release
 ```
 
-Browser (install the WASM target and [trunk](https://trunkrs.dev) first):
+Browser (install the WASM target, [trunk](https://trunkrs.dev) and [Node.js](https://nodejs.org) first):
 
 ```bash
 rustup target add wasm32-unknown-unknown

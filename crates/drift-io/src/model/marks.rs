@@ -49,9 +49,11 @@ impl Model {
     /// The record of the views at marks of this model, before there are any.
     pub fn record_at_marks(&self, file: &ModelFile, unit_mm: f64) -> ModelSource {
         let (lo, hi) = self.mesh.bounds();
+        let relative = file.place(None);
         ModelSource {
             file: file.name.clone(),
             hash: file.hash,
+            relative,
             unit_mm,
             turn: Turn::NONE.axes(),
             middle: (lo + hi) * 0.5,
@@ -93,9 +95,11 @@ impl Model {
         let by = options.turn.apply(from_middle) + posed.frame.off - old.off;
         posed.mesh = std::mem::take(&mut posed.mesh).mapped(|v| v + by);
         let near = (old.size.length().max(posed.across) * super::update::SAME_PLACE).max(1e-9);
+        let relative = file.place(Some(old));
         let mut source = ModelSource {
             file: file.name.clone(),
             hash: file.hash,
+            relative,
             size: posed.size,
             parts: self.named_parts(),
             views: Vec::new(),

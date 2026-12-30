@@ -70,6 +70,36 @@ fn offset_of(doc: &Document, x: OffsetId) -> Offset {
     doc.offset(x).unwrap().clone()
 }
 
+/// A new offset is written as every later regeneration writes it, a corner an arc shares
+/// with a line included: made again, as opening its file does, nothing in it changes.
+#[test]
+fn a_new_offset_with_an_arc_is_as_it_is_made_again() {
+    for k in 0..64 {
+        // Two lines joined by an arc that leaves the first at (100, 20) heading +x and turns
+        // left by `turn`, so rounding puts the ends off the circle one way or another.
+        let turn = 0.3 + 0.04 * f64::from(k);
+        let (center, radius) = (v(100.0, 50.0), 30.0);
+        let out = DVec2::from_angle(turn);
+        let end = center - out.perp() * radius;
+        let mut doc = Document::new();
+        let [a, s, e, b, c] =
+            [v(0.0, 20.0), v(100.0, 20.0), end, end + out * 70.0, center].map(|p| doc.add_point(p));
+        let first = doc.add_line(a, s).unwrap();
+        doc.add_arc(c, s, e).unwrap();
+        doc.add_line(e, b).unwrap();
+        for side in [Side::Left, Side::Right] {
+            let (chain, _) = chain_through(&doc, first);
+            let source = chain.iter().map(|(c, _)| *c).collect();
+            doc.add_offset(Offset::new(source, side, 7.3)).unwrap();
+        }
+        let r = regenerate(&mut doc);
+        assert!(r.created > 0 && r.notices.is_empty(), "{r:?}");
+        let was = doc.clone();
+        assert_eq!(regenerate(&mut doc), Report::default(), "turn {turn}");
+        assert!(doc == was, "turn {turn}");
+    }
+}
+
 /// Every piece's shape is `d` from the source chain (sampled), for lines and arcs exactly.
 fn gap_to(doc: &Document, source: &[EntityId], p: DVec2) -> f64 {
     source
@@ -774,4 +804,26 @@ fn a_chain_is_found_the_same_however_long_it_is() {
             assert_eq!(chain_through(&doc, id), plain_chain(&doc, id), "{round}");
         }
     }
+}
+
+/// A pointed arch struck from its own springs: each arc's centre is where the other ends,
+/// which joins nothing.
+#[test]
+fn a_centre_on_an_end_does_not_join_the_chain() {
+    let mut doc = Document::new();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(800.0, 0.0));
+    let top = doc.add_point(v(400.0, 480_000.0_f64.sqrt()));
+    let left = doc.add_arc(b, top, a).unwrap();
+    let right = doc.add_arc(a, b, top).unwrap();
+    let (chain, closed) = chain_through(&doc, left);
+    assert!(!closed);
+    assert_eq!(chain, [(right, true), (left, true)]);
+    // A line from a spring carries on the chain, though the other arc is about that point.
+    let foot = doc.add_point(v(0.0, -500.0));
+    let jamb = doc.add_line(foot, a).unwrap();
+    let (chain, closed) = chain_through(&doc, right);
+    assert!(!closed);
+    assert_eq!(chain, [(right, true), (left, true), (jamb, false)]);
+    assert!(pieces(&doc, &chain, closed, -60.0).is_ok());
 }

@@ -16,6 +16,7 @@ pub mod affine;
 pub mod arrays;
 pub mod blocks;
 pub mod bounds;
+pub mod categories;
 pub mod constraint;
 pub mod demo;
 pub mod document;
@@ -23,6 +24,7 @@ pub mod drafting;
 pub mod expr;
 pub mod fonts;
 pub mod groups;
+pub mod id_map;
 pub mod keynotes;
 pub mod layers;
 pub mod legends;
@@ -64,6 +66,7 @@ pub use blocks::{
     ShownWhen, ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
+pub use categories::{Category, CategoryId, Height};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{
     BlockRef, BlockSpot, Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId,
@@ -80,6 +83,7 @@ pub use drafting::{
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
+pub use id_map::{IdBuild, IdHasher, IdMap, IdSet};
 pub use keynotes::{Keynote, KeynoteError, KeynoteId};
 pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
 pub use legends::{LegendInk, LegendKey, LegendRow, LegendSet, Printed, Swatch};

@@ -2,6 +2,12 @@
 target = "index.html"
 dist = "dist"
 
+# Packs a release build's app (a debug build is left as it is).
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["pack.mjs"]
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080

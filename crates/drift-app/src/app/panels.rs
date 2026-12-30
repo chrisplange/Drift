@@ -33,8 +33,26 @@ pub(crate) struct PickMemo {
     meetings: Option<std::rc::Rc<[Meeting]>>,
     evenable: Option<bool>,
     curves_shown: Option<Option<drift_edit::parametric::PickedShown>>,
+    /// The layers they are all on, points' too ([`PickMemo::layers`]).
+    layers: Option<std::rc::Rc<std::collections::BTreeSet<drift_core::LayerId>>>,
     /// How many times it was emptied (tests).
     made: usize,
+    /// How sure this pass is that the picks are those it was made for.
+    sure: Sure,
+}
+
+/// Whether a [`PickMemo`]'s picks need comparing with the drawing's again. Comparing tens of
+/// thousands takes 3 ms, and the panels ask some 16 times a pass (#253).
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Sure {
+    /// Something may pick between two questions: compared at each.
+    #[default]
+    Never,
+    /// The panels are being shown, and nothing in this pass's input picks in them: compared at
+    /// the next question.
+    NotYet,
+    /// ...and so not again until [`PickMemo::panels_done`].
+    Now,
 }
 
 /// What a [`PickMemo`] was made for.
@@ -83,10 +101,16 @@ impl PickMemo {
     /// Itself for `ed`'s picks and make-up: emptied if either changed. (Compared where they
     /// are: copying tens of thousands of picks every frame would cost what it saves.)
     fn for_picks(&mut self, ed: &Editor) -> &mut Self {
+        let sure = self.sure == Sure::Now;
         let current = self.key.as_ref().is_some_and(|k| {
+            debug_assert!(
+                !sure || k.selection == ed.selection,
+                "picks changed between the panels of a pass whose input picks nothing"
+            );
             k.lineage == ed.doc.lineage()
                 && k.make_up == ed.doc.make_up()
-                && k.selection == ed.selection
+                && k.selection.len() == ed.selection.len()
+                && (sure || k.selection == ed.selection)
                 && k.midpoints == ed.selected_midpoints
                 && k.segs == ed.picked_segs()
                 && k.once == ed.once_key()
@@ -94,6 +118,7 @@ impl PickMemo {
         if !current {
             *self = Self {
                 made: self.made + 1,
+                sure: self.sure,
                 key: Some(PickKey {
                     lineage: ed.doc.lineage(),
                     make_up: ed.doc.make_up(),
@@ -105,7 +130,35 @@ impl PickMemo {
                 ..Default::default()
             };
         }
+        if self.sure == Sure::NotYet {
+            self.sure = Sure::Now;
+        }
         self
+    }
+
+    /// The panels are about to be shown. `quiet`: this pass's input (the pointer moving, a
+    /// wheel) picks nothing in them, so they compare the picks once.
+    pub(crate) fn panels_begin(&mut self, quiet: bool) {
+        self.sure = if quiet { Sure::NotYet } else { Sure::Never };
+    }
+
+    /// The canvas is next, where a tool picks as the pointer moves.
+    pub(crate) fn panels_done(&mut self) {
+        self.sure = Sure::Never;
+    }
+
+    /// The layers the picked curves and points are on.
+    pub(crate) fn layers(
+        &mut self,
+        ed: &Editor,
+    ) -> std::rc::Rc<std::collections::BTreeSet<drift_core::LayerId>> {
+        let layers = self
+            .for_picks(ed)
+            .layers
+            .get_or_insert_with(|| picked_layers(ed).into())
+            .clone();
+        debug_assert_eq!(*layers, picked_layers(ed), "the layers picked on, kept");
+        layers
     }
 
     /// The relations offered for the picks, by name (see [`Editor::relation_options`]; what
@@ -249,6 +302,13 @@ impl PickMemo {
         debug_assert_eq!(shown, ed.picked_shown_when(), "when the picks show, kept");
         shown
     }
+}
+
+pub(crate) fn picked_layers(ed: &Editor) -> std::collections::BTreeSet<drift_core::LayerId> {
+    ed.selection
+        .iter()
+        .filter_map(|id| ed.doc.get(*id).map(|e| e.layer))
+        .collect()
 }
 
 pub(crate) fn picked_curves(ed: &Editor) -> Vec<drift_core::EntityId> {
@@ -1258,6 +1318,11 @@ impl DriftApp {
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
+                theme::checkbox(ui, &mut self.ai_swatches, "Hatches as Illustrator patterns")
+                    .on_hover_text(
+                        "Each hatch in an Illustrator file is one shape filled with a pattern \
+                         swatch named after its pattern. Off: loose lines",
+                    );
                 ui.separator();
                 self.command_items(
                     ui,
@@ -2697,6 +2762,8 @@ impl DriftApp {
                     self.annotation_scale_readout(ui);
                     #[cfg(not(target_arch = "wasm32"))]
                     self.link_pill(ui);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.blender_pill(ui);
                     if !self.drawing.editor.doc.is_empty() {
                         let analysis = self.drawing.editor.analysis();
                         let dark = ui.visuals().dark_mode;
@@ -3152,6 +3219,32 @@ mod pick_memo_tests {
             ed.picked_shown_when(),
             "{step}: {what}"
         );
+    }
+
+    /// The picks are compared once between the panels of a quiet pass, and each time they are
+    /// asked about anywhere else: before the panels, on the canvas, in a pass with a click.
+    #[test]
+    fn picks_are_taken_as_sure_only_between_the_panels() {
+        let mut doc = Document::new();
+        let points = [0.0, 5.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let line = doc.add_line(points[0], points[1]).unwrap();
+        let mut ed = Editor::new(doc);
+        let mut memo = PickMemo::default();
+        for quiet in [true, false] {
+            ed.selection = [line].into();
+            memo.panels_begin(quiet);
+            assert_eq!(memo.curves(&ed).len(), 1);
+            assert!((memo.sure == Sure::Now) == quiet);
+            memo.panels_done();
+            ed.selection = points.into();
+            assert_eq!(memo.curves(&ed).len(), 0, "picked on the canvas");
+            assert!(memo.sure == Sure::Never);
+        }
+        // (Emptied for other picks, it is still as sure as it was.)
+        memo.panels_begin(true);
+        ed.selection = [line].into();
+        assert_eq!(memo.curves(&ed).len(), 1);
+        assert!(memo.sure == Sure::Now);
     }
 
     #[test]

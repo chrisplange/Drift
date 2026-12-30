@@ -83,7 +83,8 @@ pub(crate) struct Review {
     scope: Option<drift_core::GroupId>,
 }
 
-/// What the AI Assist button says of itself.
+/// What the AI Assist button says of itself. (Not in a browser, which has no AI link.)
+#[cfg(not(target_arch = "wasm32"))]
 const ASSIST_HINT: &str = "Not what you wanted? Ask an AI assistant connected to Drift to look \
                            at this result and improve it. Drift keeps what was tried for it \
                            and puts words to start it with on the clipboard: paste them into \
@@ -370,6 +371,7 @@ impl DriftApp {
         let (detail, done, applied) = (review.detail, review.done, review.applied);
         let mut sliding = review.sliding;
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut, unused_variables))]
         let mut assist = false;
         egui::Area::new(egui::Id::new("outline_review"))
             .order(egui::Order::Middle)
@@ -451,10 +453,13 @@ impl DriftApp {
                                 theme::hint(ui, "Nothing to reduce with this much detail kept.");
                             }
                         }
-                        assist = ui
-                            .add(egui::Button::new("AI Assist").small())
-                            .on_hover_text(ASSIST_HINT)
-                            .clicked();
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            assist = ui
+                                .add(egui::Button::new("AI Assist").small())
+                                .on_hover_text(ASSIST_HINT)
+                                .clicked();
+                        }
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui
@@ -473,6 +478,7 @@ impl DriftApp {
             self.set_status("As drawn: nothing reduced".into(), false, now);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if assist {
             let Some(review) = self.drawing.outline_review.as_ref() else {
                 return;
@@ -820,6 +826,7 @@ impl DriftApp {
         let original = self.simplified_from().map(|s| !s.hidden);
         let mut show_original = original.unwrap_or(false);
         let (mut keep, mut as_drawn, mut slid) = (false, false, false);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut, unused_variables))]
         let (mut outline, mut assist) = (false, false);
         egui::Area::new(egui::Id::new("simplify_review"))
             .order(egui::Order::Middle)
@@ -971,10 +978,13 @@ impl DriftApp {
                                      detail than a block wants. Its own undo step",
                                 )
                                 .clicked();
-                            assist = ui
-                                .add(egui::Button::new("AI Assist").small())
-                                .on_hover_text(ASSIST_HINT)
-                                .clicked();
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                assist = ui
+                                    .add(egui::Button::new("AI Assist").small())
+                                    .on_hover_text(ASSIST_HINT)
+                                    .clicked();
+                            }
                         });
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
@@ -989,6 +999,7 @@ impl DriftApp {
             self.simplify_use_as_drawn(now);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if assist {
             let Some(review) = self.drawing.simplify_review.as_ref() else {
                 return;

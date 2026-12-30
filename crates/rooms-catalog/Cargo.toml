@@ -1,0 +1,16 @@
+[package]
+name = "rooms-catalog"
+description = "Drift Rooms: things placed in rooms, as solids, and their projections"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rooms-model = { path = "../rooms-model" }
+glam.workspace = true
+
+[lints]
+workspace = true

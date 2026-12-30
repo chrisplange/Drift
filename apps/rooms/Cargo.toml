@@ -1,0 +1,20 @@
+[package]
+name = "rooms"
+description = "Drift Rooms (desktop)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "drift-rooms"
+path = "src/main.rs"
+
+[dependencies]
+rooms-app = { path = "../../crates/rooms-app" }
+eframe.workspace = true
+
+[lints]
+workspace = true

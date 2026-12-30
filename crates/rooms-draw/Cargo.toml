@@ -1,0 +1,20 @@
+[package]
+name = "rooms-draw"
+description = "Drift Rooms: drawings generated from the model (plans, elevations, sheets) and their output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rooms-model = { path = "../rooms-model" }
+rooms-catalog = { path = "../rooms-catalog" }
+drift-core.workspace = true
+drift-draft.workspace = true
+drift-io = { workspace = true }
+glam.workspace = true
+
+[lints]
+workspace = true

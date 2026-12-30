@@ -1,0 +1,20 @@
+[package]
+name = "rooms-model"
+description = "Drift Rooms: the building model (walls, rooms, openings, items, finishes) and its geometry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

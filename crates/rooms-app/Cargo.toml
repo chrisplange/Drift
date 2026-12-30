@@ -1,0 +1,36 @@
+[package]
+name = "rooms-app"
+description = "Drift Rooms: the application (views, tools, 3D)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rooms-model = { path = "../rooms-model" }
+rooms-catalog = { path = "../rooms-catalog" }
+rooms-draw = { path = "../rooms-draw" }
+eframe.workspace = true
+glam.workspace = true
+log.workspace = true
+bytemuck.workspace = true
+lyon_tessellation.workspace = true
+serde_json = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "gles"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
+eframe = { workspace = true, features = ["x11", "wayland"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.36.2", features = ["eframe", "wgpu", "snapshot"] }
+
+[lints]
+workspace = true

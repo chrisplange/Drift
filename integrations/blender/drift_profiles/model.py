@@ -21,6 +21,11 @@ one collection, as it stands in the world, to ``<name of the .blend>.drift-model
 Drift draws views of that as of any model, keeps where the file is, and offers to draw them again when
 it has changed.
 
+**Cameras.** An orthographic camera can be sent as a view (Drift draws what it sees, as it frames it) and
+can limit what is sent to what it may see: two ticks of its own, in its object's properties. A limit never
+cuts an object: what reaches into any limiting camera's frame, between where it starts and stops seeing,
+goes whole, and the rest not at all. A perspective camera is neither.
+
 **Names.** An object has its own. What a block copy, a door or a window shows has that of the copy, and
 where that is a model of the user's, the object's in it too (``D01 Handle``), as each of them is cut by
 itself in Drift. Things strewn by an object are one with that object's name and theirs.
@@ -66,10 +71,82 @@ def send(root):
     # (Changing the scenes under a render can crash it.)
     if bpy.app.is_job_running("RENDER"):
         raise ModelError("not while a render runs")
-    text = obj.write(plan.stem(link) + ".drift", shapes(root))
-    if not text:
-        raise ModelError("nothing with faces to send")
+    scene = source.scene_of(root, bpy.context.scene)
+    text = with_cameras(
+        plan.stem(link) + ".drift", shapes(root), scene, root, storeys.scale_of(root)
+    )
     return obj.save(path_of(root), text)
+
+
+def is_ortho(thing):
+    """Whether an object is a camera Drift can have as a view: an orthographic one."""
+    return thing is not None and thing.type == "CAMERA" and thing.data.type == "ORTHO"
+
+
+def cameras_of(scene, root, scale):
+    """The orthographic cameras of a scene that are ticked for Drift, as :mod:`obj` has them, from where
+    ``root`` stands (or as they stand in the world): ``(those sent as views, those that limit)``. One
+    that is rendered or not goes all the same: it is asked for by its own ticks. (They are as the
+    user's own scene last had them: working that out afresh here would be in its way.)"""
+    try:
+        home = root.matrix_world.inverted() if root else Matrix.Identity(4)
+    except ValueError:
+        return [], []
+    views, limits = [], []
+    for thing in sorted(scene.objects, key=lambda o: o.name):
+        ticks = thing.drift_camera
+        if not is_ortho(thing) or not (ticks.view or ticks.limit):
+            continue
+        camera = camera_of(thing, scene, home, scale)
+        if camera is None:
+            continue
+        if ticks.view:
+            views.append(camera)
+        if ticks.limit:
+            limits.append(camera)
+    return views, limits
+
+
+def camera_of(thing, scene, home, scale):
+    """One camera as :mod:`obj` has them, or None for one scaled to nothing."""
+    m = home @ thing.matrix_world
+    axes = [m.col[i].xyz for i in range(3)]
+    sizes = [axis.length for axis in axes]
+    if min(sizes) < 1e-9:
+        return None
+    right, up, toward = (axis / size for axis, size in zip(axes, sizes))
+    # The frame as the camera has it, in its own space: its size, the render's shape and the shift.
+    frame = thing.data.view_frame(scene=scene)
+    xs, ys = [c.x for c in frame], [c.y for c in frame]
+    middle = axes[0] * ((min(xs) + max(xs)) / 2.0) + axes[1] * ((min(ys) + max(ys)) / 2.0)
+    return {
+        "name": thing.name,
+        "at": tuple((m.translation + middle) * scale),
+        "right": tuple(right),
+        "up": tuple(up),
+        "toward": tuple(toward),
+        "width": (max(xs) - min(xs)) * sizes[0] * scale,
+        "height": (max(ys) - min(ys)) * sizes[1] * scale,
+        "near": thing.data.clip_start * sizes[2] * scale,
+        "far": thing.data.clip_end * sizes[2] * scale,
+    }
+
+
+def with_cameras(source_name, shapes, scene, root, scale):
+    """The file's text of ``shapes``, as the scene's cameras have it: only what the limiting ones may
+    see, and with a line for each that is a view. Raises ``ModelError`` if that leaves nothing."""
+    views, limits = cameras_of(scene, root, scale)
+    seen = obj.limited(shapes, limits)
+    text = obj.write(source_name, seen, views)
+    if not text:
+        if shapes and limits:
+            raise ModelError(
+                "nothing is in sight of {}, which limits what is sent".format(
+                    " or ".join(c["name"] for c in limits)
+                )
+            )
+        raise ModelError("nothing with faces to send")
+    return text
 
 
 def scene_path(scene):
@@ -97,10 +174,9 @@ def send_scene(scene):
         raise ModelError("not while a render runs")
     top = scene.drift_send.collection or scene.collection
     chosen = things_in(scene, [(top, None)])
-    shapes = shapes_of(scene, chosen, None, source.unit_scale(scene))
-    text = obj.write(os.path.basename(bpy.data.filepath), shapes)
-    if not text:
-        raise ModelError("nothing with faces to send")
+    scale = source.unit_scale(scene)
+    shapes = shapes_of(scene, chosen, None, scale)
+    text = with_cameras(os.path.basename(bpy.data.filepath), shapes, scene, None, scale)
     return obj.save(path, text)
 
 
@@ -374,7 +450,9 @@ def shapes_of(scene, chosen, root, scale):
             # (The simple door in an opening is the opening's.)
             its_own = what == top or str(what.get(plan.PART, "")).startswith("drawn ")
             libraries = [x.library.filepath if x.library else "" for x in (top, what)]
-            name = (top.name, "" if its_own else what.name, *libraries)
+            # (What a plan made is Drift's own: it has lines for that already.)
+            drifts = "drift" if plan.PLAN in top else ""
+            name = (top.name, "" if its_own else what.name, *libraries, drifts)
             out.setdefault(name, []).append((vertices, faces, materials))
     return out
 

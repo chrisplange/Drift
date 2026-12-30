@@ -624,3 +624,60 @@ fn an_assistant_and_the_user_know_the_same_version_of_the_file() {
     assert!(user_saves(&mut h));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// AI Assist in the Reduce to outline panel: the request waits for the assistant's next
+/// call on the drawing, goes with that answer once, and the user gets words to paste.
+#[test]
+fn ai_assist_hands_a_clean_up_to_the_assistant() {
+    let Some((mut h, mut client, dir)) = linked("assist") else {
+        return;
+    };
+    // A plate with a small square on it: reduced to outline, the square goes.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    for (x, y, w, t) in [(0.0, 0.0, 200.0, 100.0), (50.0, 50.0, 10.0, 10.0)] {
+        let c = [(x, y), (x + w, y), (x + w, y + t), (x, y + t)];
+        for k in 0..4 {
+            let (a, b): ((f64, f64), (f64, f64)) = (c[k], c[(k + 1) % 4]);
+            let (a, b) = (
+                ed.doc.add_point(drift_core::DVec2::new(a.0, a.1)),
+                ed.doc.add_point(drift_core::DVec2::new(b.0, b.1)),
+            );
+            ed.doc.add_line(a, b).unwrap();
+        }
+    }
+    assert!(ed.commit_import("Import"));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::ZoomToFit);
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::ReduceToOutline);
+    h.run();
+    h.get_by_label("AI Assist").click();
+    h.run();
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|s| s.starts_with("AI Assist: the request is on the clipboard")),
+        "{status:?}"
+    );
+    // The assistant's next call, whatever it is, carries the request; the one after doesn't.
+    let out = call(&mut h, &mut client, "drawing_info", json!({}));
+    let asked = &out.json["ai_assist"];
+    assert_eq!(asked["ran"], "Reduce to outline", "{}", out.json);
+    assert_eq!(asked["of"], "the whole drawing");
+    assert_eq!(asked["curves"], 4);
+    assert_eq!(asked["ids"].as_array().map(Vec::len), Some(4));
+    assert_eq!(asked["with"]["detail"], drift_edit::outline::DETAIL);
+    assert!(
+        asked["it_did"]
+            .as_str()
+            .unwrap()
+            .contains("4 curves removed"),
+        "{asked}"
+    );
+    let out = call(&mut h, &mut client, "drawing_info", json!({}));
+    assert!(out.json.get("ai_assist").is_none(), "{}", out.json);
+    let _ = std::fs::remove_dir_all(dir);
+}

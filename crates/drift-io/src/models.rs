@@ -37,6 +37,11 @@ pub(crate) struct ModelRecord {
     /// (54.28) Where the file was, from the drawing's folder.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     relative: String,
+    /// (54.30) The file's camera the view is of, and whether it is drawn over the plan.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    camera: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    in_place: bool,
     unit: f64,
     turn: [[f64; 3]; 3],
     middle: [f64; 3],
@@ -147,6 +152,8 @@ fn record(doc: &Document, id: ModelId, m: &ModelSource) -> ModelRecord {
             hash => format!("{hash:016x}"),
         },
         relative: m.relative.clone(),
+        camera: m.camera.clone(),
+        in_place: m.in_place,
         unit: m.unit_mm,
         turn: m.turn.map(|v| v.to_array()),
         middle: m.middle.to_array(),
@@ -389,6 +396,8 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
             _ => 0,
         },
         relative: r.relative,
+        camera: r.camera,
+        in_place: r.in_place,
         unit_mm: r.unit,
         turn: r.turn.map(DVec3::from_array),
         middle: DVec3::from_array(r.middle),

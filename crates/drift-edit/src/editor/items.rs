@@ -382,7 +382,6 @@ impl Editor {
             entity: Some(id),
             layer: entity.layer,
             under: None,
-            copy: None,
             item,
         })
     }
@@ -435,7 +434,6 @@ impl Editor {
             out.push(TaggedItem {
                 entity: None,
                 under: item.under.then_some(id),
-                copy: Some(id),
                 layer: i.layer,
                 item: sketch,
             });
@@ -454,7 +452,6 @@ impl Editor {
                 TaggedItem {
                     entity: None,
                     under: None,
-                    copy: Some(id),
                     layer: i.layer,
                     item: SketchItem::new(shape)
                         .with_look(color, 0, drift_core::LineType::Continuous)
@@ -523,8 +520,6 @@ pub struct TaggedItem {
     pub layer: drift_core::LayerId,
     /// A curve of this copy that draws under its block's fills.
     pub under: Option<drift_core::InstanceId>,
-    /// The copy of a block it is of, if any.
-    pub copy: Option<drift_core::InstanceId>,
     pub item: SketchItem,
 }
 

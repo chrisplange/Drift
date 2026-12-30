@@ -396,7 +396,7 @@ impl ItemsCache {
             let k = match (t.under, stack) {
                 (Some(copy), Some(s)) => s.under.get(&copy).copied(),
                 (Some(_), None) => Some(0),
-                (None, s) => s.and_then(|s| s.group_of_item(t.entity, t.copy, t.layer)),
+                (None, s) => s.and_then(|s| s.group_of(t.entity, t.layer)),
             };
             k.filter(|k| *k < groups).unwrap_or(top)
         };
@@ -467,7 +467,7 @@ mod tests {
         let mut lists = vec![Vec::new(); groups + 1];
         for t in ed.items_tagged(true, false) {
             let at = (t.item.emphasis == Emphasis::Normal)
-                .then(|| stack.and_then(|s| s.group_of_item(t.entity, t.copy, t.layer)))
+                .then(|| stack.and_then(|s| s.group_of(t.entity, t.layer)))
                 .flatten()
                 .filter(|k| *k < groups);
             lists[at.unwrap_or(groups)].push(t.item);

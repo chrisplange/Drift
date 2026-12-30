@@ -158,14 +158,6 @@ fn drawing_order(ed: &mut Editor) -> Vec<Drawn> {
             add(Thing::Copy(id), c.layer, ed.instance_bounds(id), false);
         }
     };
-    // (Copies in a category slot go at their slot's top: `slot` is which copies these are.)
-    let slot_of = |id: InstanceId| stack.as_ref().and_then(|s| s.copy_slot.get(&id).copied());
-    let slot_top = |on: LayerId, slot: i32, add: &mut dyn FnMut(Thing, LayerId, Bounds, bool)| {
-        let own = doc.instances();
-        for (id, _) in own.filter(|(id, c)| c.layer == on && slot_of(*id) == Some(slot)) {
-            copy(id, add);
-        }
-    };
     let top = |on: Option<LayerId>, add: &mut dyn FnMut(Thing, LayerId, Bounds, bool)| {
         for (id, t) in doc.texts().filter(|(_, t)| on.is_none_or(|l| t.layer == l)) {
             ed.ensure_text_font(&t.font, t.bold);
@@ -173,13 +165,11 @@ fn drawing_order(ed: &mut Editor) -> Vec<Drawn> {
             add(Thing::Text(id), t.layer, b, false);
         }
         let own = doc.instances();
-        for (id, _) in
-            own.filter(|(id, c)| on.is_none_or(|l| c.layer == l && slot_of(*id).is_none()))
-        {
+        for (id, _) in own.filter(|(_, c)| on.is_none_or(|l| c.layer == l)) {
             copy(id, add);
         }
     };
-    let Some(stack) = stack.as_ref() else {
+    let Some(stack) = stack else {
         for id in ed.fills_in_order() {
             fill(FillRef::Fill(id), &mut add);
         }
@@ -212,11 +202,6 @@ fn drawing_order(ed: &mut Editor) -> Vec<Drawn> {
             && stack.tops.get(&layer) == Some(&k)
         {
             top(Some(layer), &mut add);
-        }
-        if let (Some(layer), Some(slot)) = (g.layer, g.slot)
-            && stack.is_slot_top(k, layer, slot)
-        {
-            slot_top(layer, slot, &mut add);
         }
     }
     all

@@ -104,7 +104,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+T | **Text** | A line of text drawn as outlines, convertible to curves |
 | H | **Fill / hatch** | Fill or hatch a closed area: click inside it |
 
-With no key (use the Draw menu or the command palette): **North arrow**, **Scale bar**, **Break line**, **Sheet index**, **Revision list**, **View list**, **Opening schedule**, **Block schedule**, **Area schedule**, **Keynote**, **Keynote legend**, **Pattern legend**, **Line type legend**, **Layer legend**, **Block type legend**, **Typed table**.
+With no key (use the Draw menu or the command palette): **Sheet index**, **Revision list**, **View list**, **Opening schedule**, **Block schedule**, **Area schedule**, **Keynote legend**, **Pattern legend**, **Line type legend**, **Layer legend**, **Block type legend**, **Typed table**.
 
 ## Build
 
@@ -142,7 +142,7 @@ With no key (use the Modify menu or the command palette): **Pin picture**, **Unp
 | N | **Note** | Text, with a leader if you start on geometry |
 | Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 
-With no key (use the Annotate menu or the command palette): **Angle by three points**, **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Make grid lines**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Dimension the other angle**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
+With no key (use the Annotate menu or the command palette): **Angle by three points**, **Level or spot**, **Keynote**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **North arrow**, **Scale bar**, **Break line**, **View**, **Make grid lines**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Dimension the other angle**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
 
 ## Arrange
 

@@ -4022,6 +4022,7 @@ dependencies = [
  "glam",
  "rooms-catalog",
  "rooms-model",
+ "tiny-skia",
 ]
 
 [[package]]

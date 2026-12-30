@@ -482,6 +482,7 @@ fn scatter(i: i64, j: i64, salt: u64) -> f64 {
 /// in the view, so the same area gives the same dots on every run, and an area that grows or
 /// gains a hole keeps the dots it had. No two dots are nearer than about 0.6 of `spacing`
 /// (the office's stipple at one dot to 10 square points has them 2.5 to 3.6 pt apart).
+/// The points are what a [`crate::ir::Shape::dots`] takes.
 pub fn stipple(area: &[DVec2], holes: &[Vec<DVec2>], spacing: f64) -> Vec<DVec2> {
     // Each cell of a grid has one dot, anywhere in it; then dots too near one another push
     // apart, a few times. A push reaches two cells further each time, so working that
@@ -562,9 +563,9 @@ pub fn stipple(area: &[DVec2], holes: &[Vec<DVec2>], spacing: f64) -> Vec<DVec2>
     out
 }
 
-/// Dots as short strokes, each `length` long and level, centred on its dot: how a drawing
-/// that has only lines carries a stipple or a dotted hatch (a stroke as long as the pen is
-/// wide is a dot).
+/// Dots as short strokes, each `length` long and level, centred on its dot: for a drawing
+/// that has only lines. (A [`crate::ir::Shape::dots`] draws the points themselves as round
+/// dots; this is kept for what cannot.)
 pub fn dot_strokes(dots: &[DVec2], length: f64) -> Vec<[DVec2; 2]> {
     if !length.is_finite() || length <= 0.0 {
         return Vec::new();
@@ -601,6 +602,21 @@ pub fn dots_along(segments: &[[DVec2; 2]], pitch: f64) -> Vec<DVec2> {
         }
     }
     out
+}
+
+/// The dots of glass: rows of dots `pitch` apart along diagonals `spacing` apart at
+/// `angle_deg` ([`hatch`], then [`dots_along`]), as points for a [`crate::ir::Shape::dots`].
+/// Every length is in the view's inches (turn the style's points into them with
+/// [`crate::style::paper_pt`]). Like [`stipple`], the dots depend only on where they are in
+/// the view.
+pub fn dotted_hatch(
+    area: &[DVec2],
+    holes: &[Vec<DVec2>],
+    spacing: f64,
+    angle_deg: f64,
+    pitch: f64,
+) -> Vec<DVec2> {
+    dots_along(&hatch(area, holes, spacing, angle_deg), pitch)
 }
 
 #[cfg(test)]

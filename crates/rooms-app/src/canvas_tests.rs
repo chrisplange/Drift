@@ -19,13 +19,7 @@ fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<DVec2> {
 }
 
 fn area(ring: Vec<DVec2>, fill: Fill, pen: Option<Pen>, of: Option<Ref>) -> Shape {
-    Shape {
-        rings: vec![ring],
-        closed: true,
-        fill,
-        pen,
-        of,
-    }
+    Shape::area(vec![ring], fill, pen, of)
 }
 
 fn face() -> FaceId {
@@ -235,11 +229,7 @@ fn a_tag_box_is_its_text_and_the_measured_padding() {
     let (view, scale) = one_to_one();
     let map = Map::new(canvas(), &view, scale);
     let s = Style::office();
-    let tag = Note::Tag {
-        at: v(10.0, 10.0),
-        to: None,
-        text: "T-11".into(),
-    };
+    let tag = Note::tag(v(10.0, 10.0), None, "T-11");
     let laid = layout_note(&tag, &map, &s, &fixed);
     let r = zone_of(&laid);
     // 4 characters of 5 px, 3.25 each side; 8 pt text and 5.6: the sheet's 13.6.
@@ -265,11 +255,7 @@ fn a_tag_box_is_its_text_and_the_measured_padding() {
 fn a_leader_runs_from_the_box_edge_to_the_thing() {
     let (view, scale) = one_to_one();
     let map = Map::new(canvas(), &view, scale);
-    let tag = Note::Tag {
-        at: v(0.0, 0.0),
-        to: Some(v(20.0, 0.0)),
-        text: "HW-4".into(),
-    };
+    let tag = Note::tag(v(0.0, 0.0), Some(v(20.0, 0.0)), "HW-4");
     let laid = layout_note(&tag, &map, &Style::office(), &fixed);
     let ([from, to], part) = laid.lines[0].clone();
     assert_eq!(part, Part::Leader);
@@ -293,11 +279,7 @@ fn a_leader_runs_from_the_box_edge_to_the_thing() {
         "1.56 pt wide"
     );
     // Pointing into its own box: no leader.
-    let inside = Note::Tag {
-        at: v(0.0, 0.0),
-        to: Some(v(0.5, 0.0)),
-        text: "HW-4".into(),
-    };
+    let inside = Note::tag(v(0.0, 0.0), Some(v(0.5, 0.0)), "HW-4");
     assert!(
         layout_note(&inside, &map, &Style::office(), &fixed)
             .lines
@@ -397,11 +379,7 @@ fn bad_notes_lay_out_as_nothing() {
         dim(v(1.0, 1.0), v(1.0, 1.0), 5.0, "0\"", ""),
         dim(v(nan, 1.0), v(1.0, 9.0), 5.0, "x", ""),
         dim(v(0.0, 1.0), v(1.0, 9.0), nan, "x", ""),
-        Note::Tag {
-            at: v(nan, 0.0),
-            to: None,
-            text: "T-1".into(),
-        },
+        Note::tag(v(nan, 0.0), None, "T-1"),
         Note::Title {
             at: v(0.0, nan),
             number: "1".into(),
@@ -506,15 +484,13 @@ fn a_key_has_a_number_beside_each_point_that_looks() {
 /// A wall 60" wide: a tiled band to 45" with joints, a lavatory in front of it, an unfilled
 /// frame, a dimension to the lavatory's rim and a tag on the tile.
 fn pick_drawing() -> Drawing {
-    let joints = Shape {
-        rings: (1..15)
+    let joints = Shape::line(
+        (1..15)
             .map(|i| vec![v(0.0, f64::from(i) * 3.0), v(60.0, f64::from(i) * 3.0)])
             .collect(),
-        closed: false,
-        fill: Fill::None,
-        pen: Some(Pen::Joint),
-        of: Some(band("wainscot")),
-    };
+        Pen::Joint,
+        Some(band("wainscot")),
+    );
     Drawing {
         shapes: vec![
             area(
@@ -551,11 +527,7 @@ fn pick_drawing() -> Drawing {
             ),
             noted(
                 "tag:wainscot",
-                Note::Tag {
-                    at: v(10.0, 20.0),
-                    to: None,
-                    text: "T-11".into(),
-                },
+                Note::tag(v(10.0, 20.0), None, "T-11"),
                 Some(band("wainscot")),
             ),
         ],
@@ -691,16 +663,15 @@ fn a_note_box_comes_before_everything_under_it() {
 
 #[test]
 fn a_hole_is_not_part_of_its_area_and_unfilled_areas_are_picked_too() {
-    let casing = Shape {
-        rings: vec![
+    let casing = Shape::area(
+        vec![
             rect_ring(10.0, 0.0, 50.0, 90.0),
             rect_ring(12.0, 0.0, 48.0, 88.0),
         ],
-        closed: true,
-        fill: Fill::Paper,
-        pen: Some(Pen::Object),
-        of: Some(Ref::Opening(OpeningId(2))),
-    };
+        Fill::Paper,
+        Some(Pen::Object),
+        Some(Ref::Opening(OpeningId(2))),
+    );
     let room = area(
         rect_ring(-20.0, -20.0, 80.0, 120.0),
         Fill::None,
@@ -743,13 +714,7 @@ fn picking_survives_bad_geometry() {
                 Some(band("field")),
             ),
             area(vec![], Fill::Paper, Some(Pen::Cut), Some(band("field"))),
-            Shape {
-                rings: vec![],
-                closed: false,
-                fill: Fill::None,
-                pen: Some(Pen::Fine),
-                of: Some(band("base")),
-            },
+            Shape::line(vec![], Pen::Fine, Some(band("base"))),
             area(
                 vec![v(5.0, 5.0)],
                 Fill::Tone("nonsense".into()),
@@ -930,13 +895,7 @@ fn elevation() -> Drawing {
             x += 6.0;
         }
     }
-    shapes.push(Shape {
-        rings: joints,
-        closed: false,
-        fill: Fill::None,
-        pen: Some(Pen::Joint),
-        of: Some(band("wainscot")),
-    });
+    shapes.push(Shape::line(joints, Pen::Joint, Some(band("wainscot"))));
     // Blocking behind the tile, hidden.
     shapes.push(area(
         rect_ring(4.0, 30.0, 50.0, 38.0),
@@ -951,24 +910,21 @@ fn elevation() -> Drawing {
         Some(Pen::Fine),
         Some(DOOR),
     ));
-    shapes.push(Shape {
-        rings: vec![
+    shapes.push(Shape::line(
+        vec![
             vec![v(56.0, 80.0), v(92.0, 80.0)],
             circle(v(88.25, 39.0), 1.5),
             circle(v(88.25, 43.0), 1.5),
         ],
-        closed: false,
-        fill: Fill::None,
-        pen: Some(Pen::Fine),
-        of: Some(DOOR),
-    });
-    shapes.push(Shape {
-        rings: vec![arched(54.0, 94.0, 0.0, 80.0), arched(56.0, 92.0, 0.0, 80.0)],
-        closed: true,
-        fill: Fill::Tone("#D9D4C7".into()),
-        pen: Some(Pen::Object),
-        of: Some(DOOR),
-    });
+        Pen::Fine,
+        Some(DOOR),
+    ));
+    shapes.push(Shape::area(
+        vec![arched(54.0, 94.0, 0.0, 80.0), arched(56.0, 92.0, 0.0, 80.0)],
+        Fill::Tone("#D9D4C7".into()),
+        Some(Pen::Object),
+        Some(DOOR),
+    ));
     // Mirror and light.
     shapes.push(area(
         rect_ring(15.0, 48.0, 39.0, 84.0),
@@ -1043,15 +999,7 @@ fn elevation() -> Drawing {
     ));
 
     let tag = |key: &str, at: DVec2, to: Option<DVec2>, text: &str, of: Ref| {
-        noted(
-            key,
-            Note::Tag {
-                at,
-                to,
-                text: text.into(),
-            },
-            Some(of),
-        )
+        noted(key, Note::tag(at, to, text), Some(of))
     };
     let notes = vec![
         tag("tag:base", v(8.0, 6.0), None, "T-8", band("base")),

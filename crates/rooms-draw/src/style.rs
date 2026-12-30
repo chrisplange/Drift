@@ -88,7 +88,7 @@ pub struct Style {
     /// Dimension, witness and leader lines, tag and dimension boxes.
     pub note: PenLook,
     /// The edge of a finish zone (a wainscot's rectangle, a pier, a stepped tile edge):
-    /// between `cut` and `object`. There is no [`Pen`] for it yet.
+    /// between `cut` and `object` ([`Pen::Zone`]).
     pub zone: PenLook,
     /// A title's bubble and rule.
     pub title_pen: PenLook,
@@ -98,7 +98,8 @@ pub struct Style {
     pub border: PenLook,
 
     // Text.
-    /// The regular face, and the bold one (titles, bubble numbers, the title block).
+    /// The regular face, and the bold one (titles, bubble numbers, the title block): the
+    /// names of the bundled font's ([`crate::font`]), which sheets and the canvas set text in.
     pub font: &'static str,
     pub font_bold: &'static str,
     /// A view's title and the number in its bubble.
@@ -233,7 +234,7 @@ impl Style {
             },
             fraction: 0.7,
             line_spacing: 1.2,
-            cap_height: 0.72,
+            cap_height: 0.7,
             ink: BLACK,
 
             tag_pad_x: 3.25,
@@ -292,6 +293,7 @@ impl Style {
     pub fn pen(&self, pen: Pen) -> PenLook {
         match pen {
             Pen::Cut => self.cut,
+            Pen::Zone => self.zone,
             Pen::Object => self.object,
             Pen::Fine => self.fine,
             Pen::Joint => self.joint,

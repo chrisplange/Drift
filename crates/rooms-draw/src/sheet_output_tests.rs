@@ -18,24 +18,22 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<DVec2> {
     ]
 }
 
+/// How wide text with capitals `cap_mm` tall is in the sheets' font.
+fn width_mm(text: &str, cap_mm: f64, bold: bool) -> f64 {
+    let font = crate::font::page_font().expect("the bundled font");
+    font.face(bold).width(text, cap_mm, 0.0)
+}
+
 fn area(ring: Vec<DVec2>, fill: Fill, pen: Option<Pen>) -> Shape {
-    Shape {
-        rings: vec![ring],
-        closed: true,
-        fill,
-        pen,
-        of: None,
-    }
+    Shape::area(vec![ring], fill, pen, None)
 }
 
 fn line(a: (f64, f64), b: (f64, f64), pen: Pen) -> Shape {
-    Shape {
-        rings: vec![vec![DVec2::new(a.0, a.1), DVec2::new(b.0, b.1)]],
-        closed: false,
-        fill: Fill::None,
-        pen: Some(pen),
-        of: None,
-    }
+    Shape::line(
+        vec![vec![DVec2::new(a.0, a.1), DVec2::new(b.0, b.1)]],
+        pen,
+        None,
+    )
 }
 
 /// A door's outline with a round head: jambs from the floor to the springing, a half circle
@@ -138,11 +136,7 @@ pub(super) fn room_elevation() -> Drawing {
     // The room's frame, last and heaviest.
     shapes.push(area(rect(0.0, 0.0, w, h), Fill::None, Some(Pen::Cut)));
 
-    let tag = |x: f64, y: f64, text: &str| Note::Tag {
-        at: DVec2::new(x, y),
-        to: None,
-        text: text.to_owned(),
-    };
+    let tag = |x: f64, y: f64, text: &str| Note::tag(DVec2::new(x, y), None, text);
     let dim = |a: (f64, f64), b: (f64, f64), offset: f64, text: &str, note: &str| Note::Dim {
         a: DVec2::new(a.0, a.1),
         b: DVec2::new(b.0, b.1),
@@ -158,11 +152,7 @@ pub(super) fn room_elevation() -> Drawing {
         noted("tag:door", tag(54.0, 60.0, "PT-10")),
         noted(
             "tag:bar",
-            Note::Tag {
-                at: DVec2::new(26.0, 54.0),
-                to: Some(DVec2::new(22.0, 35.0)),
-                text: "HW-4".to_owned(),
-            },
+            Note::tag(DVec2::new(26.0, 54.0), Some(DVec2::new(22.0, 35.0)), "HW-4"),
         ),
         // Up from the floor to the bar's centre line, 3" past the bar's end.
         noted(
@@ -366,23 +356,10 @@ fn odd_shapes_and_notes_are_left_out_without_a_panic() {
             area(vec![], Fill::Paper, Some(Pen::Object)),
             area(vec![DVec2::ZERO], Fill::Tone("nonsense".into()), None),
             area(vec![nan, nan, nan], Fill::Paper, Some(Pen::Cut)),
-            Shape {
-                rings: vec![],
-                closed: false,
-                fill: Fill::None,
-                pen: Some(Pen::Hidden),
-                of: None,
-            },
+            Shape::line(vec![], Pen::Hidden, None),
         ],
         notes: vec![
-            noted(
-                "a",
-                Note::Tag {
-                    at: nan,
-                    to: Some(nan),
-                    text: String::new(),
-                },
-            ),
+            noted("a", Note::tag(nan, Some(nan), String::new())),
             noted(
                 "b",
                 Note::Dim {
@@ -438,7 +415,7 @@ fn a_tag_is_a_square_paper_box_sized_from_its_text() {
     let (_, at, height, align) = *all.iter().find(|t| t.0 == "T-11").expect("the tag's text");
     assert_eq!(align, Align::Center);
     // 8 pt text.
-    assert!((height - 8.0 * MM_PER_PT * drift_draft::font::cap_ratio()).abs() < 1e-9);
+    assert!((height - 8.0 * MM_PER_PT * crate::font::cap_ratio()).abs() < 1e-9);
     let k = index_of(
         &page,
         |i| matches!(&i.prim, Prim::Text { text, .. } if text == "T-11"),
@@ -461,18 +438,21 @@ fn a_tag_is_a_square_paper_box_sized_from_its_text() {
     // As high as the font and 5.6 pt; as wide as the text and 6.5 pt.
     let size = (max - min) / MM_PER_PT;
     assert!((size.y - 13.6).abs() < 1e-6, "{size}");
-    let text = page::styled_width("T-11", height, TextStyle::REGULAR) / MM_PER_PT;
+    let text = width_mm("T-11", height, false) / MM_PER_PT;
     assert!(
         (size.x - (text + 6.5)).abs() < 1e-6,
         "{size} for text {text}"
     );
     // The office's T-11 box is 21.4 pt wide in its own font: this one is near it.
     assert!((size.x - 21.4).abs() < 3.0, "{size}");
-    assert!(close(tag_size_pt("T-11", &Style::office()), size));
+    assert!(close(tag_size_pt("T-11", false, &Style::office()), size));
     // The text sits in the middle of the box's height.
     assert!((at.y + height / 2.0 - (min.y + max.y) / 2.0).abs() < 1e-9);
     // A wider code has a wider box of the same height.
-    assert!(tag_size_pt("WC-4", &Style::office()).x > tag_size_pt("T-8", &Style::office()).x);
+    assert!(
+        tag_size_pt("WC-4", false, &Style::office()).x
+            > tag_size_pt("T-8", false, &Style::office()).x
+    );
 }
 
 #[test]
@@ -780,7 +760,7 @@ fn a_title_is_a_numbered_bubble_bold_text_on_a_rule() {
     assert_eq!(text, "Rooms - Room 2 - View 3");
     assert!(style.bold);
     assert!(close(*at, pt(40.0, -20.0)));
-    assert!((height - 13.5 * MM_PER_PT * drift_draft::font::cap_ratio()).abs() < 1e-9);
+    assert!((height - 13.5 * MM_PER_PT * crate::font::cap_ratio()).abs() < 1e-9);
     // No scale was given, so none is drawn: the key's diamond is next.
     assert!(matches!(&page.items[k + 2].prim, Prim::Polyline { .. }));
 }
@@ -814,7 +794,7 @@ fn a_title_with_a_scale_says_it_under_the_rule_and_a_long_one_has_a_longer_rule(
     let Prim::Line(_, end) = &page.items[0].prim else {
         panic!("the rule")
     };
-    let text_end = title.1.x + page::styled_width(title.0, title.2, TextStyle::BOLD);
+    let text_end = title.1.x + width_mm(title.0, title.2, true);
     assert!(end.x > text_end, "the rule runs under all of the title");
 }
 
@@ -886,8 +866,8 @@ fn text_notes_are_placed_by_their_anchor_and_framed_where_they_are() {
         page
     };
     let at = pt(72.0, 72.0);
-    let cap = 8.0 * MM_PER_PT * drift_draft::font::cap_ratio();
-    let w = page::styled_width("EQ", cap, TextStyle::REGULAR);
+    let cap = 8.0 * MM_PER_PT * crate::font::cap_ratio();
+    let w = width_mm("EQ", cap, false);
     // The text's start, middle or end is at the point, half a capital under it.
     for (anchor, align) in [
         (Anchor::Start, Align::Left),
@@ -942,24 +922,16 @@ fn text_notes_are_placed_by_their_anchor_and_framed_where_they_are() {
 #[test]
 fn a_notes_extent_is_what_it_covers_of_the_view() {
     let style = Style::office();
-    let tag = Note::Tag {
-        at: DVec2::new(16.0, 24.0),
-        to: None,
-        text: "T-11".into(),
-    };
+    let tag = Note::tag(DVec2::new(16.0, 24.0), None, "T-11");
     let [min, max] = note_extent(&tag, SCALE, &style).expect("a tag covers something");
-    let size = tag_size_pt("T-11", &style) / 3.0;
+    let size = tag_size_pt("T-11", false, &style) / 3.0;
     assert!(close((min + max) / 2.0, DVec2::new(16.0, 24.0)));
     assert!(close(max - min, size), "{} against {size}", max - min);
     // At a smaller scale the same tag covers more of the room.
     let [min, max] = note_extent(&tag, 48.0, &style).expect("a tag");
     assert!(close(max - min, size * 2.0));
     // A leader reaches its point.
-    let led = Note::Tag {
-        at: DVec2::new(16.0, 24.0),
-        to: Some(DVec2::new(40.0, 2.0)),
-        text: "T-11".into(),
-    };
+    let led = Note::tag(DVec2::new(16.0, 24.0), Some(DVec2::new(40.0, 2.0)), "T-11");
     let [min, max] = note_extent(&led, SCALE, &style).expect("a tag");
     assert!(min.y <= 2.0 + 1e-9 && max.x >= 40.0 - 1e-9);
 }
@@ -1180,11 +1152,11 @@ fn odds() -> page::Drawing {
             noted("f", dim((12.0, 30.0), (36.0, 48.0), 3.0, "30\"", "")),
             noted(
                 "g",
-                Note::Tag {
-                    at: DVec2::new(90.0, 45.0),
-                    to: Some(DVec2::new(51.0, 15.0)),
-                    text: "CENTER ON\nFAUCET\n(VIF)".to_owned(),
-                },
+                Note::tag(
+                    DVec2::new(90.0, 45.0),
+                    Some(DVec2::new(51.0, 15.0)),
+                    "CENTER ON\nFAUCET\n(VIF)",
+                ),
             ),
             noted(
                 "h",
@@ -1286,18 +1258,18 @@ fn a_dimensions_offset_is_to_the_left_of_a_to_b() {
 #[test]
 fn a_tag_of_several_lines_is_a_taller_box_as_wide_as_its_widest() {
     let style = Style::office();
-    let page = page_of(Note::Tag {
-        at: DVec2::new(20.0, 20.0),
-        to: None,
-        text: "CENTER ON\nFAUCET\n(VIF)".into(),
-    });
+    let page = page_of(Note::tag(
+        DVec2::new(20.0, 20.0),
+        None,
+        "CENTER ON\nFAUCET\n(VIF)",
+    ));
     let (min, max) = page.items.iter().find_map(fill_box).expect("the box");
     let c = pt(60.0, 60.0);
     assert!(close((min + max) / 2.0, c));
     // Three lines 9.6 pt apart: 8 + 2 × 9.6 + 5.6.
     assert!(((max.y - min.y) / MM_PER_PT - 32.8).abs() < 1e-6);
-    let cap = 8.0 * MM_PER_PT * drift_draft::font::cap_ratio();
-    let widest = page::styled_width("CENTER ON", cap, TextStyle::REGULAR);
+    let cap = 8.0 * MM_PER_PT * crate::font::cap_ratio();
+    let widest = width_mm("CENTER ON", cap, false);
     assert!(((max.x - min.x) - widest - 6.5 * MM_PER_PT).abs() < 1e-6);
     // Each line is its own text, centred, first at the top, the middle one's capitals
     // about the box's middle.
@@ -1313,7 +1285,7 @@ fn a_tag_of_several_lines_is_a_taller_box_as_wide_as_its_widest() {
     assert!(((all[1].1.y - all[2].1.y) / MM_PER_PT - 9.6).abs() < 1e-9);
     // Nothing has a line break in it, and the size says the same as what is drawn.
     assert!(all.iter().all(|t| !t.0.contains('\n')));
-    let size = tag_size_pt("CENTER ON\nFAUCET\n(VIF)", &style);
+    let size = tag_size_pt("CENTER ON\nFAUCET\n(VIF)", false, &style);
     assert!((size.y - 32.8).abs() < 1e-9);
     assert!((size.x * MM_PER_PT - (max.x - min.x)).abs() < 1e-6);
 }
@@ -1329,7 +1301,7 @@ fn a_text_note_of_several_lines_is_stacked_about_its_point() {
         upright: false,
     });
     let c = pt(60.0, 60.0);
-    let cap = 8.0 * MM_PER_PT * drift_draft::font::cap_ratio();
+    let cap = 8.0 * MM_PER_PT * crate::font::cap_ratio();
     let all = texts(&page);
     assert_eq!(all.len(), 2);
     // Both end at the point; one is 4.8 pt over the middle and one under.
@@ -1348,7 +1320,7 @@ fn a_text_note_of_several_lines_is_stacked_about_its_point() {
 fn a_leader_leaves_the_box_on_the_way_to_its_point_whichever_way_that_is() {
     let style = Style::office();
     let at = DVec2::new(40.0, 40.0);
-    let half = tag_size_pt("HW-4", &style) * MM_PER_PT / 2.0;
+    let half = tag_size_pt("HW-4", false, &style) * MM_PER_PT / 2.0;
     let c = pt(120.0, 120.0);
     for to in [
         (40.0, 10.0),
@@ -1358,11 +1330,7 @@ fn a_leader_leaves_the_box_on_the_way_to_its_point_whichever_way_that_is() {
         (70.0, 60.0),
     ] {
         let to = DVec2::new(to.0, to.1);
-        let page = page_of(Note::Tag {
-            at,
-            to: Some(to),
-            text: "HW-4".into(),
-        });
+        let page = page_of(Note::tag(at, Some(to), "HW-4"));
         let tip = AT + to * (MM_PER_IN / SCALE);
         let (from, end) = lines_of(&page)[0];
         // It starts on the box's edge, on the line from the middle to the point.
@@ -1379,11 +1347,7 @@ fn a_leader_leaves_the_box_on_the_way_to_its_point_whichever_way_that_is() {
         assert!(close(rings[0][0], tip));
     }
     // A point inside the box has no leader.
-    let page = page_of(Note::Tag {
-        at,
-        to: Some(at + DVec2::new(0.5, 0.5)),
-        text: "HW-4".into(),
-    });
+    let page = page_of(Note::tag(at, Some(at + DVec2::new(0.5, 0.5)), "HW-4"));
     assert!(lines_of(&page).is_empty());
     assert_eq!(page.items.len(), 3);
 }
@@ -1391,11 +1355,8 @@ fn a_leader_leaves_the_box_on_the_way_to_its_point_whichever_way_that_is() {
 fn hidden(rings: Vec<Vec<DVec2>>, closed: bool) -> page::Drawing {
     let d = Drawing {
         shapes: vec![Shape {
-            rings,
-            closed,
-            fill: Fill::None,
-            pen: Some(Pen::Hidden),
-            of: None,
+            closed: closed,
+            ..Shape::area(rings, Fill::None, Some(Pen::Hidden), None)
         }],
         ..Drawing::default()
     };
@@ -1486,13 +1447,12 @@ fn a_style_whose_hidden_pen_has_no_dashes_still_dashes_hidden_lines() {
 #[test]
 fn an_area_with_a_hole_is_filled_round_it() {
     let d = Drawing {
-        shapes: vec![Shape {
-            rings: vec![rect(0.0, 0.0, 40.0, 40.0), rect(10.0, 10.0, 30.0, 30.0)],
-            closed: true,
-            fill: Fill::Tone("#c0c0c0".into()),
-            pen: Some(Pen::Cut),
-            of: None,
-        }],
+        shapes: vec![Shape::area(
+            vec![rect(0.0, 0.0, 40.0, 40.0), rect(10.0, 10.0, 30.0, 30.0)],
+            Fill::Tone("#c0c0c0".into()),
+            Some(Pen::Cut),
+            None,
+        )],
         ..Drawing::default()
     };
     let mut page = blank(36.0, 24.0);
@@ -1539,13 +1499,12 @@ fn a_ring_with_a_bad_point_is_left_out_whole_and_the_rest_drawn() {
         DVec2::new(0.0, 10.0),
     ];
     let d = Drawing {
-        shapes: vec![Shape {
-            rings: vec![rect(0.0, 0.0, 40.0, 40.0), bad],
-            closed: true,
-            fill: Fill::Paper,
-            pen: Some(Pen::Object),
-            of: None,
-        }],
+        shapes: vec![Shape::area(
+            vec![rect(0.0, 0.0, 40.0, 40.0), bad],
+            Fill::Paper,
+            Some(Pen::Object),
+            None,
+        )],
         ..Drawing::default()
     };
     let mut page = blank(36.0, 24.0);
@@ -1573,14 +1532,7 @@ fn numbers_too_big_for_a_page_draw_nothing() {
             Some(Pen::Cut),
         )],
         notes: vec![
-            noted(
-                "a",
-                Note::Tag {
-                    at: far,
-                    to: None,
-                    text: "T-1".into(),
-                },
-            ),
+            noted("a", Note::tag(far, None, "T-1")),
             noted(
                 "b",
                 Note::Dim {
@@ -1628,14 +1580,7 @@ fn a_second_drawing_on_the_page_goes_over_the_first_in_both_outputs() {
             Fill::Tone("#808080".into()),
             Some(Pen::Cut),
         )],
-        notes: vec![noted(
-            "t",
-            Note::Tag {
-                at: DVec2::new(5.0, 5.0),
-                to: None,
-                text: "A".into(),
-            },
-        )],
+        notes: vec![noted("t", Note::tag(DVec2::new(5.0, 5.0), None, "A"))],
         ..Drawing::default()
     };
     let second = Drawing {
@@ -1670,11 +1615,13 @@ fn a_second_drawing_on_the_page_goes_over_the_first_in_both_outputs() {
 #[test]
 fn an_open_shape_is_never_filled_and_a_fill_needs_no_pen() {
     let open = Shape {
-        rings: vec![rect(0.0, 0.0, 10.0, 10.0)],
         closed: false,
-        fill: Fill::Paper,
-        pen: Some(Pen::Fine),
-        of: None,
+        ..Shape::area(
+            vec![rect(0.0, 0.0, 10.0, 10.0)],
+            Fill::Paper,
+            Some(Pen::Fine),
+            None,
+        )
     };
     let d = Drawing {
         shapes: vec![open, area(rect(0.0, 0.0, 10.0, 10.0), Fill::Paper, None)],

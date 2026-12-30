@@ -8,7 +8,9 @@
 //!   stacked about `at`, each line placed by the anchor. `upright` turns it all a quarter
 //!   turn counter-clockwise about `at`: it reads upward.
 //! - [`Note::Tag`]: `at` is the middle of the box; the leader runs from the box's edge to
-//!   `to`, along the line from the box's middle. Text of several lines makes a taller box.
+//!   `to`, along the line from the box's middle, and ends there in an arrowhead or (`dot`)
+//!   a round dot. Text of several lines makes a taller box; `small` sets it in the style's
+//!   small text.
 //! - [`Note::Dim`]: the value's box is centred on the dimension line, and beside it when the
 //!   line is too short to hold it.
 //! - [`Note::Title`]: `at` is the left end of the view's floor line; the title hangs a fixed
@@ -20,7 +22,12 @@
 //!   looks its way (degrees counter-clockwise from +x, as an elevation's `dir`).
 //!
 //! A dashed pen's dashes are the style's own lengths, cut here: they are the same in the
-//! PDF and the SVG.
+//! PDF and the SVG. A shape of dots ([`Shape::dots`]) is one filled area of small round
+//! polygons, on its pen's layer and in its pen's colour.
+//!
+//! Text is set in the bundled font ([`crate::font`]): [`blank`] and [`to_page`] make it the
+//! page's, so widths are measured in it, a PDF embeds it (bold text in its bold face) and
+//! [`png`] draws its outlines.
 
 use drift_core::{LineType, Rgb};
 use drift_draft::page::{self, Align, Prim, TextStyle};
@@ -32,6 +39,10 @@ use crate::style::{DimEnd, PenLook, Style};
 #[cfg(test)]
 #[path = "sheet_output_tests.rs"]
 mod output_tests;
+
+#[cfg(test)]
+#[path = "sheet_contract_tests.rs"]
+mod contract_tests;
 
 use crate::style::MM_PER_PT;
 /// Millimetres in an inch.
@@ -46,6 +57,7 @@ pub const FILLS_LAYER: &str = "Fills";
 pub fn layer_of(pen: Pen) -> &'static str {
     match pen {
         Pen::Cut => "Cut",
+        Pen::Zone => "Zones",
         Pen::Object => "Objects",
         Pen::Fine => "Fine",
         Pen::Joint => "Joints",
@@ -54,25 +66,32 @@ pub fn layer_of(pen: Pen) -> &'static str {
     }
 }
 
-/// An empty page of a size in inches (36 × 24 for the office's sheets).
+/// An empty page of a size in inches (36 × 24 for the office's sheets), its text in the
+/// bundled font.
 pub fn blank(width_in: f64, height_in: f64) -> page::Drawing {
     let size = DVec2::new(width_in, height_in) * MM_PER_IN;
-    page::Drawing::new(if size.is_finite() {
+    let mut page = page::Drawing::new(if size.is_finite() {
         size.max(DVec2::ZERO)
     } else {
         DVec2::ZERO
-    })
+    });
+    page.font = crate::font::page_font();
+    page
 }
 
 /// Draw `d` on a page: its origin at `at_mm` (from the page's lower left, y up), one inch of
 /// it `1 / scale` inches on paper (`scale` 24 is 1/2" = 1'-0"). Shapes go on in their order,
-/// far to near, each area's fill before its outline, then the notes over them all.
+/// far to near, each area's fill before its outline, then the notes over them all. A page
+/// with no font of its own is given the bundled one.
 pub fn to_page(d: &Drawing, scale: f64, at_mm: DVec2, style: &Style, out: &mut page::Drawing) {
     if !(scale.is_finite() && scale > 0.0 && at_mm.is_finite()) {
         return;
     }
     if !(MM_PER_IN / scale).is_normal() {
         return;
+    }
+    if out.font.is_none() {
+        out.font = crate::font::page_font();
     }
     let mut on = On::new(scale, at_mm, style, out);
     for shape in &d.shapes {
@@ -83,15 +102,38 @@ pub fn to_page(d: &Drawing, scale: f64, at_mm: DVec2, style: &Style, out: &mut p
     }
 }
 
-/// The pages as one PDF.
+/// While it lives, `drift-draft`'s own measure of text (which `drift-io` places centred and
+/// right-aligned text by) is in the pages' font; what it was before comes back after.
+struct Measuring(Option<std::rc::Rc<drift_draft::font::DrawingFont>>);
+
+impl Measuring {
+    fn in_font_of<'a>(pages: impl IntoIterator<Item = &'a page::Drawing>) -> Self {
+        let before = drift_draft::font::drawing_font();
+        if let Some(font) = pages.into_iter().find_map(|p| p.font.clone()) {
+            drift_draft::font::set_drawing_font(Some(font));
+        }
+        Self(before)
+    }
+}
+
+impl Drop for Measuring {
+    fn drop(&mut self) {
+        drift_draft::font::set_drawing_font(self.0.take());
+    }
+}
+
+/// The pages as one PDF, their font embedded (the first page's that has one: sheets all
+/// have the bundled one).
 pub fn pdf(pages: &[page::Drawing], title: &str) -> Vec<u8> {
+    let _measure = Measuring::in_font_of(pages);
     drift_io::pdf::write(pages, title)
 }
 
 /// A page as an SVG. (The writer keeps layers as groups; told the page is a sheet, it starts
 /// the groups again wherever one would put a fill over or under the wrong thing, so what is
-/// drawn later is always on top.)
+/// drawn later is always on top.) Its text asks for the font by name: it is not embedded.
 pub fn svg(page: &page::Drawing) -> String {
+    let _measure = Measuring::in_font_of([page]);
     if page.sheet.is_some() {
         return drift_io::svg::write(page);
     }
@@ -109,7 +151,7 @@ pub fn note_extent(note: &Note, scale: f64, style: &Style) -> Option<[DVec2; 2]>
     if !(scale.is_finite() && scale > 0.0 && (MM_PER_IN / scale).is_normal()) {
         return None;
     }
-    let mut page = page::Drawing::new(DVec2::ZERO);
+    let mut page = blank(0.0, 0.0);
     On::new(scale, DVec2::ZERO, style, &mut page).note(note);
     let mut b = drift_core::Bounds::EMPTY;
     for item in &page.items {
@@ -123,7 +165,10 @@ pub fn note_extent(note: &Note, scale: f64, style: &Style) -> Option<[DVec2; 2]>
                 style,
                 font,
             } => {
-                let width = page::line_width_in(text, *height, *style, font.as_ref());
+                let width = match (font, &page.font) {
+                    (None, Some(f)) => f.face(style.bold).width(text, *height, style.tracking),
+                    _ => page::line_width_in(text, *height, *style, font.as_ref()),
+                };
                 drift_draft::crop::text_box(*at, *height, *angle, *align, width)
             }
             _ => item.bounds(),
@@ -135,19 +180,45 @@ pub fn note_extent(note: &Note, scale: f64, style: &Style) -> Option<[DVec2; 2]>
     (b.min.x <= b.max.x && b.min.y <= b.max.y).then(|| [b.min * k, b.max * k])
 }
 
-/// The size of a tag's box on paper (points) for its text.
-pub fn tag_size_pt(text: &str, style: &Style) -> DVec2 {
+/// The size of a tag's box on paper (points) for its text: `small` as [`Note::Tag`]'s.
+pub fn tag_size_pt(text: &str, small: bool, style: &Style) -> DVec2 {
     let z = Sizes::of(style);
-    let cap = drift_draft::font::cap_ratio();
+    let size = if small { z.small } else { z.note };
     let w = text
         .lines()
-        .map(|l| page::styled_width(l, z.note * cap, TextStyle::REGULAR))
+        .map(|l| crate::font::width(l, size, false))
         .fold(0.0, f64::max);
     let more = text.lines().count().saturating_sub(1) as f64;
     DVec2::new(
         w + 2.0 * z.tag_pad_x,
-        z.note + more * z.leading * z.note + 2.0 * z.tag_pad_y,
+        size + more * z.leading * size + 2.0 * z.tag_pad_y,
     )
+}
+
+/// How wide a line of a note's text is on paper (points) at a font size (points), in the
+/// font sheets are set in: what a layout keeps clear for it.
+pub fn text_width_pt(text: &str, size_pt: f64, bold: bool) -> f64 {
+    crate::font::width(text, size_pt, bold)
+}
+
+/// A page as a PNG at `px_per_inch` of paper (150 reads; 300 prints), on white: lines,
+/// fills (even-odd), circles, arcs and text as the page font's outlines, in the page's
+/// order. A page too big to make a picture of (more than 16 000 pixels a side) is drawn
+/// smaller to fit; a page with no size gives no bytes.
+pub fn png(page: &page::Drawing, px_per_inch: f64) -> Vec<u8> {
+    crate::raster::png(page, px_per_inch)
+}
+
+/// The sides a dot is drawn with.
+const DOT_SIDES: usize = 12;
+
+/// A round dot as a ring.
+fn dot_ring(center: DVec2, radius: f64, sides: usize) -> Vec<DVec2> {
+    (0..sides)
+        .map(|i| {
+            center + DVec2::from_angle(i as f64 * std::f64::consts::TAU / sides as f64) * radius
+        })
+        .collect()
 }
 
 /// The sizes the notes are drawn with, in points on paper, read from the [`Style`].
@@ -156,6 +227,9 @@ struct Sizes {
     /// Font sizes.
     title: f64,
     note: f64,
+    small: f64,
+    /// The dot a leader can end in (diameter).
+    leader_dot: f64,
     scale: f64,
     scale_bold: bool,
     /// A fraction's numerator and denominator beside the whole number.
@@ -196,6 +270,8 @@ impl Sizes {
         Self {
             title: s.title.size,
             note: s.note_text.size,
+            small: s.small.size,
+            leader_dot: s.leader_dot,
             scale: s.scale_text.size,
             scale_bold: s.scale_text.bold,
             fraction: s.fraction,
@@ -427,6 +503,10 @@ impl<'a> On<'a> {
             .filter(|r| r.iter().all(|p| p.is_finite()))
             .collect();
         let layer = shape.pen.map_or(FILLS_LAYER, layer_of);
+        if let Some(diameter) = shape.dots {
+            self.dots(layer, shape.pen, diameter, &rings);
+            return;
+        }
         if shape.closed {
             let colour = match &shape.fill {
                 Fill::None => None,
@@ -463,6 +543,39 @@ impl<'a> On<'a> {
                 None => self.path(layer, pen, points, closed),
             }
         }
+    }
+
+    /// Round dots `diameter` points across at every point of `rings`, in the pen's colour:
+    /// one filled area.
+    fn dots(&mut self, layer: &str, pen: Option<Pen>, diameter: f64, rings: &[Vec<DVec2>]) {
+        let Some(pen) = pen else {
+            return;
+        };
+        let radius = diameter * MM_PER_PT / 2.0;
+        if !(radius.is_finite() && radius > 0.0) {
+            return;
+        }
+        let mut out = Vec::new();
+        let mut triangles = Vec::new();
+        for c in rings.iter().flatten() {
+            let ring = dot_ring(*c, radius, DOT_SIDES);
+            for i in 1..ring.len() - 1 {
+                triangles.push([ring[0], ring[i], ring[i + 1]]);
+            }
+            out.push(ring);
+        }
+        if out.is_empty() {
+            return;
+        }
+        self.out.push(
+            layer,
+            page::Pen::new(0.0).with_color(tone(self.style.pen(pen).color)),
+            Prim::Fill {
+                rings: out,
+                triangles,
+                mask: false,
+            },
+        );
     }
 
     /// A line through points.
@@ -611,7 +724,13 @@ impl<'a> On<'a> {
                 frame,
                 upright,
             } => self.text_note(*at, text, *look, *anchor, *frame, *upright),
-            Note::Tag { at, to, text } => self.tag(*at, *to, text),
+            Note::Tag {
+                at,
+                to,
+                text,
+                small,
+                dot,
+            } => self.tag(*at, *to, text, *small, *dot),
             Note::Dim {
                 a,
                 b,
@@ -705,12 +824,12 @@ impl<'a> On<'a> {
             .push(NOTES_LAYER, page_pen(look), Prim::Circle { center, radius });
     }
 
-    fn tag(&mut self, at: DVec2, to: Option<DVec2>, text: &str) {
+    fn tag(&mut self, at: DVec2, to: Option<DVec2>, text: &str, small: bool, dot: bool) {
         if !at.is_finite() {
             return;
         }
         let c = self.map(at);
-        let size = self.z.note;
+        let size = if small { self.z.small } else { self.z.note };
         let lines: Vec<&str> = text.lines().collect();
         let widest = (lines.iter())
             .map(|l| self.width(l, size, false))
@@ -728,12 +847,24 @@ impl<'a> On<'a> {
                 // From where the way to it leaves the box.
                 let t = (half.x / d.x.abs()).min(half.y / d.y.abs());
                 let dir = d.normalize();
-                let shaft_end = to - dir * (self.z.arrow.x * MM_PER_PT * 0.5);
+                // The line stops inside an arrowhead, so its tip stays sharp; it runs to
+                // the middle of a dot.
+                let inset = if dot {
+                    0.0
+                } else {
+                    self.z.arrow.x * MM_PER_PT * 0.5
+                };
+                let shaft_end = to - dir * inset;
                 if (shaft_end - c).dot(dir) > (d * t).dot(dir) {
                     self.out
                         .line(NOTES_LAYER, self.note_pen(), c + d * t, shaft_end);
                 }
-                self.arrow(to, dir);
+                if dot {
+                    let ring = dot_ring(to, self.z.leader_dot * MM_PER_PT / 2.0, 24);
+                    self.fill(NOTES_LAYER, tone(self.style.note.color), &[ring], false);
+                } else {
+                    self.arrow(to, dir);
+                }
             }
         }
         self.paper_box(c - half, c + half);

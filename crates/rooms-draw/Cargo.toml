@@ -15,6 +15,7 @@ drift-core.workspace = true
 drift-draft.workspace = true
 drift-io = { workspace = true }
 glam.workspace = true
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [lints]
 workspace = true

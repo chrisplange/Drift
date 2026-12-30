@@ -227,12 +227,20 @@ pub enum TilePattern {
     Herringbone,
 }
 
-/// How a tile is laid: its face size as it sits on the wall (`w` along, `h` up), the joint,
-/// and the pattern.
+/// How a tile is laid: its module as it sits on the wall (`w` along, `h` up), the joint, and
+/// the pattern.
+///
+/// `w` and `h` are the module, joint included: the distance from one joint's centre line to
+/// the next, which is what a tile is sold and set out by (a 3 x 6 tile courses at 3", eleven
+/// courses to 33"). The tile's own face is `w - joint` by `h - joint`. Joint lines are drawn
+/// `w` and `h` apart (`rooms_draw::pattern::tile_joints`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tile {
+    /// The module along the wall, joint included.
     pub w: f64,
+    /// The module up the wall, joint included.
     pub h: f64,
+    /// The joint's width (within the module; not added to it).
     pub joint: f64,
     pub pattern: TilePattern,
 }

@@ -1243,3 +1243,45 @@ fn stipple_does_not_depend_on_where_the_area_ends() {
         }
     }
 }
+
+#[test]
+fn glass_dots_are_points_along_the_diagonals_inside_the_area() {
+    let area = [
+        DVec2::new(0.0, 0.0),
+        DVec2::new(20.0, 0.0),
+        DVec2::new(20.0, 30.0),
+        DVec2::new(0.0, 30.0),
+    ];
+    let hole = vec![
+        DVec2::new(5.0, 5.0),
+        DVec2::new(15.0, 5.0),
+        DVec2::new(15.0, 15.0),
+        DVec2::new(5.0, 15.0),
+    ];
+    let dots = dotted_hatch(&area, std::slice::from_ref(&hole), 4.0, 45.0, 1.7);
+    // Area 600 less the hole's 100, one dot to every 4 x 1.7.
+    let expected = 500.0 / (4.0 * 1.7);
+    assert!(
+        (dots.len() as f64 - expected).abs() < expected * 0.15,
+        "{}",
+        dots.len()
+    );
+    let dir = DVec2::from_angle(45f64.to_radians());
+    for p in &dots {
+        assert!(p.x >= -1e-9 && p.x <= 20.0 + 1e-9 && p.y >= -1e-9 && p.y <= 30.0 + 1e-9);
+        assert!(
+            !(p.x > 5.01 && p.x < 14.99 && p.y > 5.01 && p.y < 14.99),
+            "{p} in the hole"
+        );
+        // On a diagonal: a whole number of spacings from the origin, across the lines.
+        let across = dir.perp().dot(*p) / 4.0;
+        assert!((across - across.round()).abs() < 1e-6, "{p}");
+    }
+    // The same as its two steps, and nothing for sizes that aren't.
+    assert_eq!(
+        dots,
+        dots_along(&hatch(&area, std::slice::from_ref(&hole), 4.0, 45.0), 1.7)
+    );
+    assert!(dotted_hatch(&area, &[], 4.0, 45.0, 0.0).is_empty());
+    assert!(dotted_hatch(&area, &[], f64::NAN, 45.0, 1.7).is_empty());
+}

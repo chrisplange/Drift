@@ -11,10 +11,8 @@ fn names(h: &Harness<'_, DriftApp>) -> Vec<String> {
 }
 
 fn piece(family: &str) -> &'static drift_edit::library::Entry {
-    let all = drift_edit::library::all().iter();
-    all.filter(|e| e.family == family)
-        .next()
-        .expect("the piece")
+    let mut all = drift_edit::library::all().iter();
+    all.find(|e| e.family == family).expect("the piece")
 }
 
 /// A bed and a wall cabinet from the library, and the Categories window open.

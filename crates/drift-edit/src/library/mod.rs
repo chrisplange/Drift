@@ -43,6 +43,7 @@ mod furniture;
 #[cfg(test)]
 mod furniture_legacy;
 pub mod hosted;
+pub mod kinds;
 mod kitchen;
 mod lighting;
 pub mod par;

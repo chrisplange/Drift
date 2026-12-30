@@ -95,10 +95,11 @@ fn a_length_slider_never_reaches_zero() {
     let (end, _) = w(&h);
     assert!(seen.iter().all(|&v| v > 0.0), "{seen:?}");
     assert!((end - start / 2.0).abs() < 1e-6, "stops at 3': {end}");
-    // Again from there: half of that, still above zero.
-    let (_, _) = drag_w(&mut h, 400.0);
+    // The range stays: the knob is at the end of the track, and the value where it was.
+    let from = knob(&h, 0.0);
+    drag_track(&mut h, from, from - egui::vec2(400.0, 0.0));
     let (again, _) = w(&h);
-    assert!((again - start / 4.0).abs() < 1e-6, "{again}");
+    assert!((again - start / 2.0).abs() < 1e-6, "{again}");
 }
 
 /// The field shows what the slider wrote as the drawing shows lengths (feet and inches here),
@@ -120,4 +121,109 @@ fn a_scrubbed_length_is_written_in_the_drawings_units() {
             .find(|n| n.value().as_deref() == Some(expr.as_str()));
         assert!(field.is_some(), "a field shows {expr}");
     }
+}
+
+/// Press W's track at `from`, move to `to` in steps, and let go.
+fn drag_track(h: &mut Harness<'_, DriftApp>, from: Pos2, to: Pos2) {
+    h.hover_at(from);
+    h.run_steps(2);
+    button(h, from, true);
+    h.run_steps(2);
+    for k in 1..=8 {
+        h.hover_at(from + (to - from) * (k as f32 / 8.0));
+        h.run_steps(2);
+    }
+    button(h, to, false);
+    h.run_steps(4);
+}
+
+/// After a drag the knob stays where it was let go, and the middle of the track is still
+/// the value the drag began from: a drag back there brings it back. (The track used to be
+/// made anew around each value let go, the knob back in the middle.)
+#[test]
+fn a_slider_keeps_its_range_after_a_drag() {
+    let Some(mut h) = sideboard() else { return };
+    let (start, _) = w(&h);
+    let middle = knob(&h, 0.5);
+    let left = knob(&h, 0.25);
+    drag_track(&mut h, middle, left);
+    let (shorter, _) = w(&h);
+    assert!((shorter - start * 0.75).abs() < 0.01 * start, "{shorter}");
+    // From where the knob is now to the far side, and back to the middle.
+    let right = knob(&h, 0.75);
+    drag_track(&mut h, left, right);
+    let (longer, _) = w(&h);
+    assert!((longer - start * 1.25).abs() < 0.01 * start, "{longer}");
+    drag_track(&mut h, right, middle);
+    let (back, _) = w(&h);
+    assert!((back - start).abs() < 0.005 * start, "back at 6': {back}");
+    // Each drag is its own undo step.
+    for _ in 0..3 {
+        assert!(h.state_mut().drawing.editor.undo());
+    }
+    assert_eq!(w(&h).0, start);
+}
+
+/// Let go at an end of the track, the range stays: the knob sits at the end, and a
+/// double-click on it brings back the value the range was made around.
+#[test]
+fn a_double_click_on_a_slider_brings_back_the_original_value() {
+    let Some(mut h) = sideboard() else { return };
+    let (start, _) = w(&h);
+    let middle = knob(&h, 0.5);
+    let end = knob(&h, 0.0);
+    drag_track(&mut h, middle, end - egui::vec2(200.0, 0.0));
+    let (half, _) = w(&h);
+    assert!((half - start / 2.0).abs() < 1e-6, "{half}");
+    // (The harness's frames are far apart in time.)
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 5.0);
+    for _ in 0..2 {
+        button(&h, end, true);
+        h.run_steps(2);
+        button(&h, end, false);
+        h.run_steps(2);
+    }
+    h.run_steps(4);
+    assert!((w(&h).0 - start).abs() < 1e-6, "back at 6': {}", w(&h).0);
+    // The range is as it was: the middle of the track is still 6'.
+    let right = knob(&h, 0.75);
+    drag_track(&mut h, middle, right);
+    assert!((w(&h).0 - start * 1.25).abs() < 0.01 * start);
+}
+
+/// A value typed into the field gets a range of its own: the knob is in the middle again,
+/// and a drag from there starts at that value.
+#[test]
+fn a_typed_value_gets_a_slider_range_of_its_own() {
+    let Some(mut h) = sideboard() else { return };
+    let middle = knob(&h, 0.5);
+    let left = knob(&h, 0.25);
+    drag_track(&mut h, middle, left);
+    // 4' is on the old track (3' to 9'), and still a new original.
+    let shown = w(&h).1;
+    let field = h
+        .get_all_by_role(Role::TextInput)
+        .find(|n| n.value().as_deref() == Some(shown.as_str()))
+        .unwrap()
+        .rect()
+        .center();
+    for _ in 0..2 {
+        button(&h, field, true);
+        h.run_steps(2);
+        button(&h, field, false);
+        h.run_steps(2);
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    type_text(&mut h, "4'");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let typed = w(&h).0;
+    assert!((typed - 1219.2).abs() < 1e-9, "{typed}");
+    // 4' is in the middle of 2' to 6': a quarter of the track right is 5'.
+    let right = knob(&h, 0.75);
+    drag_track(&mut h, middle, right);
+    let (end, _) = w(&h);
+    assert!((end - 1524.0).abs() < 0.01 * typed, "{end}");
 }

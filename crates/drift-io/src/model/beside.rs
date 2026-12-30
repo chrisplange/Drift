@@ -11,7 +11,24 @@
 //!
 //! Its coordinates are the drawing's own: x and y as in the plan, z up from its floor.
 
+//!
+//! After those lines the add-on may say more, in lines that are comments to anything else
+//! ([`Extras`]): the orthographic cameras sent as views, and the names of the objects that are
+//! the drawing's own, which the plan has lines for already.
+//!
+//! ```text
+//! # camera: {"at": [4, -9, 1.5], "far": 100, "height": 5.625, "name": "South", "near": 0.1,
+//!            "right": [1, 0, 0], "toward": [0, -1, 0], "up": [0, 0, 1], "width": 10}
+//! # own: ["D01", "Walls"]
+//! ```
+//!
+//! (Each on one line.) A camera's `at` is the middle of its frame; `right` and `up` are the
+//! frame's own and `toward` points from what is seen to the looker, each 1 long; `width`,
+//! `height`, `near` and `far` are its frame and how far it sees, in the file's unit.
+
 use std::path::{Path, PathBuf};
+
+use drift_core::DVec3;
 
 use super::{Model, Turn};
 
@@ -72,6 +89,126 @@ impl Beside {
             }
             _ => Err("its first lines don't say its unit and which way is up".into()),
         })
+    }
+}
+
+/// How a camera's line and the line of the drawing's own objects start.
+const CAMERA: &str = "# camera:";
+const OWN: &str = "# own:";
+const SOURCE: &str = "# source:";
+/// No more cameras than this are taken from a file, nor lines looked at for them.
+const MOST_CAMERAS: usize = 64;
+const MOST_COMMENTS: usize = 4096;
+/// A camera's axes are 1 long and square to each other within this.
+const SQUARE: f64 = 1e-4;
+
+/// An orthographic camera a model file has, as a view of the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileCamera {
+    pub name: String,
+    /// The middle of its frame, in the file's unit and axes.
+    pub at: DVec3,
+    pub right: DVec3,
+    pub up: DVec3,
+    /// From what is seen to whoever looks.
+    pub toward: DVec3,
+    /// Its frame, and how far in front of it it starts and stops seeing, in the file's unit.
+    pub width: f64,
+    pub height: f64,
+    pub near: f64,
+    pub far: f64,
+}
+
+impl FileCamera {
+    /// The turn that has the camera's view as the model's front: across is its right, up is
+    /// its up, and the front is towards it.
+    pub fn turn(&self) -> Turn {
+        Turn::from_axes([self.right, -self.toward, self.up])
+    }
+
+    fn read(line: &str) -> Option<FileCamera> {
+        let said: serde_json::Value = serde_json::from_str(line).ok()?;
+        let number = |key: &str| said.get(key)?.as_f64().filter(|n| n.is_finite());
+        let three = |key: &str| {
+            let v = said.get(key)?.as_array().filter(|v| v.len() == 3)?;
+            let n = |i: usize| v[i].as_f64().filter(|n| n.is_finite());
+            Some(DVec3::new(n(0)?, n(1)?, n(2)?))
+        };
+        let name: String = (said.get("name")?.as_str()?.chars())
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        let camera = FileCamera {
+            name: name.trim().to_owned(),
+            at: three("at")?,
+            right: three("right")?,
+            up: three("up")?,
+            toward: three("toward")?,
+            width: number("width")?,
+            height: number("height")?,
+            near: number("near")?,
+            far: number("far")?,
+        };
+        let (r, u, t) = (camera.right, camera.up, camera.toward);
+        let unit = [r, u, t].iter().all(|v| (v.length() - 1.0).abs() <= SQUARE);
+        // (Right-handed: a mirrored one would draw the model inside out.)
+        let square = r.cross(u).distance(t) <= SQUARE * 2.0;
+        let sized = camera.width > 0.0 && camera.height > 0.0 && camera.far > camera.near;
+        (unit && square && sized && !camera.name.is_empty()).then_some(camera)
+    }
+}
+
+/// What the add-on says of a model besides what it is: see the top of this file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extras {
+    /// The cameras sent as views, each of another name.
+    pub cameras: Vec<FileCamera>,
+    /// The names of the objects that are the drawing's own.
+    pub own: Vec<String>,
+    /// It is a plan's model, in the drawing's own coordinates (its `source` is a drawing, and it
+    /// says which objects are the drawing's own, if only that none is), and not a scene that
+    /// has nothing of Drift's.
+    pub plan: bool,
+}
+
+impl Extras {
+    /// What the file says. Nothing if it isn't the add-on's; a line that can't be read says
+    /// nothing either, as one from a newer add-on may.
+    pub fn said(bytes: &[u8]) -> Extras {
+        let mut extras = Extras::default();
+        if !matches!(Beside::said(bytes), Some(Ok(_))) {
+            return extras;
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let lines = bytes
+            .split(|b| *b == b'\n')
+            .take(MOST_COMMENTS)
+            .take_while(|l| l.starts_with(b"#"));
+        // (A plan's model from before the add-on said which objects are the drawing's own has
+        // nothing to tell them by: all of it is taken for the drawing's.)
+        let (mut of_drawing, mut says_own) = (false, false);
+        for line in lines {
+            let line = String::from_utf8_lossy(line);
+            let line = line.trim();
+            if let Some(said) = line.strip_prefix(SOURCE) {
+                of_drawing = said.trim().to_ascii_lowercase().ends_with(".drift");
+            } else if let Some(said) = line.strip_prefix(CAMERA) {
+                let camera = FileCamera::read(said);
+                let new = camera.filter(|c| extras.cameras.iter().all(|o| o.name != c.name));
+                if extras.cameras.len() < MOST_CAMERAS {
+                    extras.cameras.extend(new);
+                }
+            } else if let Some(said) = line.strip_prefix(OWN) {
+                extras.own = serde_json::from_str(said).unwrap_or_default();
+                says_own = true;
+            }
+        }
+        extras.plan = of_drawing && says_own;
+        extras
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cameras.is_empty() && self.own.is_empty() && !self.plan
     }
 }
 

@@ -2135,7 +2135,9 @@ class Read:
         assert lines[:4] == ["# Drift model 1", "# source: Plan.drift", "# unit: m", "# up: Z"]
         assert lines.pop() == ""
         self.vertices, self.objects, material = [], {}, None
-        for line in lines[4:]:
+        # (After the first lines come those of the cameras sent as views.)
+        self.own = [json.loads(x[len(objs.OWN) :]) for x in lines if x.startswith(objs.OWN)]
+        for line in (x for x in lines[4:] if not x.startswith((objs.CAMERA, objs.OWN))):
             what, _, rest = line.partition(" ")
             if what == "v":
                 self.vertices.append(tuple(float(x) for x in rest.split()))
@@ -2757,6 +2759,118 @@ def scene_sent():
     shutil.rmtree(tmp)
 
 
+def cameras_sent():
+    """An orthographic camera goes as a view, and limits what is sent, each by a tick of its own."""
+    import math
+
+    import bmesh
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    tmp = tempfile.mkdtemp()
+    scene = bpy.context.scene
+    scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
+
+    def box(name, at):
+        mesh = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=2.0)
+        bm.to_mesh(mesh)
+        bm.free()
+        thing = bpy.data.objects.new(name, mesh)
+        thing.location = at
+        scene.collection.objects.link(thing)
+        return thing
+
+    def lens(name, kind):
+        data = bpy.data.cameras.new(name)
+        data.type, data.ortho_scale, data.clip_start, data.clip_end = kind, 10.0, 0.1, 50.0
+        thing = bpy.data.objects.new(name, data)
+        # South of everything, a meter and a half up, looking north.
+        thing.location, thing.rotation_euler = (0.0, -9.0, 1.5), (math.pi / 2.0, 0.0, 0.0)
+        scene.collection.objects.link(thing)
+        return thing
+
+    box("Near", (0.0, 0.0, 1.0))
+    box("Far", (30.0, 0.0, 1.0))
+    south, eye = lens("South", "ORTHO"), lens("Eye", "PERSP")
+    blend = os.path.join(tmp, "House.blend")
+    path = os.path.join(tmp, "House.drift-model.obj")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+
+    def sent():
+        """What is written now: the cameras' lines as they read, and the objects' names."""
+        assert bpy.ops.drift.send_scene() == {"FINISHED"}
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        assert lines[:4] == objs.HEAD.format("House.blend").split("\n")[:4], lines[:4]
+        said = [json.loads(line[len(objs.CAMERA) :]) for line in lines if line.startswith(objs.CAMERA)]
+        return said, [line[2:] for line in lines if line.startswith("o ")]
+
+    # Not ticked, a camera is nothing to the file; nor is one with a lens, ticked or not.
+    eye.drift_camera.view = eye.drift_camera.limit = True
+    assert sent() == ([], ["Far", "Near"])
+    # As a view: where it stands and looks, and its frame as the render's shape has it.
+    south.drift_camera.view = True
+    (said,), names = sent()
+    assert names == ["Far", "Near"], "a view limits nothing"
+    assert said["name"] == "South"
+    for key, want in (
+        ("at", (0.0, -9.0, 1.5)),
+        ("right", (1.0, 0.0, 0.0)),
+        ("up", (0.0, 0.0, 1.0)),
+        ("toward", (0.0, -1.0, 0.0)),
+    ):
+        assert near(said[key], want), (key, said[key])
+    assert near((said["width"], said["height"]), (10.0, 5.625)), said
+    assert near((said["near"], said["far"]), (0.1, 50.0)), said
+    # Shifted, its frame's middle is where it looks; bigger by its own scale; in the scene's units.
+    south.data.shift_x = 0.2
+    assert near(sent()[0][0]["at"], (2.0, -9.0, 1.5)), sent()[0][0]["at"]
+    south.data.shift_x = 0.0
+    south.scale = (2.0, 2.0, 2.0)
+    (said,), _ = sent()
+    assert near((said["width"], said["height"], said["far"]), (20.0, 11.25, 100.0)), said
+    south.scale = (1.0, 1.0, 1.0)
+    scene.unit_settings.scale_length = 0.001
+    (said,), _ = sent()
+    assert near((*said["at"], said["width"]), (0.0, -0.009, 0.0015, 0.01)), said
+    scene.unit_settings.scale_length = 1.0
+    # As a limit: only what it may see, whole. The two ticks are apart.
+    south.drift_camera.limit = True
+    assert [c["name"] for c in sent()[0]] == ["South"] and sent()[1] == ["Near"]
+    south.drift_camera.view = False
+    assert sent() == ([], ["Near"])
+    south.data.clip_end = 5.0
+    try:
+        bpy.ops.drift.send_scene()
+        raise AssertionError("sent with nothing in sight")
+    except RuntimeError as e:
+        assert "nothing is in sight of South" in str(e), e
+    south.data.clip_end = 50.0
+    # Its ticks are with the camera's own properties, and the tab says which cameras count.
+    assert {"Send as a View", "Limit What Is Sent"} <= set(panel(south, "PROPERTIES"))
+    assert "Drift draws orthographic views" in panel(eye, "PROPERTIES")
+    south.drift_camera.view = True
+    shown = drawn(ui.DRIFT_PT_send_scene, [])
+    assert {"Views: South", "Only what South sees"} <= set(shown), shown
+    shutil.rmtree(tmp)
+
+    # With a plan's model it is from where the plan stands, as the model is.
+    f = Following()
+    scene = bpy.context.scene
+    f.root.location.x = 10.0
+    bpy.context.view_layer.update()
+    south = lens("South", "ORTHO")
+    south.drift_camera.view = True
+    bpy.context.view_layer.update()
+    assert model.send(f.root)
+    (line,) = [x for x in Read(model.path_of(f.root)).text.split("\n") if x.startswith(objs.CAMERA)]
+    assert near(json.loads(line[len(objs.CAMERA) :])["at"], (-10.0, -9.0, 1.5)), line
+    shown = panel(f.root, "VIEW_3D")
+    assert "Views: South" in shown, shown
+    shutil.rmtree(f.dir)
+
+
 def by_its_drawing():
     """A drawing stands for the files Drift keeps beside it: picked, dropped, or relinked to."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -2975,6 +3089,7 @@ def everything():
         sent_on_saving()
         by_its_drawing()
         scene_sent()
+        cameras_sent()
     finally:
         drift_profiles.unregister()
     opened_from_drift()

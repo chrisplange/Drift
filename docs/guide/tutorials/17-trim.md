@@ -77,14 +77,20 @@ Trim that is too wide for a bend can't be made: Drift says so, and that segment 
 With **Select** (**S**), click a line of the trim. That picks the run you clicked; **Shift**+click
 adds another, and a double-click picks the whole trim.
 
-A trim whose path was drawn for it has handles on it:
+Picked trim has handles on it:
 
 - **A corner** goes where you drag it.
 - **An end** makes a level or plumb run longer or shorter.
 - **The middle of a run** moves the run sideways; the runs beside it follow. Dragging the picked run
   by any of its lines does the same.
+- **The middle of an arc** bends it more or less between its ends. An arch that runs smoothly out of
+  its jambs is raised instead, and stays smooth.
 
-The edge you take hold of is the one that lands on what you snap to. To move the whole trim,
+The edge you take hold of is the one that lands on what you snap to. Trim that
+follows lines already in the drawing moves those lines. Along something that can't move by itself,
+such as a wall's face or a line on a locked layer, dragging a run sets the **Reveal** instead.
+
+To move the whole trim,
 double-click it and drag a line. **Delete** takes out only the picked run: the rest stays trim.
 
 To bring a run, or an end, flush with something else, use **Align** (**Shift+A**): click the edge

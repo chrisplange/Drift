@@ -3233,7 +3233,7 @@ impl DriftApp {
             .and_then(|p| ed.trim_handle_at(p.raw, tolerance));
         let empty = crate::theme::canvas(dark);
         for h in &handles {
-            let lit = over == Some(*h);
+            let lit = over.as_ref() == Some(h);
             let stroke = egui::Stroke::new(1.5, colors.window);
             let fill = if lit { colors.window } else { empty };
             let c = map.to_screen(h.at);

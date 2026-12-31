@@ -1,7 +1,7 @@
 //! Handles of a picked sweep: on the trim, and what a drag of each does; and trim lined up by
 //! the Align tool.
 
-use drift_core::{Bounds, EntityKind};
+use drift_core::{Bounds, Side};
 use drift_geom::SnapOptions;
 
 use super::*;
@@ -183,7 +183,7 @@ fn an_outer_corner_lands_where_it_is_dragged() {
 }
 
 #[test]
-fn a_free_corner_is_dragged_by_its_path_and_escape_puts_it_back() {
+fn a_free_corner_lands_by_either_edge_and_escape_puts_it_back() {
     let mut ed = Editor::default();
     ed.prefs.auto_relations = false;
     let id = drawn(
@@ -191,12 +191,35 @@ fn a_free_corner_is_dragged_by_its_path_and_escape_puts_it_back() {
         Starter::Casing,
         &[v(0., 0.), v(300., 900.), v(900., 1000.)],
     );
-    // Its runs turn as the corner goes: only the path's own point is sure to land.
     let corners: Vec<_> = (ed.trim_handles(TOL).into_iter())
         .filter(|h| h.spot == TrimSpot::Corner)
         .collect();
-    assert_eq!(corners.len(), 1);
+    assert_eq!(corners.len(), 2);
     close(corners[0].at, v(300., 900.));
+    // Its runs turn as the corner goes; the outer one still lands just where it is taken.
+    for by in [v(-90.0, 120.0), v(200.0, 60.0), v(0.0, -300.0)] {
+        let to = corners[1].at + by;
+        drag(&mut ed, corners[1].at, to);
+        let now = ed.trim_handles(TOL);
+        assert!(
+            now.iter().any(|h| h.at.distance(to) < 1e-6),
+            "{to}: {now:?}"
+        );
+        up_to_date(&ed);
+        ed.undo();
+    }
+    // An outer end too.
+    let end = (ed.trim_handles(TOL).into_iter())
+        .find(|h| h.spot == TrimSpot::End && matches!(h.how, TrimMove::Corner { .. }))
+        .unwrap();
+    let to = end.at + v(-70.0, -110.0);
+    drag(&mut ed, end.at, to);
+    let now = ed.trim_handles(TOL);
+    assert!(
+        now.iter().any(|h| h.at.distance(to) < 1e-6),
+        "{to}: {now:?}"
+    );
+    ed.undo();
     let was = ed.doc.clone();
     let mut tool = ToolKind::Select.create();
     let at = corners[0].at;
@@ -217,17 +240,244 @@ fn a_free_corner_is_dragged_by_its_path_and_escape_puts_it_back() {
     close(on(s.source[0]), v(350.0, 970.0));
 }
 
-#[test]
-fn along_a_path_that_is_there_it_has_no_handles() {
-    let mut ed = Editor::default();
-    let id = casing(&mut ed);
-    let mut s = ed.doc.sweep(id).unwrap().clone();
-    s.own_path = false;
+/// `s` as if it followed a path that was there.
+fn not_its_own(ed: &mut Editor, id: SweepId) {
+    let s = Sweep {
+        own_path: false,
+        ..ed.doc.sweep(id).unwrap().clone()
+    };
     ed.doc.begin();
     ed.doc.set_sweep(id, s).unwrap();
     ed.commit("Not its own");
     ed.selection = ed.sweep_pick_set(id);
-    assert!(ed.trim_handles(TOL).is_empty());
+}
+
+fn outer_leg(ed: &Editor) -> TrimHandle {
+    let legs = ed.trim_handles(TOL).into_iter();
+    legs.filter(|h| h.spot == TrimSpot::Leg)
+        .min_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .unwrap()
+}
+
+#[test]
+fn along_a_path_that_is_there_the_path_goes_with_it() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let n = ed.trim_handles(TOL).len();
+    not_its_own(&mut ed, id);
+    assert_eq!(ed.trim_handles(TOL).len(), n);
+    let was = bounds(&ed, id);
+    let path = ed.doc.sweep(id).unwrap().source.clone();
+    let from = outer_leg(&ed).at;
+    drag(&mut ed, from, from + v(-150.0, 30.0));
+    close(bounds(&ed, id).min, was.min - v(150.0, 0.0));
+    assert!((ed.doc.shape(path[0]).unwrap().bounds().min.x + 150.0).abs() < 1e-6);
+    // By a line of one run, and by one with all of it picked.
+    ed.selection = ed
+        .trim_run_set(ed.sweep_curves(id).into_iter().next().unwrap())
+        .unwrap();
+    let from = v(bounds(&ed, id).min.x, 700.0);
+    ed.selection.clear();
+    drag(&mut ed, from, from + v(50.0, 0.0));
+    close(bounds(&ed, id).min, was.min - v(100.0, 0.0));
+    ed.selection = ed.sweep_pick_set(id);
+    let now = bounds(&ed, id);
+    let from = v(now.min.x, 700.0);
+    drag(&mut ed, from, from + v(40.0, 60.0));
+    close(bounds(&ed, id).min, now.min + v(40.0, 60.0));
+    close(bounds(&ed, id).max, now.max + v(40.0, 60.0));
+}
+
+#[test]
+fn along_what_cannot_move_a_drag_sets_the_reveal() {
+    for flip in [false, true] {
+        for side in [Side::Left, Side::Right] {
+            for start in [0.0, -65.0] {
+                let mut ed = Editor::default();
+                let id = casing(&mut ed);
+                not_its_own(&mut ed, id);
+                ed.edit_sweeps(&[id], "Way", |s| {
+                    (s.flip, s.side) = (flip, side);
+                    s.reveal = drift_core::Amount::new(start);
+                })
+                .unwrap();
+                // The path goes to a layer of its own, locked.
+                let path = ed.doc.sweep(id).unwrap().source.clone();
+                ed.doc.begin();
+                let layer = ed.doc.add_layer(drift_core::Layer {
+                    locked: true,
+                    ..drift_core::Layer::new("Openings")
+                });
+                for c in &path {
+                    ed.doc.set_entity_layer(*c, layer).unwrap();
+                }
+                ed.commit("Lock");
+                ed.selection = ed.sweep_pick_set(id);
+                let was: Vec<_> = path.iter().map(|c| ed.doc.shape(*c)).collect();
+                let all = ed.trim_handles(TOL);
+                assert!(!all.is_empty() && all.iter().all(|h| h.spot == TrimSpot::Leg));
+                let before = bounds(&ed, id);
+                let from = outer_leg(&ed).at;
+                let steps = ed.history.recorded();
+                drag(&mut ed, from, from + v(-12.0, 5.0));
+                assert_eq!(ed.history.recorded(), steps + 1);
+                close(bounds(&ed, id).min, v(before.min.x - 12.0, before.min.y));
+                let reveal = ed.doc.sweep(id).unwrap().reveal.value;
+                let out = if side == Side::Left { 12.0 } else { -12.0 };
+                assert!((reveal - start - out).abs() < 1e-6, "{reveal}");
+                let now: Vec<_> = path.iter().map(|c| ed.doc.shape(*c)).collect();
+                assert_eq!(now, was);
+                ed.undo();
+                close(bounds(&ed, id).min, before.min);
+            }
+        }
+    }
+}
+
+/// Casing along the arc from `a` through `m` to `b`, after a jamb up to `a` from `foot`.
+fn arched(ed: &mut Editor, foot: DVec2, a: DVec2, m: DVec2, b: DVec2, end: DVec2) -> SweepId {
+    ed.choose_trim_profile(TrimProfile::Starter(Starter::Casing));
+    let mut tool = ToolKind::Sweep.create();
+    let mut click = |ed: &mut Editor, at: DVec2| {
+        tool.handle(Input::Hover(Pointer::new(at, TOL)), ed);
+        tool.handle(
+            Input::Click(Pointer::new(at, TOL), Modifiers::default()),
+            ed,
+        );
+    };
+    click(ed, foot);
+    click(ed, a);
+    ed.prefs.sweep.arc = true;
+    click(ed, b);
+    click(ed, m);
+    ed.prefs.sweep.arc = false;
+    click(ed, end);
+    tool.handle(Input::Finish, ed);
+    let id = ed.doc.sweeps().last().unwrap().0;
+    ed.selection = ed.sweep_pick_set(id);
+    id
+}
+
+fn top_leg(ed: &Editor) -> TrimHandle {
+    let legs = ed.trim_handles(TOL).into_iter();
+    legs.filter(|h| h.spot == TrimSpot::Leg)
+        .max_by(|a, b| a.at.y.total_cmp(&b.at.y))
+        .unwrap()
+}
+
+#[test]
+fn the_middle_of_an_arc_bends_it_between_its_ends() {
+    for by in [70.0, -60.0, 700.0] {
+        let mut ed = Editor::default();
+        ed.prefs.auto_relations = false;
+        let id = arched(
+            &mut ed,
+            v(0., 0.),
+            v(0., 2000.),
+            v(500., 2150.),
+            v(1000., 2000.),
+            v(1000., 0.),
+        );
+        let path = ed.doc.sweep(id).unwrap().source.clone();
+        let jambs = |ed: &Editor| [0, 2].map(|k| ed.doc.shape(path[k]));
+        let (was, sides) = (bounds(&ed, id), jambs(&ed));
+        let top = top_leg(&ed);
+        assert_eq!(top.how, TrimMove::Bend);
+        close(top.at, v(500.0, was.max.y));
+        drag(&mut ed, top.at, top.at + v(40.0, by));
+        assert!((bounds(&ed, id).max.y - was.max.y - by).abs() < 1e-5);
+        assert_eq!(jambs(&ed), sides, "its ends stay");
+        up_to_date(&ed);
+    }
+    // Never through flat to the other side.
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    let (a, m, b) = (v(0., 2000.), v(500., 2150.), v(1000., 2000.));
+    let id = arched(&mut ed, v(0., 0.), a, m, b, v(1000., 0.));
+    let at = top_leg(&ed).at;
+    drag(&mut ed, at, at - v(0.0, 500.0));
+    let arc = ed.doc.shape(ed.doc.sweep(id).unwrap().source[1]).unwrap();
+    assert!(arc.bounds().max.y > 2000.0);
+}
+
+#[test]
+fn a_round_arch_is_raised_off_its_jambs_and_stays_smooth() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    let (a, m, b) = (v(0., 2000.), v(500., 2500.), v(1000., 2000.));
+    let id = arched(&mut ed, v(0., 0.), a, m, b, v(1000., 0.));
+    let was = bounds(&ed, id);
+    let top = top_leg(&ed);
+    assert_eq!(top.how, TrimMove::Along);
+    drag(&mut ed, top.at, top.at + v(30.0, 120.0));
+    close(bounds(&ed, id).max, was.max + v(0.0, 120.0));
+    close(bounds(&ed, id).min, was.min);
+}
+
+#[test]
+fn trim_round_a_circle_is_sized_by_its_handle_and_its_line() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    ed.doc.begin();
+    let c = ed.doc.add_point(v(3000., 0.));
+    let circle = ed.doc.add_circle(c, 300.0).unwrap();
+    let s = ed
+        .doc
+        .add_sweep(Sweep::new(vec![circle], Side::Left, profile))
+        .unwrap();
+    drift_geom::sweeps::regenerate(&mut ed.doc);
+    ed.commit("Round window");
+    ed.selection = ed.sweep_pick_set(s);
+    let radius = |ed: &Editor| drift_solver::radius_of(&ed.doc, circle).unwrap();
+    let h = ed.trim_handles(TOL).pop().unwrap();
+    drag(&mut ed, h.at, h.at + v(25.0, 9.0));
+    assert!((radius(&ed) - 325.0).abs() < 1e-6, "{}", radius(&ed));
+    let top = v(3000.0, bounds(&ed, s).max.y);
+    drag(&mut ed, top, top + v(0.0, 25.0));
+    assert!((radius(&ed) - 350.0).abs() < 1e-6, "{}", radius(&ed));
+}
+
+#[test]
+fn along_a_walls_face_it_sets_the_reveal_and_the_wall_stays() {
+    let mut ed = Editor::default();
+    let mut tool = ToolKind::Wall.create();
+    for at in [v(0., 0.), v(3000., 0.)] {
+        tool.handle(Input::Hover(Pointer::new(at, TOL)), &mut ed);
+        tool.handle(
+            Input::Click(Pointer::new(at, TOL), Modifiers::default()),
+            &mut ed,
+        );
+    }
+    tool.handle(Input::Finish, &mut ed);
+    let top = ed.doc.iter().filter(|(id, _)| ed.is_made(*id));
+    let shapes = top.filter_map(|(id, _)| match ed.doc.shape(id)? {
+        Shape::Line { a, b } if a.y == b.y => Some((id, a.y)),
+        _ => None,
+    });
+    let face = shapes.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+    ed.doc.begin();
+    let stock = crate::trim_profiles::Starter::Baseboard.block(true);
+    let profile = ed.doc.add_block(stock);
+    let s = ed
+        .doc
+        .add_sweep(Sweep::new(vec![face], Side::Left, profile))
+        .unwrap();
+    drift_geom::sweeps::regenerate(&mut ed.doc);
+    ed.commit("Trim");
+    ed.selection = ed.sweep_pick_set(s);
+    let (wall, was) = (ed.doc.shape(face), bounds(&ed, s));
+    let h = ed.trim_handles(TOL).pop().unwrap();
+    assert!(matches!(h.how, TrimMove::Reveal { .. }));
+    let up = if was.center().y > wall.unwrap().bounds().max.y {
+        20.0
+    } else {
+        -20.0
+    };
+    drag(&mut ed, h.at, h.at + v(3.0, up));
+    assert_eq!(ed.doc.shape(face), wall);
+    close(bounds(&ed, s).min, was.min + v(0.0, up));
+    assert!((ed.doc.sweep(s).unwrap().reveal.value - 20.0).abs() < 1e-6);
 }
 
 // ----- Align ---------------------------------------------------------------------------------

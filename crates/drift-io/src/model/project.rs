@@ -11,9 +11,10 @@ use drift_core::{CurveOrigin, DVec2, DVec3, Shape};
 
 use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
 use super::edges::{Sharp, circled, sharp};
+use super::holes::{covered, repeated};
 use super::lines::{Ellipse, Ink, Linework, broken, joined, less};
 use super::mesh::Mesh;
-use super::parts::Solids;
+use super::solids::Solids;
 
 /// Faces that meet at more than this are an edge (the cosine of 31°, so the sides of a
 /// twelve-sided prism, at 30°, aren't whatever the file's rounding): under it they are facets
@@ -167,6 +168,7 @@ pub fn draw_solids(
             jogged(&loops, &cuts, size, &mut out.open_of)
         }
     };
+    out.open_of = out.open_of.iter().map(|s| solids.part(*s)).collect();
     out.open_cut = !out.open_of.is_empty();
     for (a, b, circle) in loops.iter().flat_map(|l| &l.sides) {
         work.cut(*a, *b, circle.as_ref());
@@ -188,15 +190,27 @@ pub fn draw_solids(
                 _ => work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT),
             }
             if !parts.is_empty() {
-                work.part_of(*a, *b, on, &[l.solid]);
+                work.part_of(*a, *b, on, &[solids.part(l.solid)]);
             }
         }
     }
+    let mut solid = Vec::new();
     for own in loops.chunk_by(|a, b| a.solid == b.solid) {
         for (piece, material) in pieces(own, size) {
             out.cut.push(piece);
             out.cut_of.push(material);
+            solid.push(own[0].solid);
         }
+    }
+    let twice = repeated(&out.cut, size);
+    for i in (0..twice.len()).rev().filter(|i| twice[*i]) {
+        out.cut.remove(i);
+        out.cut_of.remove(i);
+        solid.remove(i);
+    }
+    for (of, piece) in covered(&out.cut, &solid, size) {
+        out.cut.push(piece);
+        out.cut_of.push(out.cut_of[of]);
     }
     for Owned { a, b, on, parts } in owned {
         work.part_of(a, b, on, &parts);
@@ -273,8 +287,7 @@ impl Look<'_> {
         } = *self;
         let section = cut.map(|s| section(mesh, solids, camera, s.depth, size));
         let mesh = section.as_ref().map_or(mesh, |s| &s.kept);
-        let outlines = section.iter().flat_map(|s| s.outlines.values());
-        let capped: Vec<Outline> = outlines.map(|sides| Outline::new(sides)).collect();
+        let capped = section.as_ref().map(|s| Outline::new(&s.outline));
         let normals = normals(mesh, size);
         let (edges, circles, sharp) = edges(mesh, &normals, camera, size, section.as_ref());
         let ellipses: Vec<Option<usize>> = circles
@@ -330,7 +343,7 @@ impl Look<'_> {
                 // the outline it is the outline.
                 let behind = depth.0.min(depth.1) < cut.depth - size * 1e-6;
                 let clear = if behind { 0.0 } else { size * 1e-6 };
-                for outline in &capped {
+                if let Some(outline) = &capped {
                     outline.hides(p, q, clear, &mut near);
                 }
             }
@@ -1100,8 +1113,9 @@ struct Section {
     from: Vec<u32>,
     /// Which of its vertices are on the cut.
     on: Vec<bool>,
-    /// The outline of each solid as straight pieces.
-    outlines: BTreeMap<u32, Vec<(DVec2, DVec2)>>,
+    /// The outlines of the solids as straight pieces, and which solid each is of: one's after
+    /// another's.
+    outline: Vec<(DVec2, DVec2, u32)>,
     /// One solid's after another's.
     loops: Vec<Loop>,
     /// The solids with an outline that doesn't close.
@@ -1180,10 +1194,9 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
     }
     on.resize(kept.vertices.len(), true);
     let flat = |i: u32| camera.flat(kept.vertices[i as usize]);
-    let mut outlines: BTreeMap<u32, Vec<(DVec2, DVec2)>> = BTreeMap::new();
+    let mut outline = Vec::new();
     for ((solid, a), to) in &next {
-        let outline = outlines.entry(*solid).or_default();
-        outline.extend(to.iter().map(|(b, _)| (flat(*a), flat(*b))));
+        outline.extend(to.iter().map(|(b, _)| (flat(*a), flat(*b), *solid)));
     }
     let mut open = BTreeSet::new();
     let mut loops = Vec::new();
@@ -1218,7 +1231,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
         kept,
         from: from_triangle,
         on,
-        outlines,
+        outline,
         loops,
         open,
     }
@@ -1269,9 +1282,9 @@ fn outlined(mut points: Vec<DVec3>, size: f64) -> CutLoop {
         .collect()
 }
 
-/// What a section cuts, by its outline's sides in rows up the view.
+/// What a section cuts, by the sides of the solids' outlines in rows up the view.
 struct Outline<'a> {
-    sides: &'a [(DVec2, DVec2)],
+    sides: &'a [(DVec2, DVec2, u32)],
     rows: Vec<Vec<u32>>,
     /// Its box.
     low: DVec2,
@@ -1280,8 +1293,8 @@ struct Outline<'a> {
 }
 
 impl<'a> Outline<'a> {
-    fn new(sides: &'a [(DVec2, DVec2)]) -> Self {
-        let (low, high) = sides.iter().flat_map(|(a, b)| [*a, *b]).fold(
+    fn new(sides: &'a [(DVec2, DVec2, u32)]) -> Self {
+        let (low, high) = sides.iter().flat_map(|(a, b, _)| [*a, *b]).fold(
             (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)),
             |(lo, hi), p| (lo.min(p), hi.max(p)),
         );
@@ -1293,7 +1306,7 @@ impl<'a> Outline<'a> {
             high,
             row: ((high.y - low.y) / count as f64).max(f64::MIN_POSITIVE),
         };
-        for (i, (a, b)) in sides.iter().enumerate() {
+        for (i, (a, b, _)) in sides.iter().enumerate() {
             for row in outline.at(a.y.min(b.y))..=outline.at(a.y.max(b.y)) {
                 outline.rows[row].push(i as u32);
             }
@@ -1305,8 +1318,8 @@ impl<'a> Outline<'a> {
         (((y - self.low.y) / self.row).max(0.0) as usize).min(self.rows.len() - 1)
     }
 
-    /// The parts of the edge from `p` to `q`, behind the cut, that the cut solid is before:
-    /// those more than `clear` inside its outline.
+    /// The parts of the edge from `p` to `q`, behind the cut, that a cut solid is before: those
+    /// more than `clear` inside its outline.
     fn hides(&self, p: DVec2, q: DVec2, clear: f64, out: &mut Vec<(f64, f64)>) {
         if p.min(q).cmpgt(self.high).any() || p.max(q).cmplt(self.low).any() {
             return;
@@ -1318,7 +1331,7 @@ impl<'a> Outline<'a> {
             .iter()
             .flatten()
         {
-            let (a, b) = self.sides[*side as usize];
+            let (a, b, _) = self.sides[*side as usize];
             if a.x.max(b.x) < left || a.x.min(b.x) > right {
                 continue;
             }
@@ -1336,20 +1349,23 @@ impl<'a> Outline<'a> {
         at.sort_by(f64::total_cmp);
         for w in at.windows(2) {
             let middle = p + d * ((w[0] + w[1]) * 0.5);
-            let beside = || {
-                let sides = self.rows[self.at(middle.y)].iter();
-                sides.map(|i| self.sides[*i as usize])
-            };
-            let along = |(a, b): (DVec2, DVec2)| {
+            let along = |(a, b, _): (DVec2, DVec2, u32)| {
                 let e = b - a;
                 let t = ((middle - a).dot(e) / e.length_squared().max(f64::MIN_POSITIVE))
                     .clamp(0.0, 1.0);
                 middle.distance(a + e * t) <= clear
             };
-            if w[1] - w[0] > 1e-9
-                && inside(middle, beside())
-                && !(clear > 0.0 && beside().any(along))
-            {
+            // (Each row has them one solid's after another's, as they are.)
+            let mut solids = self.rows[self.at(middle.y)]
+                .chunk_by(|a, b| self.sides[*a as usize].2 == self.sides[*b as usize].2);
+            let mut before = || {
+                solids.any(|own| {
+                    let own = own.iter().map(|i| self.sides[*i as usize]);
+                    inside(middle, own.clone().map(|(a, b, _)| (a, b)))
+                        && !(clear > 0.0 && own.into_iter().any(along))
+                })
+            };
+            if w[1] - w[0] > 1e-9 && before() {
                 out.push((w[0], w[1]));
             }
         }
@@ -1357,7 +1373,7 @@ impl<'a> Outline<'a> {
 }
 
 /// Whether `p` is within an outline: an odd number of its sides are to the right.
-fn inside(p: DVec2, outline: impl Iterator<Item = (DVec2, DVec2)>) -> bool {
+pub(super) fn inside(p: DVec2, outline: impl Iterator<Item = (DVec2, DVec2)>) -> bool {
     outline
         .filter(|(a, b)| {
             (a.y > p.y) != (b.y > p.y) && a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) > p.x
@@ -1368,7 +1384,7 @@ fn inside(p: DVec2, outline: impl Iterator<Item = (DVec2, DVec2)>) -> bool {
 }
 
 /// A piece of what is cut: its outer loop and the holes in it.
-type Piece = Vec<Vec<Shape>>;
+pub(super) type Piece = Vec<Vec<Shape>>;
 
 /// One solid's loops as shapes, gathered into pieces, each with the material most of its
 /// outline is of (a solid may have faces of several, as a painted wall does).

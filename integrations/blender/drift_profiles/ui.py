@@ -85,7 +85,7 @@ def moving():
     """Whether something is being moved, turned or scaled just now: what is under it is best
     left alone until that is done."""
     return any(
-        op.bl_idname.startswith("TRANSFORM_OT")
+        op.bl_idname.startswith(("TRANSFORM_OT", "DRIFT_OT_drag"))
         for w in bpy.context.window_manager.windows
         for op in getattr(w, "modal_operators", ())
     )
@@ -713,18 +713,19 @@ class DRIFT_OT_move_storey(bpy.types.Operator):
 
 
 def sent_from(context):
-    """The plan whose model is sent from here: the active object's, or, with a camera active, the
-    only one of the scene (a camera is of no plan, but it is sent with one)."""
+    """The plans whose models are sent from here: the active object's, or, with a camera active, those of
+    the scene (a camera is of no plan, but it is sent with each)."""
     thing = context.active_object
     root = plan.root_of(thing)
-    if root is not None or thing is None or thing.type != "CAMERA":
-        return root
-    there = [r for r in source.local(plan.roots()) if context.scene in r.users_scene]
-    return there[0] if len(there) == 1 else None
+    if root is not None:
+        return [root]
+    if thing is None or thing.type != "CAMERA":
+        return []
+    return [r for r in local_plans() if context.scene in r.users_scene]
 
 
 class DRIFT_OT_send_model(bpy.types.Operator):
-    """Write the plan's model beside the drawing now, for Drift to draw sections and elevations from"""
+    """Write the plan's model beside the drawing now, for Drift to draw views of"""
 
     bl_idname = "drift.send_model"
     bl_label = "Send Model to Drift"
@@ -732,20 +733,25 @@ class DRIFT_OT_send_model(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return sent_from(context) is not None
+        return bool(sent_from(context))
 
     def execute(self, context):
-        root = sent_from(context)
-        sent, text = model.try_to_send(root)
-        if not sent:
-            text = text or model.unsent(root)
-            set_status(text)
-            self.report({"ERROR"}, text)
-            return {"CANCELLED"}
-        text = text or model.up_to_date(root)
+        roots = sent_from(context)
+        # (Of several, those that are sent.)
+        if len(roots) > 1:
+            roots = [r for r in roots if r.drift_plan_settings.send_model]
+            if not roots:
+                self.report({"ERROR"}, "Tick the plans to send first")
+                return {"CANCELLED"}
+        said, failed = [], False
+        for root in roots:
+            sent, text = model.try_to_send(root)
+            failed |= not sent
+            said.append(text or (model.up_to_date(root) if sent else model.unsent(root)))
+        text = ", ".join(said)
         set_status(text)
-        self.report({"INFO"}, text)
-        return {"FINISHED"}
+        self.report({"ERROR" if failed else "INFO"}, text)
+        return {"CANCELLED"} if failed else {"FINISHED"}
 
 
 def send_scene_and_say(operator, scene):
@@ -1011,21 +1017,46 @@ class DRIFT_PT_send(PlanPanel, bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return sent_from(context) is not None
+        return bool(sent_from(context))
 
     def draw_header(self, context):
-        root = sent_from(context)
-        self.layout.prop(root.drift_plan_settings, "send_model", text="")
+        roots = sent_from(context)
+        if len(roots) == 1:
+            self.layout.prop(roots[0].drift_plan_settings, "send_model", text="")
 
     def draw(self, context):
-        layout, root = self.layout, sent_from(context)
-        settings = root.drift_plan_settings
+        layout, roots = self.layout, sent_from(context)
         column = layout.column()
-        column.active = settings.send_model
+        column.active = any(r.drift_plan_settings.send_model for r in roots)
         column.label(text="With each save of the .blend")
-        column.prop(settings, "around")
-        draw_cameras(layout, source.scene_of(root, context.scene))
+        if len(roots) == 1:
+            column.prop(roots[0].drift_plan_settings, "around")
+        else:
+            for root in roots:
+                layout.prop(root.drift_plan_settings, "send_model", text=root.name)
+        draw_cameras(layout, source.scene_of(roots[0], context.scene))
         layout.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
+
+
+def draw_state(layout, context, obj):
+    """Whether a camera's view in Drift moves with it, and what that waits for."""
+    if not obj.drift_camera.view:
+        return
+    roots = sent_from(context)
+    if not roots:
+        layout.label(text="Goes with Send Scene to Drift, on saving")
+        return
+    on = [r for r in roots if r.drift_plan_settings.send_model]
+    if not on:
+        layout.label(text="Not sent: Send Model to Drift is off", icon="ERROR")
+        if len(roots) == 1:
+            layout.prop(roots[0].drift_plan_settings, "send_model")
+    elif not any(model.is_told(r) for r in on):
+        layout.label(text="Send it once: then its view follows", icon="INFO")
+    else:
+        layout.label(text="Its view follows it, where Drift", icon="CHECKMARK")
+        layout.label(text="updates views from Blender by itself", icon="BLANK1")
+    layout.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
 
 
 class DRIFT_PT_send_scene(DriftTab, bpy.types.Panel):
@@ -1080,7 +1111,7 @@ class DRIFT_PT_object(bpy.types.Panel):
     def draw(self, context):
         obj = context.object
         if obj.type == "CAMERA":
-            self.draw_camera(self.layout, obj)
+            self.draw_camera(self.layout, obj, context)
         elif plan.is_walls(obj):
             self.draw_walls(self.layout, obj)
         elif plan.is_copy(obj):
@@ -1088,7 +1119,7 @@ class DRIFT_PT_object(bpy.types.Panel):
         else:
             self.draw_opening(self.layout, obj)
 
-    def draw_camera(self, layout, obj):
+    def draw_camera(self, layout, obj, context):
         if not model.is_ortho(obj):
             layout.label(text="Drift draws orthographic views", icon="INFO")
             layout.prop(obj.data, "type")
@@ -1101,8 +1132,9 @@ class DRIFT_PT_object(bpy.types.Panel):
             column.prop(obj.drift_camera, "width")
             column.prop(obj.drift_camera, "height")
             column.prop(obj.drift_camera, "shift")
-            layout.label(text="Drag its handles in the 3D view to fit it")
-        layout.label(text="Goes with Send Model and Send Scene to Drift")
+            layout.operator(frames.DRIFT_OT_fit_frame.bl_idname, icon="FULLSCREEN_EXIT")
+            layout.label(text="Or drag its handles in the 3D view")
+        draw_state(layout, context, obj)
 
     def draw_walls(self, layout, obj):
         own = obj.drift_walls_settings
@@ -1147,7 +1179,10 @@ PANELS = (
 
 
 def tell_moved():
-    """Have the views of cameras in Drift move with them: also while one is being dragged."""
+    """Have the views of cameras in Drift move with them: also while one is being dragged. (Not while
+    an animation plays: a file for each of its frames would be of no use.)"""
+    if any(w.screen.is_animation_playing for w in bpy.context.window_manager.windows):
+        return
     for root in local_plans():
         try:
             model.tell_moved(root)

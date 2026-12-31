@@ -725,6 +725,13 @@ fn a_view_moves_with_its_camera_as_one_step() {
         let all = doc.models().filter(|(_, m)| m.camera.is_empty());
         all.map(|(_, m)| m.clone()).collect::<Vec<_>>()
     };
+    // What came from Blender isn't sent back as the plan's own lines: it would be loaded there each
+    // time a camera moves.
+    let link = |h: &Harness<'_, DriftApp>| {
+        let file = drift_io::blender_link::link_file(&h.state().drawing.editor.doc, "House.drift");
+        file.curves
+    };
+    let plan = link(&h);
     // Not by itself: it is as it was sent, and nothing more is offered.
     comes(&mut h, &path, &furnished(1.0), 1);
     h.get_by_label("Update views").click();
@@ -740,6 +747,7 @@ fn a_view_moves_with_its_camera_as_one_step() {
         moves(&mut h, &path, x, 3 + k as u64);
         assert_eq!(wide(&h), ((3.0 + x) * 1000.0).round(), "at {x}");
         assert_eq!(others(&h), rest);
+        assert_eq!(link(&h), plan, "at {x}");
         assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
     }
     assert!(h.state_mut().drawing.editor.undo());

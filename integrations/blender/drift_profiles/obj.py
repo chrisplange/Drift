@@ -279,7 +279,7 @@ def cameras_in(path):
             if not line.startswith("#"):
                 break
             if line.startswith(CAMERA):
-                lines.append(line)
+                lines.append(line.rstrip("\r\n") + "\n")
     return lines
 
 

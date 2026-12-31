@@ -29,8 +29,8 @@ the camera's own for Drift.
 
 **While a camera moves** its view in Drift moves too, without the model being sent again: a plan that is sent
 says where its cameras are now in a small file beside the model's (``Plan.drift-cameras``: the model
-file's own lines of them), until the model is sent next, which has them. What limiting cameras let through
-is only worked out with the model, so once one of those has moved that waits.
+file's own lines of them), until the model is sent next, which has them. What a limiting camera lets
+through is only worked out with the model: until then its view is of what went last.
 
 **Names.** An object has its own. What a block copy, a door or a window shows has that of the copy, and
 where that is a model of the user's, the object's in it too (``D01 Handle``), as each of them is cut by
@@ -39,6 +39,7 @@ itself in Drift. Things strewn by an object are one with that object's name and 
 
 import contextlib
 import os
+import time
 import traceback
 
 import bpy
@@ -58,9 +59,10 @@ IN_VIEW_AND_RENDER = {
 # What each plan's last failure was, to say it once.
 _said = {}
 
-# The cameras' lines as Drift was last told of them, by plan, and those of the limiting ones as
-# they were when the model was sent.
-_told, _limits = {}, {}
+# The cameras' lines as Drift was last told of them, by plan; and the names of each scene's cameras.
+_told, _cameras = {}, {}
+# How long those names are gone by (seconds): a camera can come into a scene unseen.
+LOOK_AGAIN = 1.0
 
 
 class ModelError(ValueError):
@@ -86,12 +88,8 @@ def send(root):
         plan.stem(link) + ".drift", shapes(root), scene, root, storeys.scale_of(root)
     )
     changed = obj.save(path_of(root), text)
-    try:
-        os.remove(moved_path(root))
-    except OSError:
-        pass  # (There is none, most often; and Drift passes over one older than the model.)
+    stop_telling(root)
     _told[root[plan.PLAN]] = obj.cameras_in(path_of(root))
-    _limits[root[plan.PLAN]] = limit_lines(cameras_of(scene, root, storeys.scale_of(root))[1])
     return changed
 
 
@@ -100,34 +98,67 @@ def moved_path(root):
     return path_of(root)[: -len(obj.EXTENSION)] + obj.MOVED
 
 
-def limit_lines(limits):
-    return [obj.camera_line(c, c["name"]) for c in limits]
-
-
 def tell_moved(root):
     """Tell Drift where the cameras are, if that isn't as it was told last. Only of a plan that is
     sent, and was. Returns whether it was told. Raises OSError."""
+    key = root[plan.PLAN]
     if not root.drift_plan_settings.send_model:
+        if _told.pop(key, None) is not None:
+            stop_telling(root)
         return False
-    scene, key = source.scene_of(root, bpy.context.scene), root[plan.PLAN]
-    views, limits = cameras_of(scene, root, storeys.scale_of(root))
     if key not in _told:
-        if not views:
-            return False
         try:
-            _told[key] = obj.cameras_in(path_of(root))
+            _told[key] = last_told(root)
         except FileNotFoundError:
             return False
-        _limits[key] = limit_lines(limits)
+    scene = source.scene_of(root, bpy.context.scene)
+    views, _ = cameras_of(scene, root, storeys.scale_of(root), cameras_in(scene))
     now = obj.camera_lines(views)
-    if now == _told[key] or limit_lines(limits) != _limits[key]:
-        return False
-    # (One that was the first to be ticked has the model to wait for, if that was never sent.)
-    if not os.path.isfile(path_of(root)):
+    if now == _told[key]:
         return False
     obj.put(moved_path(root), obj.MOVED_HEAD + "".join(now))
     _told[key] = now
     return True
+
+
+def last_told(root):
+    """The cameras' lines as Drift has them: of the file that says they moved, if that is there and no
+    older than the model's (the .blend may have been closed since without being saved). Raises OSError."""
+    sent = os.stat(path_of(root)).st_mtime_ns
+    try:
+        if os.stat(moved_path(root)).st_mtime_ns >= sent:
+            return obj.cameras_in(moved_path(root))
+    except FileNotFoundError:
+        pass
+    return obj.cameras_in(path_of(root))
+
+
+def stop_telling(root):
+    try:
+        os.remove(moved_path(root))
+    except OSError:
+        pass  # (There is none, most often; and Drift passes over one older than the model.)
+
+
+def is_told(root):
+    """Whether Drift is told of this plan's cameras as they move."""
+    return root[plan.PLAN] in _told
+
+
+def cameras_in(scene):
+    """The scene's cameras without a lens. (Looked for among all it has only now and then, and when
+    something came or went: this is asked ten times a second, and by each drawing of a 3D view.)"""
+    if not any(c.type == "ORTHO" for c in bpy.data.cameras):
+        return []
+    have = (len(bpy.data.objects), len(bpy.data.cameras))
+    known = _cameras.get(scene.name)
+    if known is not None and known[0] == have and time.monotonic() - known[1] < LOOK_AGAIN:
+        there = [scene.objects.get(name) for name in known[2]]
+        if None not in there:
+            return [thing for thing in there if is_ortho(thing)]
+    there = [thing for thing in scene.objects if thing.type == "CAMERA"]
+    _cameras[scene.name] = (have, time.monotonic(), [thing.name for thing in there])
+    return [thing for thing in there if is_ortho(thing)]
 
 
 def is_ortho(thing):
@@ -137,10 +168,10 @@ def is_ortho(thing):
 
 def has_view(scene):
     """Whether a camera of a scene is sent as a view."""
-    return any(is_ortho(thing) and thing.drift_camera.view for thing in scene.objects)
+    return any(is_ortho(thing) and thing.drift_camera.view for thing in cameras_in(scene))
 
 
-def cameras_of(scene, root, scale):
+def cameras_of(scene, root, scale, cameras=None):
     """The orthographic cameras of a scene that are ticked for Drift, as :mod:`obj` has them, from where
     ``root`` stands (or as they stand in the world): ``(those sent as views, those that limit)``. One
     that is rendered or not goes all the same: it is asked for by its own ticks. (They are as the
@@ -150,7 +181,9 @@ def cameras_of(scene, root, scale):
     except ValueError:
         return [], []
     views, limits = [], []
-    for thing in sorted((o for o in scene.objects if is_ortho(o)), key=lambda o: o.name):
+    if cameras is None:
+        cameras = [thing for thing in scene.objects if is_ortho(thing)]
+    for thing in sorted(cameras, key=lambda o: o.name):
         ticks = thing.drift_camera
         if not (ticks.view or ticks.limit):
             continue
@@ -306,7 +339,7 @@ def scene_unsent(scene):
 
 def forget():
     """Another .blend was opened."""
-    for known in (_said, _told, _limits):
+    for known in (_said, _told, _cameras):
         known.clear()
 
 

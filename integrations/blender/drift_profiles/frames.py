@@ -14,12 +14,15 @@ from bpy.props import EnumProperty
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
+from mathutils.geometry import intersect_line_line, intersect_line_plane
 
 from . import model
 
 ORANGE = (1.0, 0.616, 0.165)
 #: How near the pointer a corner has to be (pixels, before the interface's scale).
 NEAR = 14.0
+#: How far the pointer goes before it is a drag and not a click (pixels).
+CLICK = 3.0
 #: How far outside the frame its handles are, looking through the camera.
 AWAY = 14.0
 #: No more of the scene's corners than this are looked at.
@@ -43,6 +46,11 @@ HANDLES = {
 def has_frame(thing):
     """Whether a camera has a frame of its own for Drift."""
     return model.is_ortho(thing) and thing.drift_camera.own_frame
+
+
+def can_fit(thing, scene):
+    """Whether that frame can be changed here: not of a linked camera, nor of one scaled to nothing."""
+    return has_frame(thing) and thing.is_editable and corners(thing, scene) is not None
 
 
 def corners(thing, scene):
@@ -80,8 +88,9 @@ def draw():
     if space is None or not space.overlay.show_overlays:
         return
     lines = []
-    for thing in context.visible_objects:
-        at = in_view(thing, context) if has_frame(thing) else None
+    for thing in model.cameras_in(context.scene):
+        shown = has_frame(thing) and thing.visible_get(viewport=space)
+        at = in_view(thing, context) if shown else None
         if at is not None:
             lines += [p for i in range(4) for p in (at[i], at[(i + 1) % 4])]
     if not lines:
@@ -104,50 +113,74 @@ def pulled(low, high, side, to):
     return low, high
 
 
-def scene_corners(depsgraph, skip=None):
-    """Every corner of the meshes that show in the scene, copies' too, in the world: an array of
-    three across."""
-    found, count = [numpy.empty((0, 3), numpy.float32)], 0
-    meshes = {}
+def scene_corners(depsgraph, space=None, only=None):
+    """Every corner of what shows in the scene (in the 3D view ``space``) and is sent to Drift, copies'
+    too, in the world: an array of three across, and whether it is all. Of the objects ``only``, if that
+    is given. Lines have theirs too."""
+    found, count, whole = [numpy.empty((0, 3), numpy.float32)], 0, True
+    meshes, wanted = {}, {}
     for shown in depsgraph.object_instances:
         thing = shown.object
-        if thing.type != "MESH" or not shown.show_self or thing.original == skip:
+        top = shown.parent.original if shown.is_instance else thing.original
+        if top not in wanted:
+            wanted[top] = (only is None or top in only) and not (
+                top.hide_render or (space is not None and not top.visible_in_viewport_get(space))
+            )
+        own = thing.original
+        if not wanted[top] or not shown.show_self or own.hide_render:
             continue
-        data = thing.data
-        n = len(data.vertices)
-        if not n or count + n > MOST:
+        if thing.type not in {"MESH", "CURVE"} or own.display_type in {"BOUNDS", "WIRE"}:
             continue
-        key = data.as_pointer()
+        key = (own.as_pointer(), thing.data.as_pointer())
         if key not in meshes:
-            own = numpy.empty(n * 3, numpy.float32)
-            data.vertices.foreach_get("co", own)
-            meshes[key] = own.reshape(-1, 3)
+            meshes[key] = corners_of(thing)
+        at = meshes[key]
+        if count + len(at) > MOST:
+            whole = False
+            continue
         m = numpy.array(shown.matrix_world, numpy.float32)
-        found.append(meshes[key] @ m[:3, :3].T + m[:3, 3])
-        count += n
-    return numpy.concatenate(found)
+        found.append(at @ m[:3, :3].T + m[:3, 3])
+        count += len(at)
+    return numpy.concatenate(found), whole
+
+
+def corners_of(thing):
+    """The corners of an evaluated mesh or curve, in its own space."""
+    data = thing.data if thing.type == "MESH" else thing.to_mesh()
+    at = numpy.empty(len(data.vertices) * 3 if data else 0, numpy.float32)
+    if len(at):
+        data.vertices.foreach_get("co", at)
+    if thing.type != "MESH":
+        thing.to_mesh_clear()
+    return at.reshape(-1, 3)
 
 
 def on_screen(points, matrix, width, height):
-    """Where points of the world are in a 3D view of this size and perspective matrix, in pixels. What
-    is behind it is nowhere (NaN)."""
+    """Where points of the world are in a 3D view of this size and perspective matrix: across and up in
+    pixels, and how far off. What it doesn't see, being too near or too far, is nowhere (NaN)."""
     m = numpy.array(matrix, numpy.float64)
     at = points @ m[:3, :3].T + m[:3, 3]
     w = points @ m[3, :3] + m[3, 3]
     with numpy.errstate(divide="ignore", invalid="ignore"):
-        x = numpy.where(w > 1e-9, (at[:, 0] / w + 1.0) * width / 2.0, numpy.nan)
-        y = numpy.where(w > 1e-9, (at[:, 1] / w + 1.0) * height / 2.0, numpy.nan)
-    return numpy.stack((x, y), axis=1)
+        at = at / w[:, None]
+        at[~((w > 1e-9) & (numpy.abs(at[:, 2]) <= 1.0))] = numpy.nan
+    at[:, 0] = (at[:, 0] + 1.0) * width / 2.0
+    at[:, 1] = (at[:, 1] + 1.0) * height / 2.0
+    return at
 
 
 def nearest(places, pointer, within):
-    """Which of ``places`` on the screen is nearest the pointer, no further than ``within``, or None."""
+    """Which of ``places`` on the screen is nearest the pointer, no further than ``within``, or None. Of
+    those in one place, the one in front."""
     if not len(places):
         return None
     far = numpy.hypot(places[:, 0] - pointer[0], places[:, 1] - pointer[1])
     far = numpy.where(numpy.isnan(far), numpy.inf, far)
-    best = int(far.argmin())
-    return best if far[best] <= within else None
+    best = far.min()
+    if best > within:
+        return None
+    there = numpy.flatnonzero(far <= best + 1.0)
+    return int(there[places[there, 2].argmin()])
 
 
 class Held:
@@ -166,6 +199,22 @@ class Held:
         x, y = self.sides
         return self.at + self.right * (x * wide / 2.0) + self.up * (y * high / 2.0)
 
+    def under(self, start, along):
+        """Where what is dragged goes for a pointer that looks from ``start`` ``along``: on the frame's
+        plane for a corner, on its own line for a side. None if that is looked at from its edge."""
+        x, y = self.sides
+        at, along = self.handle(), along.normalized()
+        if x and y:
+            ahead = self.right.cross(self.up)
+            if abs(along.dot(ahead)) < 0.05:
+                return None
+            return intersect_line_plane(start, start + along, at, ahead)
+        axis = self.right if x else self.up
+        if abs(along.dot(axis)) > 0.998:
+            return None
+        found = intersect_line_line(start, start + along, at, at + axis)
+        return found[1] if found else None
+
     def pull(self, point):
         """Bring what is dragged to a point of the world, however far in front of the camera it is."""
         wide, high, sx, sy = self.before
@@ -174,6 +223,18 @@ class Held:
         bottom, top = pulled(-high / 2.0, high / 2.0, self.sides[1], off.dot(self.up))
         self.put(
             right - left, top - bottom, sx + (left + right) / 2.0, sy + (bottom + top) / 2.0
+        )
+
+    def fit(self, points):
+        """Have the frame just round these points."""
+        off = [p - self.at for p in points]
+        across, up = [p.dot(self.right) for p in off], [p.dot(self.up) for p in off]
+        sx, sy = self.before[2:]
+        self.put(
+            max(max(across) - min(across), LEAST),
+            max(max(up) - min(up), LEAST),
+            sx + (min(across) + max(across)) / 2.0,
+            sy + (min(up) + max(up)) / 2.0,
         )
 
     def put(self, wide, high, sx, sy):
@@ -196,11 +257,13 @@ class DRIFT_OT_drag_frame(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return has_frame(context.object) and context.region_data is not None
+        return can_fit(context.object, context.scene) and context.region_data is not None
 
     def invoke(self, context, event):
         self.held = Held(context.object, context.scene, self.handle)
-        self.points = scene_corners(context.evaluated_depsgraph_get())
+        self.points, whole = scene_corners(context.evaluated_depsgraph_get(), context.space_data)
+        self.pressed = (event.mouse_region_x, event.mouse_region_y)
+        self.dragged = False
         self.seen_as = None
         self.snapped = None
         # (What is dragged is the frame, wherever its handle was taken.)
@@ -212,33 +275,51 @@ class DRIFT_OT_drag_frame(bpy.types.Operator):
         self.mark = bpy.types.SpaceView3D.draw_handler_add(
             self.draw_mark, (), "WINDOW", "POST_VIEW"
         )
-        context.workspace.status_text_set("Drag to fit the frame · Ctrl: without snapping · Esc: cancel")
+        text = "Drag to fit the frame · Ctrl: without snapping · Esc: cancel"
+        if not whole:
+            text += " · The scene is too big to snap to all of it"
+        context.workspace.status_text_set(text)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
         context.area.tag_redraw()
         if event.type in {"MOUSEMOVE", "LEFT_CTRL", "RIGHT_CTRL"}:
-            self.follow(context, event)
+            x, y = self.pressed
+            far = abs(event.mouse_region_x - x) + abs(event.mouse_region_y - y)
+            self.dragged |= far > CLICK * context.preferences.system.ui_scale
+            if self.dragged:
+                self.follow(context, event)
         elif event.type in {"ESC", "RIGHTMOUSE"}:
             self.held.let_go()
             self.end(context)
             return {"CANCELLED"}
         elif event.type == "LEFTMOUSE" and event.value == "RELEASE":
-            self.follow(context, event)
+            # (A click alone changes nothing.)
+            if self.dragged:
+                self.follow(context, event)
             self.end(context)
-            return {"FINISHED"}
+            return {"FINISHED"} if self.dragged else {"CANCELLED"}
         return {"RUNNING_MODAL"}
 
     def cancel(self, context):
-        self.held.let_go()
-        self.end(context)
+        try:
+            self.held.let_go()
+        except ReferenceError:
+            pass  # (The camera is gone.)
+        finally:
+            self.end(context)
 
     def follow(self, context, event):
         region, seen = context.region, context.region_data
         pointer = Vector((event.mouse_region_x, event.mouse_region_y)) + self.taken
         self.snapped = None if event.ctrl else self.under(region, seen, pointer, context)
         to = self.snapped
+        if to is None:
+            to = self.held.under(
+                view3d_utils.region_2d_to_origin_3d(region, seen, pointer),
+                view3d_utils.region_2d_to_vector_3d(region, seen, pointer),
+            )
         if to is None:
             to = view3d_utils.region_2d_to_location_3d(region, seen, pointer, self.held.handle())
         self.held.pull(to)
@@ -266,8 +347,42 @@ class DRIFT_OT_drag_frame(bpy.types.Operator):
 
     def end(self, context):
         bpy.types.SpaceView3D.draw_handler_remove(self.mark, "WINDOW")
-        context.workspace.status_text_set(None)
-        context.area.tag_redraw()
+        # (Blender keeps the last operators there were.)
+        self.points = self.places = self.held = None
+        if context.workspace is not None:
+            context.workspace.status_text_set(None)
+        if context.area is not None:
+            context.area.tag_redraw()
+
+
+class DRIFT_OT_fit_frame(bpy.types.Operator):
+    """Have the camera's frame for Drift just round the other objects that are selected"""
+
+    bl_idname = "drift.fit_frame"
+    bl_label = "Fit Frame to Selected"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        thing = context.object
+        if not can_fit(thing, context.scene):
+            return False
+        cls.poll_message_set("Select what the frame is to go round, and then the camera")
+        return any(o != thing for o in context.selected_objects)
+
+    def execute(self, context):
+        thing = context.object
+        only = {o for o in context.selected_objects if o != thing}
+        points, _ = scene_corners(context.evaluated_depsgraph_get(), only=only)
+        if not len(points):
+            self.report({"ERROR"}, "What is selected has no corners")
+            return {"CANCELLED"}
+        held = Held(thing, context.scene, "TOP")
+        # (A box round them is enough, along the frame's own axes.)
+        ways = [numpy.array(way) for way in (held.right, held.up)]
+        ends = {int(f(points @ way)) for way in ways for f in (numpy.argmin, numpy.argmax)}
+        held.fit([Vector(points[i].tolist()) for i in ends])
+        return {"FINISHED"}
 
 
 class DRIFT_GGT_frame(bpy.types.GizmoGroup):
@@ -282,7 +397,9 @@ class DRIFT_GGT_frame(bpy.types.GizmoGroup):
     @classmethod
     def poll(cls, context):
         thing = context.object
-        return has_frame(thing) and thing.select_get() and context.mode == "OBJECT"
+        return (
+            context.mode == "OBJECT" and can_fit(thing, context.scene) and thing.select_get()
+        )
 
     def setup(self, context):
         self.handles = {}
@@ -322,7 +439,7 @@ def across(context, middle, side, pixels):
     return pixels / long if long > 1.0 else 0.0
 
 
-CLASSES = (DRIFT_OT_drag_frame, DRIFT_GGT_frame)
+CLASSES = (DRIFT_OT_drag_frame, DRIFT_OT_fit_frame, DRIFT_GGT_frame)
 _drawn = None
 
 

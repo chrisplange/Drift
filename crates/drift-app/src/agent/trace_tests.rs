@@ -91,13 +91,14 @@ fn a_review_deletes_and_joins_by_id() {
     assert_eq!((image.width, image.height), (656, 220));
     let curves = &seen["curves"];
     let all = curves.as_array().unwrap().len();
-    // The dimension line and its ticks are under the box; the lettering is right of it.
+    // The dimension line and its ticks (each in two, where it crosses the line) are under
+    // the box; the lettering is right of it.
     let dimension = ids(curves, |_, y| y > 145.0);
     let lettering = ids(curves, |x, _| x > 260.0);
     let top = ids(curves, |_, y| y < 40.0);
     assert_eq!(
-        (dimension.len(), lettering.len(), top.len()),
-        (3, 2, 2),
+        (all, dimension.len(), lettering.len(), top.len()),
+        (12, 5, 2, 2),
         "{curves}"
     );
     // Nothing of it is in the drawing.
@@ -120,11 +121,11 @@ fn a_review_deletes_and_joins_by_id() {
         &mut s,
         json!({ "action": "apply", "delete": gone, "join": [top] }),
     );
-    assert_eq!(done["deleted"], 6, "{done}");
+    assert_eq!(done["deleted"], 7, "{done}");
     assert_eq!(done["joined"], json!([1]), "{done}");
     let after = &done["curves"];
     // The box alone: its top edge one line, 200 pixels long.
-    assert_eq!(after.as_array().unwrap().len(), all - 6, "{after}");
+    assert_eq!(after.as_array().unwrap().len(), 4, "{after}");
     assert!(ids(after, |_, y| y > 145.0).is_empty() && ids(after, |x, _| x > 260.0).is_empty());
     let top = ids(after, |_, y| y < 40.0);
     assert_eq!(top.len(), 1, "{after}");

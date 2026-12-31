@@ -2480,7 +2480,10 @@ impl DriftApp {
                 });
             });
         if pick_far {
-            self.drawing.editor.selection = report.far.iter().copied().collect();
+            let far = report.far.iter().copied().collect();
+            self.abort_operation();
+            self.ensure_select_tool();
+            self.drawing.editor.selection = far;
             self.drawing.editor.retain_in_scope();
         }
         if check {

@@ -324,7 +324,9 @@ one as it was. A copy of the camera is ticked too, so it gets a view of its own.
 
 **To have the view move as you move the camera,** tick **Update the views from Blender by itself** in Drift
 (under the same preference as above). While you drag, turn or resize a camera, Drift draws its view again,
-without the .blend being saved. All of one such move is one undo step in Drift. The rest of the model still
+without the .blend being saved. All of one such move is one undo step in Drift. A view waits, and Drift says so, where a dimension on it
+would read something else, or you changed its lines by hand: **File → Update 3D views…** draws it all the
+same. After an undo in Drift, views stay as they are until you change something in the drawing. The rest of the model still
 goes when you save. A big model is drawn less often, so that Drift stays usable. (Not for a scene without a
 plan, below: that waits for the next save.) The camera's properties say whether its view follows it, and what
 it waits for if it doesn't.

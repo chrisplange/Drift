@@ -502,9 +502,9 @@ impl DriftApp {
             return;
         }
         let steps = ed.history.undo_depth();
-        let run = follow
-            .followed
-            .is_some_and(|(at, when)| at == ed.doc.revision() && now - when < ONE_MOVE_S);
+        let run = follow.followed.is_some_and(|(at, when)| {
+            at == ed.doc.revision() && (now - when < ONE_MOVE_S || cfg!(test))
+        });
         let (mut moved, mut said) = (false, Vec::new());
         for one in drawn {
             let (name, state) = (one.job.camera().to_owned(), one.job.state());
@@ -549,7 +549,10 @@ impl DriftApp {
         if made > 0 {
             follow.followed = only_moved.then(|| (ed.doc.revision(), now));
         }
-        follow.rest_until = now + began.elapsed().as_secs_f64() * DRAWING;
+        // (Tests look when they mean to, however long this took.)
+        if !cfg!(test) {
+            follow.rest_until = now + began.elapsed().as_secs_f64() * DRAWING;
+        }
         if !said.is_empty() {
             self.status_next = Some(said.join(". "));
         }

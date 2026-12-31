@@ -189,6 +189,11 @@ impl DriftApp {
         if let Some(issue) = show {
             self.show_issue(&issue);
         }
+        // The tools work while the window is open: what one has part-made is given up before
+        // the drawing changes under it.
+        if fix.is_some() || fix_all {
+            self.abort_operation();
+        }
         if let Some(issue) = fix {
             if self.drawing.editor.fix_issue(&issue) {
                 self.set_status(

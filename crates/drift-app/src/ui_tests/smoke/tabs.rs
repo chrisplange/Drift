@@ -81,11 +81,11 @@ fn smoke_tabs_an_untouched_drawing_gives_its_place() {
     h.run();
     assert_eq!(h.state().drawing_count(), 1);
     assert_eq!(names(&h), ["Mounting plate.drift"]);
-    // The strip shows only once there is more than one drawing.
-    assert!(h.query_by_label("New drawing").is_none());
+    // The strip is there with one drawing open too, with its + for another.
+    assert!(h.query_by_label("New drawing tab").is_some());
     new_tab(&mut h);
     assert_eq!(names(&h), ["Mounting plate.drift", crate::UNTITLED]);
-    assert!(h.query_by_label("New drawing").is_some());
+    assert!(h.query_by_label("New drawing tab").is_some());
 }
 
 /// A switch calls off a line half drawn: the tool in hand is Select again, and nothing of

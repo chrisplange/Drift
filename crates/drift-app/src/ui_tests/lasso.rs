@@ -64,12 +64,14 @@ fn drag_through(
 fn round(lo: f64, hi: f64) -> Vec<DVec2> {
     let mid = (lo + hi) / 2.0;
     let v = DVec2::new;
+    // (It starts well clear of the lines: a press near the corner of what is picked would
+    // take hold of its handle there.)
     vec![
-        v(-6.0, mid),
+        v(-14.0, mid),
         v(10.0, lo - 6.0),
-        v(26.0, mid),
+        v(34.0, mid),
         v(10.0, hi + 6.0),
-        v(-6.0, mid + 0.5),
+        v(-14.0, mid + 0.5),
     ]
 }
 

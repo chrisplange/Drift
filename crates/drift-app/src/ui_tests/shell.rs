@@ -71,8 +71,8 @@ fn the_top_bar_is_one_row_with_the_tabs_in_the_middle() {
     assert!((middle - 960.0).abs() < 1.5, "the tabs' middle: {middle}");
     let canvas = h.state().drawing.view.canvas_rect;
     assert!(
-        (canvas.top() - (bar::TOP + bar::OPTIONS)).abs() < 0.5,
-        "the canvas starts under the two bars: {canvas:?}"
+        (canvas.top() - (bar::TOP + bar::OPTIONS + crate::app::drawings::STRIP)).abs() < 0.5,
+        "the canvas starts under the two bars and the drawings' tabs: {canvas:?}"
     );
     // A sheet's tab joins the model's, and the tab shown is the selected one.
     h.get_by_label("Add a sheet").click();

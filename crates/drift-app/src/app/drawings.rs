@@ -251,8 +251,8 @@ impl DriftApp {
         self.front = order.iter().position(|id| *id == front).unwrap_or(0);
     }
 
-    /// The open drawings as a strip of tabs over the canvas, drawn while more than one is
-    /// open: click a tab to bring its drawing to the front, × (or a middle click) to close
+    /// The open drawings as a strip of tabs over the canvas, there with one open too:
+    /// click a tab to bring its drawing to the front, × (or a middle click) to close
     /// it, drag to reorder, + for a new drawing. Right-click for Close and Close the others.
     pub(crate) fn drawing_tabs(&mut self, ui: &mut egui::Ui) {
         let dark = ui.visuals().dark_mode;
@@ -449,7 +449,7 @@ impl DriftApp {
             .interact(r, ui.id().with("drawing_tab_new"), egui::Sense::click())
             .on_hover_text("New drawing");
         plus.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New drawing")
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New drawing tab")
         });
         if plus.hovered() {
             ui.painter().rect_filled(

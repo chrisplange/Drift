@@ -1923,15 +1923,14 @@ impl eframe::App for DriftApp {
         self.begin_docks(wide);
         self.dock(ui, dock::Side::Left);
         self.dock(ui, dock::Side::Right);
-        // The open drawings as tabs over the canvas, once there is more than one.
-        if self.drawing_count() > 1 {
-            let tabs = egui::Panel::top("drawings")
-                .frame(frame(0, 0))
-                .exact_size(app::drawings::STRIP)
-                .show_separator_line(false)
-                .show(ui, |ui| self.drawing_tabs(ui));
-            theme::pane_edge(ui, tabs.response.rect, egui::Align2::CENTER_BOTTOM);
-        }
+        // The open drawings as tabs over the canvas: there with one drawing open too, so the
+        // canvas doesn't jump when a second opens and + is always where it was.
+        let tabs = egui::Panel::top("drawings")
+            .frame(frame(0, 0))
+            .exact_size(app::drawings::STRIP)
+            .show_separator_line(false)
+            .show(ui, |ui| self.drawing_tabs(ui));
+        theme::pane_edge(ui, tabs.response.rect, egui::Align2::CENTER_BOTTOM);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // A view entered on a sheet that can no longer be shown is left first.

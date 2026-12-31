@@ -145,6 +145,34 @@ fn synthetic() -> Vec<(&'static str, String)> {
             r#"{"format":"drift","version":9999,"reader":1,"entities":[],"what":{"is":[1,2]}}"#
                 .into(),
         ),
+        (
+            "sweeps of what isn't there",
+            current(json!({"entities": square.clone(), "sweeps": [
+                {"id":"S1","source":["e4","e5"],"side":"left","profile":"b9","set":3},
+                {"id":"S2","source":["e1"],"side":"right","profile":"b9"},
+                {"id":"S3","source":[],"side":"left","profile":"b9"},
+                {"id":"S4","source":["e4"],"side":"left","profile":"b9",
+                 "curves":{"0:e4.0":"e4"},"points":{"start:0:e4.0":"e1"}},
+            ]})),
+        ),
+        (
+            "a sweep along itself",
+            current(json!({"entities": square.clone(),
+            "blocks": [{"id":"b1","name":"P","items":[
+                {"type":"line","a":[0.0,0.0],"b":[5.0,0.0]}]}],
+            "sweeps": [
+                {"id":"S1","source":["e4"],"side":"left","profile":"b1",
+                 "curves":{"0:e4.0":"e4"}},
+                {"id":"S2","source":["e5","e5","e4"],"side":"left","profile":"b1",
+                 "lines":{"0":1e300,"65535":-1e300},"reveal":1e300},
+            ]})),
+        ),
+        (
+            "a sweep with bad names",
+            current(json!({"entities": square.clone(), "sweeps": [
+                {"id":"S1","source":["e4"],"side":"left","profile":"b1",
+                 "curves":{"99999:e4.0":"e5"}}]})),
+        ),
         ("header only", current(json!({}))),
         (
             "dangling and self refs",

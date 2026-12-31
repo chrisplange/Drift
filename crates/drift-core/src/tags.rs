@@ -88,7 +88,7 @@ pub fn host_in(owners: &Owners, e: EntityId) -> Option<TagHost> {
     match owners.get(e)? {
         Owner::Opening(o, _) => Some(TagHost::Opening(o)),
         Owner::Wall(w) | Owner::Centre(w) => Some(TagHost::Wall(w)),
-        Owner::Offset(_) | Owner::Array(_) => None,
+        Owner::Offset(_) | Owner::Array(_) | Owner::Sweep(_) => None,
     }
 }
 

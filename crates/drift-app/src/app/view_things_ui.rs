@@ -50,6 +50,7 @@ impl DriftApp {
                 }
             }),
             ViewThing::Offset(_) => Some("Offset".to_owned()),
+            ViewThing::Sweep(_) => Some("Sweep".to_owned()),
             ViewThing::Mark(AnnotationRef::Dimension(_)) => Some("Dimension".to_owned()),
             ViewThing::Mark(AnnotationRef::Annotation(id)) => {
                 doc.annotation(id).map(|a| a.type_name().to_owned())
@@ -299,6 +300,9 @@ impl DriftApp {
             ViewThing::Offset(id) => doc
                 .offset(id)
                 .and_then(|o| curve(*o.made.curves.values().next()?)),
+            ViewThing::Sweep(id) => doc
+                .sweep(id)
+                .and_then(|s| curve(*s.made.curves.values().next()?)),
             ViewThing::Mark(_) => None,
         };
         LookRows {

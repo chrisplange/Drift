@@ -42,6 +42,7 @@ impl BoxMode {
 enum BoxUnit {
     Build(BuildObject),
     Offset(OffsetId),
+    Sweep(drift_core::SweepId),
     /// An array, or a copy (by its place) of the open one.
     Array(drift_core::ArrayId, Option<u32>),
     Group(GroupId),
@@ -242,6 +243,8 @@ impl Editor {
                 BoxUnit::Build(hit.object())
             } else if let Some(x) = self.offset_of(id) {
                 BoxUnit::Offset(x)
+            } else if let Some(s) = self.sweep_of(id) {
+                BoxUnit::Sweep(s)
             } else if let Some(a) = self.array_of(id) {
                 let place = || self.array_place(CopyPart::Entity(id)).map(|(_, k)| k);
                 BoxUnit::Array(a, (self.opened_array() == Some(a)).then(place).flatten())
@@ -273,7 +276,7 @@ impl Editor {
                     BoxUnit::Array(..) => self.whole_copies(ids.into_iter().take(1)),
                     // (As a plain box widens them.)
                     BoxUnit::Build(BuildObject::Wall(w)) => self.pick_sets(self.wall_curves(w)),
-                    BoxUnit::Build(_) | BoxUnit::Offset(_) => {
+                    BoxUnit::Build(_) | BoxUnit::Offset(_) | BoxUnit::Sweep(_) => {
                         self.pick_sets(self.walls_for_picks(ids.into_iter().take(1)))
                     }
                     // (As `pick_sets`, which would look through every group for each: #317.)

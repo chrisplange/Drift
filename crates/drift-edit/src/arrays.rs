@@ -165,12 +165,6 @@ impl Editor {
         }
     }
 
-    /// Whether `id` only follows something else, an offset's source or an array's: what a trim
-    /// or an extend meets there isn't joined to it, nor held on it.
-    pub(crate) fn only_follows(&self, id: EntityId) -> bool {
-        self.offset_of(id).is_some() || self.array_of(id).is_some()
-    }
-
     /// Why shapes made of `ids` can't be used up (combined, made a block): an array follows
     /// one, or made one.
     pub(crate) fn array_in_the_way(

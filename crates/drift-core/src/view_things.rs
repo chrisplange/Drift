@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::walls::Owner;
 use crate::{
     AnnotationId, AnnotationRef, ConstraintId, Document, EntityId, FillId, InstanceId, LayerId,
-    LayerLook, OffsetId, OpeningId, Owners, PathId, TagHost, TextId, View, ViewId, WallId,
+    LayerLook, OffsetId, OpeningId, Owners, PathId, SweepId, TagHost, TextId, View, ViewId, WallId,
 };
 
 /// Something of the model a view can leave out or, but for a dimension or an annotation, have
-/// look its own way. What a wall, an opening or an offset makes is the thing that made it: its
+/// look its own way. What a wall, an opening, an offset or a sweep makes is the thing that made it: its
 /// pieces come and go as it is worked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ViewThing {
@@ -22,6 +22,7 @@ pub enum ViewThing {
     Wall(WallId),
     Opening(OpeningId),
     Offset(OffsetId),
+    Sweep(SweepId),
     Mark(AnnotationRef),
 }
 
@@ -35,6 +36,7 @@ impl std::fmt::Display for ViewThing {
             ViewThing::Wall(id) => id.fmt(f),
             ViewThing::Opening(id) => id.fmt(f),
             ViewThing::Offset(id) => id.fmt(f),
+            ViewThing::Sweep(id) => id.fmt(f),
             ViewThing::Mark(AnnotationRef::Dimension(id)) => id.fmt(f),
             ViewThing::Mark(AnnotationRef::Annotation(id)) => id.fmt(f),
         }
@@ -55,6 +57,7 @@ impl ViewThing {
             "w" => ViewThing::Wall(WallId(n)),
             "o" => ViewThing::Opening(OpeningId(n)),
             "x" => ViewThing::Offset(OffsetId(n)),
+            "S" => ViewThing::Sweep(SweepId(n)),
             "c" => ViewThing::Mark(AnnotationRef::Dimension(ConstraintId(n))),
             "n" => ViewThing::Mark(AnnotationRef::Annotation(AnnotationId(n))),
             _ => return None,
@@ -220,6 +223,11 @@ impl Document {
                     gone.entities
                         .extend(made.iter().flat_map(|m| m.curves.values()));
                 }
+                ViewThing::Sweep(id) => {
+                    let made = self.sweep(id).map(|s| &s.made);
+                    gone.entities
+                        .extend(made.iter().flat_map(|m| m.curves.values()));
+                }
                 ViewThing::Mark(_) => {}
             }
         }
@@ -355,6 +363,11 @@ impl Document {
                         to.put(*e, look);
                     }
                 }
+                ViewThing::Sweep(id) => {
+                    for e in self.sweep(id).iter().flat_map(|s| s.made.curves.values()) {
+                        to.put(*e, look);
+                    }
+                }
                 ViewThing::Text(id) => {
                     to.texts.insert(id, *look);
                 }
@@ -383,6 +396,7 @@ impl Document {
             ViewThing::Wall(id) => self.wall(id).is_some(),
             ViewThing::Opening(id) => self.opening(id).is_some(),
             ViewThing::Offset(id) => self.offset(id).is_some(),
+            ViewThing::Sweep(id) => self.sweep(id).is_some(),
             ViewThing::Mark(r) => self.annotation_ref_exists(r),
         }
     }
@@ -394,6 +408,7 @@ impl Document {
             Some(Owner::Wall(w) | Owner::Centre(w)) => ViewThing::Wall(w),
             Some(Owner::Opening(o, _)) => ViewThing::Opening(o),
             Some(Owner::Offset(x)) => ViewThing::Offset(x),
+            Some(Owner::Sweep(s)) => ViewThing::Sweep(s),
             Some(Owner::Array(_)) | None => ViewThing::Curve(e),
         }
     }

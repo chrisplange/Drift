@@ -72,15 +72,15 @@ impl Editor {
         self.hovered.and_then(|h| self.offset_of(h))
     }
 
-    /// Whether every one of `ids` is an offset's piece or an array's copy (and there is one): a move, turn or
-    /// scale of them alone does nothing to the offset.
+    /// Whether every one of `ids` is an offset's piece, an array's copy or a sweep's line
+    /// (and there is one): a move, turn or scale of them alone does nothing to it.
     pub(crate) fn only_offset_pieces(&self, ids: &[EntityId]) -> bool {
-        if ids.is_empty() || !(self.doc.has_offsets() || self.doc.has_arrays()) {
+        if ids.is_empty() || !self.doc.has_made() {
             return false;
         }
         let owners = self.wall_owners();
         ids.iter()
-            .all(|id| owners.offset(*id).is_some() || owners.array(*id).is_some())
+            .all(|id| owners.generated(*id) && !owners.by_wall(*id))
     }
 
     /// `ids` without what is made from something else, which follows it and is never moved
@@ -88,7 +88,7 @@ impl Editor {
     /// and openings' symbols (their wall). Moved, a wall's jamb corners would drag its faces
     /// off it, which nothing then makes again.
     pub(crate) fn without_offset_pieces(&self, ids: &[EntityId]) -> Vec<EntityId> {
-        if !self.doc.has_offsets() && !self.doc.has_walls() && !self.doc.has_arrays() {
+        if !self.doc.has_made() {
             return ids.to_vec();
         }
         // (On the owners: drags ask this every frame.)

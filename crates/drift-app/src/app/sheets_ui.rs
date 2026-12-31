@@ -3659,6 +3659,14 @@ impl DriftApp {
                             1 => goes.push("Its symbol on a sheet goes with it.".to_owned()),
                             n => goes.push(format!("Its {n} symbols on sheets go with it.")),
                         }
+                        match doc.sweeps().filter(|(_, s)| s.profile == *b).count() {
+                            0 => {}
+                            1 => {
+                                goes.push("The sweep drawn with it becomes plain lines.".to_owned())
+                            }
+                            n => goes
+                                .push(format!("The {n} sweeps drawn with it become plain lines.")),
+                        }
                         goes.join(" ")
                     },
                     "Delete block",

@@ -876,8 +876,11 @@ impl DriftApp {
                 ui.close();
             }
             if ui
-                .add_enabled(row.copies > 0, egui::Button::new("Replace with…"))
-                .on_hover_text("Every copy of this type becomes of another")
+                .add_enabled(
+                    row.copies + row.sweeps > 0,
+                    egui::Button::new("Replace with…"),
+                )
+                .on_hover_text("Every copy and sweep of this type becomes of another")
                 .clicked()
             {
                 t.ask = Some(Ask::Replace {
@@ -890,7 +893,7 @@ impl DriftApp {
             }
             ui.separator();
             if ui.button("Delete…").clicked() {
-                if row.copies == 0 {
+                if row.copies + row.sweeps == 0 {
                     act = Some(Act::Delete(row.id, None));
                 } else {
                     t.ask = Some(Ask::Delete {

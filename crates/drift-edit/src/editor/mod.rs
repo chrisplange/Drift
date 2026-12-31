@@ -417,6 +417,8 @@ pub struct Editor {
     /// The type of it the copies show (a set of a parametric block; 0 for the block as
     /// drawn).
     pub place_set: u32,
+    /// The profile chosen for the Sweep tool (see [`trim_profile_now`](Self::trim_profile_now)).
+    pub trim_profile: Option<crate::trim_profiles::TrimProfile>,
     pub(crate) fill_shapes: Option<crate::fills::FillShapesCache>,
     /// The fills' shapes as the open transaction found them (its serial, the shapes): what
     /// a drag moving a fill and all round it as one moves along (see `moved_fill_shapes`).

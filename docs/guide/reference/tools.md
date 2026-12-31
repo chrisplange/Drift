@@ -13,7 +13,7 @@ button down, for the others. The place shows the one used last.
 | **Rectangle** | Polygon, Slot |
 | **Circle** | Ellipse, Partial ellipse |
 | **3-point arc** | Tangent arc, Center arc |
-| **Wall** | Walls from curves, Walls from lines |
+| **Wall** | Walls from curves, Walls from lines, Sweep |
 | **Trim** | Extend, Split |
 | **Fillet** | Chamfer |
 | **Linear array** | Circular array |
@@ -55,7 +55,7 @@ become dimensions when **Auto relations** is on.
 
 ## Build
 
-Walls, doors and windows, and blocks. **Join walls**, **Unjoin walls**
+Walls, trim, doors and windows, and blocks. **Join walls**, **Unjoin walls**
 and **Explode walls** are in the **Build** menu; **Walls from curves** and
 **Walls from lines** (walls found in an imported plan's pairs of face lines) are in the
 **Wall** tool's flyout too.
@@ -63,6 +63,7 @@ and **Explode walls** are in the **Build** menu; **Walls from curves** and
 | Tool | Key | What it does |
 |---|---|---|
 | **Wall** | W | Click the centreline corner by corner; back in the first corner closes a ring, Enter or Esc ends. Starting or ending anywhere in another wall joins it (in its corner: an L; along it: a T; along the run itself: a T into itself); other geometry is only snapped to. The preview shows the join before you click. W again (or A / L mid-run) switches to arcs (the end, then a point it curves through); drag at the next corner to bend the segment; Space steps the orientation (Left face → Right face → Centre); Backspace takes the last segment back. Top bar: **Thickness** (with presets), **Left face** / **Centre** / **Right face**, **Straight** / **Arc**, **Fill**. See [Walls](../tutorials/14-walls.md). Typed: Length, Tab, angle. |
+| **Sweep** | Shift+W | Trim along a path, as it looks from the front, with its miters: a baseboard, a chair rail, a crown, a casing. Click point by point; nothing need be there first. Back on the start closes it; Enter or Esc ends. Shift+W again (or A / L mid-run) switches to arcs (the end, then a point it curves through), and between runs to **Pick path**: click a line or curve that is there, then the side the trim goes on. Drag at the next corner to bend the segment; Space puts the trim on the path's other side; Backspace takes the last segment back. Top bar: the **profile** (the drawing's, or one to start with) and its type, **Reveal**, **Straight** / **Arc** / **Pick path**, **Left** / **Right**, **Flip**, **Miters**, **Caps**. See [Trim](../tutorials/17-trim.md). Typed: Length, Tab, angle. |
 | **Opening** | Shift+O | Hover a wall: the door, window or cased opening shows cut into it, centred on the pointer and kept clear of the corners; click to place (the tool stays in hand). Space steps through the four ways it opens (hinge left or right, into the room or out). A picked opening slides along its wall when dragged, and flips by its two arrows. Top bar: the drawing's **size set** (US imperial or generic metric), the **family** and **type** (named by its leaf; the wall is cut to its rough opening), the **Opening** width (any width will do), and the way it opens. See [Doors and windows](../tutorials/15-openings.md). Typed: offset from the nearer corner, Tab, width. |
 | **Place block** | I | Copies of the block picked in the **Blocks** panel follow the pointer; click to place. R turns the next copy 90°, X mirrors it. |
 
@@ -113,7 +114,7 @@ applied; they repeat picked block copies, texts and notes too), arrange (Ctrl+] 
 sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Simplify** (cleans up
 faulty geometry, as below), **Join corners** (an area
 fill's corners that touch but aren't one point), **Even curvature** (below), **Edit fill** (a shape's fill on its own),
-**Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
+**Detach offset** and **Detach sweep** (an offset or trim as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
 
 A DXF, DWG, PDF or SVG imported as geometry is simplified as it arrives, as an undo step of its

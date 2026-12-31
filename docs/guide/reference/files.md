@@ -11,7 +11,7 @@ order. So:
 - Solved positions are stored, so a file opens without re-solving.
 
 Everything the drawing needs travels inside the file: layers, views, sheets, blocks, fills,
-walls with their doors and windows, offsets, imported hatch patterns, underlays (with their
+walls with their doors and windows, offsets, sweeps, imported hatch patterns, underlays (with their
 text), title-block logos, and the fonts the drawing uses
 (where the font's licence allows embedding, and under 12 MB). A font that can't be kept is
 used from the computer it's on, and Drift says so. The drawing's options (see

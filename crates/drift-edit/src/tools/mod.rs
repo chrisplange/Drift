@@ -72,6 +72,9 @@ mod scale;
 mod scale_tests;
 mod select;
 mod slot;
+mod sweep;
+#[cfg(test)]
+mod sweep_tests;
 mod tangent_arc;
 #[cfg(test)]
 mod tests;
@@ -106,6 +109,7 @@ pub use self::{
     polygon::PolygonTool,
     room::RoomTool,
     slot::{SlotMode, SlotTool},
+    sweep::SweepTool,
     text::TextTool,
     underlay::{UnderlayMode, UnderlayTool},
     view::ViewTool,
@@ -317,6 +321,8 @@ pub enum ToolKind {
     Slot,
     /// Walls: a centreline drawn as a wall of a thickness, joined to the walls it meets.
     Wall,
+    /// Trim run along a path: casing, baseboard, rails, crown.
+    Sweep,
     Point,
     Text,
     Block,
@@ -366,7 +372,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 38] = [
+    pub const ALL: [ToolKind; 39] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -380,6 +386,7 @@ impl ToolKind {
         ToolKind::Arc,
         ToolKind::Slot,
         ToolKind::Wall,
+        ToolKind::Sweep,
         ToolKind::Point,
         ToolKind::Text,
         ToolKind::Block,
@@ -440,6 +447,7 @@ impl ToolKind {
             ToolKind::Polygon => "Polygon",
             ToolKind::Slot => "Slot",
             ToolKind::Wall => "Wall",
+            ToolKind::Sweep => "Sweep",
             ToolKind::Circle => "Circle",
             ToolKind::Ellipse => "Ellipse",
             ToolKind::EllipseArc => "Partial ellipse",
@@ -496,6 +504,10 @@ impl ToolKind {
             ToolKind::Wall => {
                 "Walls along a centreline: they join the walls they meet. W again: arcs; Space: \
                  orientation"
+            }
+            ToolKind::Sweep => {
+                "Trim along a path: casing, baseboard, chair rail, crown, with its miters. \
+                 Shift+W again: arcs, or pick a path"
             }
             ToolKind::Circle => "Centre, then a point on the circle (or type the diameter)",
             ToolKind::Ellipse => "Centre, one axis end, then the other axis (C again: partial)",
@@ -571,6 +583,7 @@ impl ToolKind {
             ToolKind::Polygon => Box::<PolygonTool>::default(),
             ToolKind::Slot => Box::<SlotTool>::default(),
             ToolKind::Wall => Box::<WallTool>::default(),
+            ToolKind::Sweep => Box::<SweepTool>::default(),
             ToolKind::Circle => Box::<CircleTool>::default(),
             ToolKind::Ellipse => Box::<EllipseTool>::default(),
             ToolKind::EllipseArc => Box::new(EllipseTool::partial()),

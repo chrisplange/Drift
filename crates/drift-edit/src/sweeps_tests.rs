@@ -1338,3 +1338,99 @@ fn a_mirrored_offset_of_an_arc_or_a_loop_of_two_is_on_the_same_side_of_it() {
         }
     }
 }
+
+// ----- Changing a sweep (the Inspector) ----------------------------------------------------------
+
+#[test]
+fn a_picked_sweep_is_changed_in_one_step_and_stays_picked_whole() {
+    let (mut ed, id, _) = cased();
+    ed.selection = ed.sweep_pick_set(id);
+    let was = ed.doc.clone();
+    assert!(
+        ed.edit_sweeps(&[id], "Miters", |s| s.mitres = false)
+            .unwrap()
+    );
+    assert_eq!(ed.sweep_curves(id).len(), 8);
+    assert!(
+        ed.edit_sweeps(&[id], "Miters", |s| s.mitres = true)
+            .unwrap()
+    );
+    // (The mitres that came back are other lines, and picked.)
+    assert_eq!(ed.selection.len(), ed.sweep_curves(id).len());
+    assert_eq!(ed.selected_sweeps(), [id].into());
+    ed.undo();
+    ed.undo();
+    assert!(ed.doc == was);
+    assert_eq!(ed.selected_sweeps(), [id].into());
+    assert!(
+        !ed.edit_sweeps(&[id], "Miters", |s| s.mitres = true)
+            .unwrap()
+    );
+}
+
+#[test]
+fn an_edit_that_does_not_fit_is_refused_and_changes_nothing() {
+    let (mut ed, id, _) = cased();
+    let was = ed.doc.clone();
+    let e = ed.edit_sweeps(&[id], "Other side", |s| {
+        s.side = Side::Right;
+        s.reveal = drift_core::Amount::new(390.0);
+    });
+    assert!(e.unwrap_err().to_string().contains("too wide"));
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_reveal_is_typed_as_a_length_or_a_formula() {
+    let (mut ed, id, _) = cased();
+    ed.set_sweep_reveal(&[id], "5").unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().reveal.value, 5.0);
+    ed.set_sweep_reveal(&[id], "-5").unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().reveal.value, -5.0);
+    assert!(ed.set_sweep_reveal(&[id], "wat").is_err());
+    up_to_date(&ed);
+}
+
+#[test]
+fn another_profile_keeps_the_type_of_the_same_name() {
+    let (mut ed, id, _) = cased();
+    ed.doc.begin();
+    let mut other = casing(40.0);
+    other.name = "Slim".into();
+    let wide = other.sets.remove(&1).unwrap();
+    other.sets.insert(7, wide);
+    let slim = ed.doc.add_block(other);
+    let mut plain = casing(30.0);
+    (plain.name, plain.sketch) = ("Plain".into(), None);
+    plain.sets.clear();
+    let plain = ed.doc.add_block(plain);
+    ed.commit("Blocks");
+    ed.set_sweep_profile(&[id], slim).unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, 7);
+    ed.set_sweep_profile(&[id], plain).unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, AS_DRAWN);
+    up_to_date(&ed);
+    // A starter comes with its block, in one step.
+    let was = ed.doc.clone();
+    ed.set_sweep_starter(&[id], crate::trim_profiles::Starter::Crown)
+        .unwrap();
+    let s = ed.doc.sweep(id).unwrap();
+    assert_eq!(ed.doc.block(s.profile).unwrap().name, "Crown 90");
+    up_to_date(&ed);
+    ed.undo();
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_type_replaced_by_another_is_in_its_sweeps_too() {
+    let (mut ed, id, _) = cased();
+    let block = ed.doc.sweep(id).unwrap().profile;
+    assert_eq!(ed.sweeps_of_type(block, 1), 1);
+    assert_eq!(ed.type_table(block).unwrap().rows[0].sweeps, 1);
+    // (No copy of the block is of it.)
+    assert_eq!(ed.replace_type(block, Some(1), None).unwrap(), 0);
+    assert_eq!(ed.doc.sweep(id).unwrap().set, AS_DRAWN);
+    up_to_date(&ed);
+    ed.undo();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, 1);
+}

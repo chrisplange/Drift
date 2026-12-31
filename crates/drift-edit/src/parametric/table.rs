@@ -22,6 +22,8 @@ pub struct TableRow {
     /// own on top.
     pub copies: usize,
     pub own: usize,
+    /// How many sweeps are drawn with it.
+    pub sweeps: usize,
 }
 
 /// A parametric block's types, as a table.
@@ -166,6 +168,7 @@ impl Editor {
                     failed: set.failed.clone(),
                     copies: of.len(),
                     own: of.iter().filter(|(_, i)| b.has_own_values(i.set)).count(),
+                    sweeps: self.sweeps_of_type(block, id),
                 }
             })
             .collect();
@@ -260,7 +263,8 @@ impl Editor {
     /// Every copy of `block` that is of type `from` becomes of type `to` (`None`, either
     /// side: of no type, the block as drawn). A copy's own values stay its own, on top of
     /// the new type (less any the new type says too); one that can't be drawn that way
-    /// keeps the shape it had and says why. One undo step. Returns how many copies changed.
+    /// keeps the shape it had and says why. The sweeps drawn with it likewise. One undo step.
+    /// Returns how many copies changed.
     pub fn replace_type(
         &mut self,
         block: BlockId,
@@ -315,10 +319,21 @@ impl Editor {
             })
             .collect();
         let n = changed.len();
-        if n > 0 {
+        let (was, now) = (from.unwrap_or(AS_DRAWN), to.unwrap_or(AS_DRAWN));
+        if n + self.sweeps_of_type(block, was) > 0 {
+            self.doc.begin();
+            // (Before the copies' sets are written, which keeps those sweeps are drawn with.)
+            self.doc.replace_swept_set(block, was, now);
             self.write_copy_sets(block, b, changed, "Replace type");
         }
         Ok(n)
+    }
+
+    /// How many sweeps are drawn with set `set` of `block` (a type's, or [`AS_DRAWN`]).
+    pub fn sweeps_of_type(&self, block: BlockId, set: u32) -> usize {
+        let of = self.doc.sweeps();
+        of.filter(|(_, s)| s.profile == block && s.set == set)
+            .count()
     }
 
     /// The copies of `block` that are of type `ty`, as a preview over them: what a change

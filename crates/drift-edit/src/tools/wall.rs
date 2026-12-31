@@ -46,7 +46,7 @@ pub struct WallTool {
 }
 
 /// The arc from `a` to `b` arriving at `b` going along `t`; None if that is a straight line.
-fn bent(a: DVec2, b: DVec2, t: DVec2) -> Option<Seg> {
+pub(super) fn bent(a: DVec2, b: DVec2, t: DVec2) -> Option<Seg> {
     let t = t.try_normalize()?;
     let n = t.perp();
     let d = b - a;

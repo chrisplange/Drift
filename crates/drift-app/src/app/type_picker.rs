@@ -446,7 +446,7 @@ impl DriftApp {
                                             }
                                             if ui
                                                 .add_enabled(
-                                                    row.copies > 0,
+                                                    row.copies + row.sweeps > 0,
                                                     egui::Button::new("Replace with…"),
                                                 )
                                                 .on_hover_text(
@@ -459,7 +459,7 @@ impl DriftApp {
                                             }
                                             ui.separator();
                                             if ui.button("Delete…").clicked() {
-                                                if row.copies == 0 {
+                                                if row.copies + row.sweeps == 0 {
                                                     act = Some(Action::Delete(ty, None));
                                                 } else {
                                                     // (Offered: the block's first other

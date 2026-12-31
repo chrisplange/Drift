@@ -13,7 +13,7 @@ use drift_core::{
     SweepPoint, tolerance,
 };
 
-use super::{Part, Settings, block_lines, sweep};
+use super::{Part, Settings, SweepError, block_lines, sweep};
 use crate::offsets::{Report, piece_end, rechain};
 
 /// Every sweep made again, in id order.
@@ -35,14 +35,20 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<SweepId>) -> Report {
 
 /// Whether `s` can be made as its path and profile are now.
 pub fn can_be_made(doc: &Document, s: &Sweep) -> bool {
-    let Some((chain, closed)) = path_now(doc, &s.source) else {
-        return false;
-    };
-    let Some(block) = doc.block(s.profile) else {
-        return false;
-    };
+    check(doc, s).is_ok()
+}
+
+/// Why `s` can't be made as its path and profile are now, if it can't.
+pub fn check(doc: &Document, s: &Sweep) -> Result<(), SweepError> {
+    let (chain, closed) = path_now(doc, &s.source).ok_or(SweepError::NoPath)?;
+    let block = doc.block(s.profile).ok_or(SweepError::NoWidth)?;
     let lines = block_lines(block.drawn(s.set).0);
-    sweep(doc, &chain, closed, &lines, &settings(s)).is_ok()
+    sweep(doc, &chain, closed, &lines, &settings(s)).map(|_| ())
+}
+
+/// Whether the path of `s` closes.
+pub fn path_closes(doc: &Document, s: &Sweep) -> bool {
+    path_now(doc, &s.source).is_some_and(|(_, closed)| closed)
 }
 
 fn settings(s: &Sweep) -> Settings {

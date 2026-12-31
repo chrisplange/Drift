@@ -542,7 +542,7 @@ impl Editor {
 
     /// `name`, or `name 2`, `name 3`… if a block already has it. The drawing has finitely
     /// many blocks, so one of the names is free and the loop ends.
-    fn free_block_name(&self, name: &str) -> String {
+    pub(crate) fn free_block_name(&self, name: &str) -> String {
         let name = name.trim();
         let mut n = 1;
         loop {

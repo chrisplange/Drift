@@ -767,8 +767,8 @@ const MENUS: [&str; 10] = [
 const MENU_ELSEWHERE: [Command; 1] = [Command::Tool(drift_edit::tools::ToolKind::Measure)];
 
 /// Commands kept in the group of the one before them, where the rail would part them:
-/// Detach offset belongs with Offset.
-const KEEP_WITH_PREVIOUS: [Command; 1] = [Command::DetachOffset];
+/// Detach offset belongs with Offset, and Detach sweep with Sweep.
+const KEEP_WITH_PREVIOUS: [Command; 2] = [Command::DetachOffset, Command::DetachSweep];
 
 /// Annotate's "Tag all": a tag for each thing of one kind that a view shows.
 const TAG_MENU: [Command; 7] = {

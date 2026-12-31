@@ -278,6 +278,13 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.line((3.0, 4.0), (3.0, 8.5));
             p.line((11.5, 17.0), (16.0, 17.0));
         }
+        ToolKind::Sweep => {
+            // Trim mitred round the top of an opening.
+            p.poly(&[(3.0, 17.0), (3.0, 3.5), (17.0, 3.5), (17.0, 17.0)], false);
+            p.poly(&[(7.0, 17.0), (7.0, 7.5), (13.0, 7.5), (13.0, 17.0)], false);
+            p.line((3.0, 3.5), (7.0, 7.5));
+            p.line((17.0, 3.5), (13.0, 7.5));
+        }
         ToolKind::Opening => {
             // A door in a wall: the wall either side, the leaf and its swing.
             p.poly(&[(2.0, 3.5), (5.5, 3.5), (5.5, 7.0), (2.0, 7.0)], false);

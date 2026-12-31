@@ -1099,21 +1099,18 @@ fn regions_in(curves: &[Shape], tol: &RegionTolerance, prior: &[Region]) -> Vec<
             out[*u].push(k);
         }
     }
-    let key = |k: usize| {
-        let (d, curvature) = half[k].2.departure();
-        (d.y.atan2(d.x), curvature)
-    };
+    let mut turns: Vec<Departure> = Vec::new();
     for list in &mut out {
-        list.sort_by(|&a, &b| {
-            let (aa, ac) = key(a);
-            let (ba, bc) = key(b);
-            // Same direction up to rounding (an angle, not a distance): order by curvature.
-            if (aa - ba).abs() <= tolerance::SAME_ANGLE {
-                ac.total_cmp(&bc)
-            } else {
-                aa.total_cmp(&ba)
-            }
-        });
+        // (Two edges are in order round their vertex either way.)
+        if list.len() < 3 {
+            continue;
+        }
+        turns.clear();
+        turns.extend(list.iter().map(|&k| Departure::of(k, &half[k].2)));
+        order_round(&mut turns, tol.snap);
+        for (k, t) in list.iter_mut().zip(&turns) {
+            *k = t.edge;
+        }
     }
     // Trace faces: after arriving at v along h, leave by the edge just clockwise of h's twin.
     let mut used = vec![false; half.len()];
@@ -1244,6 +1241,66 @@ fn regions_in(curves: &[Shape], tol: &RegionTolerance, prior: &[Region]) -> Vec<
         };
     }
     result
+}
+
+/// An edge leaving a vertex: which one, its direction (radians) and its curvature there
+/// (left turns positive).
+struct Departure {
+    edge: usize,
+    angle: f64,
+    curvature: f64,
+}
+
+impl Departure {
+    fn of(edge: usize, geometry: &Edge) -> Self {
+        let (d, curvature) = geometry.departure();
+        Departure {
+            edge,
+            angle: d.y.atan2(d.x),
+            curvature,
+        }
+    }
+}
+
+/// Put the edges leaving a vertex in order round it, counter-clockwise.
+///
+/// Edges that leave in one direction (an arc tangent to a line) are in the order they turn.
+/// Directions are compared from the widest gap between them, never across it: compared as
+/// `atan2` gives them, two that both point left are a whole turn apart when rounding has one
+/// of them a hair below the axis, which put an arc resting on a level line on the line's
+/// other side.
+///
+/// An arc drawn to touch a line leaves it a hair off (its ends are rounded), dips through it
+/// and comes back within [`RegionTolerance::snap`], where both are one vertex: so what counts
+/// is which side an edge is on once it is clear of the vertex.
+fn order_round(edges: &mut [Departure], snap: f64) {
+    edges.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+    let n = edges.len();
+    let mut widest = (f64::NEG_INFINITY, 0.0);
+    for k in 0..n {
+        let (before, after) = (edges[(k + n - 1) % n].angle, edges[k].angle);
+        let gap = after - before + if k == 0 { TAU } else { 0.0 };
+        if gap > widest.0 {
+            widest = (gap, after);
+        }
+    }
+    for e in edges.iter_mut() {
+        e.angle -= widest.1;
+        if e.angle < 0.0 {
+            e.angle += TAU;
+        }
+    }
+    // Clear of the vertex: crossings that merged into it are within two snaps of it.
+    let clear = 4.0 * snap;
+    let there = |e: &Departure| e.angle + e.curvature * clear * 0.5;
+    edges.sort_by(|a, b| {
+        // Same direction up to rounding (an angle, not a distance): order by curvature.
+        if (a.angle - b.angle).abs() <= tolerance::SAME_ANGLE {
+            a.curvature.total_cmp(&b.curvature)
+        } else {
+            there(a).total_cmp(&there(b))
+        }
+    });
 }
 
 /// A loop's curves, where some of its edges lie along several (curves drawn over each other):
@@ -1639,6 +1696,106 @@ mod tests {
         assert_eq!(regs.len(), 1);
         let expected = 200.0 - (r * r - PI * r * r / 4.0);
         assert!((regs[0].area - expected).abs() < 1e-9, "{}", regs[0].area);
+    }
+
+    /// A half-round bead resting on a panel's bottom edge, its flat closed by a line: every
+    /// way its start can be written. (Written from -180°, its left end leaves the edge a
+    /// rounding error below the axis, a whole turn from the edge's own direction, and the
+    /// drawing had no areas at all.)
+    #[test]
+    fn a_bead_resting_on_a_level_edge_leaves_the_panel_an_area() {
+        for start in [-PI, PI, 3.0 * PI] {
+            for flip in [false, true] {
+                // (On the bottom edge, or under the top one.)
+                let (y, start) = if flip {
+                    (75.0, start - PI)
+                } else {
+                    (5.0, start)
+                };
+                let mut curves = rect(0.0, 0.0, 100.0, 80.0);
+                curves.push(Shape::Arc {
+                    center: v(50.0, y),
+                    radius: 5.0,
+                    start,
+                    sweep: PI,
+                });
+                curves.push(line(v(45.0, y), v(55.0, y)));
+                let found = regions(&curves);
+                let bead = PI * 25.0 / 2.0;
+                let panel = region_at(&found, v(10.0, 40.0)).map(|r| r.area);
+                assert!(
+                    panel.is_some_and(|a| (a - (8000.0 - bead)).abs() < 1e-6),
+                    "from {start}, flipped {flip}: {panel:?}"
+                );
+                assert_eq!(found.len(), 2, "from {start}, flipped {flip}");
+            }
+        }
+    }
+
+    /// Quarter-round beads that end on a panel's sides 16 m out, tangent to them but for the
+    /// rounding of their ends (up to a tenth of a thousandth): they dip through the side and come
+    /// back within the snap. The panel and the beads keep their areas, whichever way it falls.
+    #[test]
+    fn an_arc_ending_on_an_edge_a_hair_off_tangent_leaves_the_areas_alone() {
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for k in 0..4000 {
+            let o = v(15811.4, 2552.7);
+            let (w, h, r) = (384.2, 700.0, 3.0 + (rnd() * 90.0).round() / 10.0);
+            let c = [o, o + v(w, 0.0), o + v(w, h), o + v(0.0, h)];
+            let mut curves = rect(o.x, o.y, o.x + w, o.y + h);
+            let side = k % 4;
+            let along = (c[(side + 1) % 4] - c[side]).normalize();
+            let into = along.perp();
+            let touch = (c[side] + c[(side + 1) % 4]) * 0.5;
+            let off = v(rnd() - 0.5, rnd() - 0.5) * 2e-4 * rnd();
+            let center = touch + into * r + off;
+            let back = k % 8 >= 4;
+            let (start, end) = if back {
+                (along.to_angle() + PI, center - along * r)
+            } else {
+                (along.to_angle() - PI / 2.0, center + along * r)
+            };
+            curves.push(Shape::Arc {
+                center,
+                radius: r,
+                start: DVec2::from_angle(start).to_angle(),
+                sweep: PI / 2.0,
+            });
+            curves.push(line(end, touch + into * 2.0 * r));
+            curves.push(line(touch + into * 2.0 * r, touch));
+            let found = regions(&curves);
+            let all: f64 = found.iter().map(|r| r.area).sum();
+            // (Ends within the snap of one vertex leave a loop open by that much, which this far
+            // out is a tenth of a square millimetre of shoelace; a lost area is thousands.)
+            assert!((all - w * h).abs() < 0.5, "{k}: {all} of {}", w * h);
+            assert!(
+                region_at(&found, o + v(10.0, 10.0)).is_some(),
+                "{k}: the panel has no area"
+            );
+        }
+    }
+
+    /// The fourth side of an area is two lines end to end, where another line ends too.
+    #[test]
+    fn a_side_of_two_lines_end_to_end_closes_an_area() {
+        let (left, right) = (15811.4, 16195.575);
+        let curves = [
+            line(v(left, 2552.7), v(right, 2552.7)),
+            line(v(right, 2552.7), v(right, 0.0)),
+            line(v(right, 0.0), v(left, 0.0)),
+            line(v(left, 0.0), v(left, 2533.65)),
+            line(v(left, 2533.65), v(left, 2552.7)),
+            line(v(left, 2533.65), v(15000.0, 2533.65)),
+        ];
+        let found = regions(&curves);
+        assert_eq!(found.len(), 1);
+        assert!((found[0].area - (right - left) * 2552.7).abs() < 1e-3);
     }
 
     #[test]

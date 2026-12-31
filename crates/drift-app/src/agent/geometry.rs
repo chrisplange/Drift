@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use drift_core::{Constraint, DVec2, Document, EntityId, EntityKind, LineKind};
+use drift_edit::editor::Editor;
 use serde_json::{Map, Value, json};
 
 use super::args;
@@ -20,13 +21,13 @@ struct Points {
 }
 
 impl Points {
-    fn new(doc: &Document, join: bool) -> Self {
+    fn new(ed: &Editor, join: bool) -> Self {
+        let doc = &ed.doc;
         let build: HashSet<EntityId> = if doc.has_made() {
-            let (owners, made) = (doc.wall_owners(), doc.generated());
             let points = doc.iter().filter(|(_, e)| e.kind.is_point());
             points
                 .map(|(id, _)| id)
-                .filter(|id| owners.build(*id) || made.contains(id))
+                .filter(|id| ed.is_build(*id) || ed.is_made(*id))
                 .collect()
         } else {
             HashSet::new()
@@ -327,7 +328,7 @@ pub(super) fn add(s: &mut Session, a: &Value) -> Res {
     let join = args::opt_bool(a, "join")?.unwrap_or(true);
     let ed = &mut s.editor;
     ed.doc.begin();
-    let points = Points::new(&ed.doc, join);
+    let points = Points::new(ed, join);
     let mut build = Build {
         doc: &mut ed.doc,
         points,

@@ -169,16 +169,17 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     let was = s.clone();
     s.source = chain.iter().map(|(c, _)| *c).collect();
     let lines = block_lines(block.drawn(s.set).0);
-    // 2. The curves; a sweep that can't be made keeps what it had.
+    // 2. The curves; a sweep that can't be made keeps what it had when the edit began.
     let made = match sweep(doc, &chain, closed, &lines, &settings(&s)) {
         Ok(made) => made,
         Err(e) => {
             report
                 .notices
                 .push(format!("Sweep {id} can't be made: {e}"));
-            if s != was && doc.set_sweep(id, s).is_ok() {
-                report.changed = true;
-            }
+            let revision = doc.revision();
+            let _ = doc.set_sweep(id, s);
+            doc.put_back_sweep(id);
+            report.changed |= doc.revision() != revision;
             return;
         }
     };
@@ -259,6 +260,13 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     }
     // 4. Write: points first (moved or new), then the curves on them.
     let old = std::mem::take(&mut s.made);
+    // (Centres of its own, from when it couldn't be made, or of a curve the path had, go.)
+    let centers: BTreeSet<EntityId> = (old.curves.values())
+        .filter_map(|c| match doc.get(*c)?.kind {
+            EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => Some(center),
+            _ => None,
+        })
+        .collect();
     let mut new = SweepMade::default();
     for (key, at) in points {
         let kept = old.points.get(&key).copied().filter(|p| doc.contains(*p));
@@ -372,6 +380,9 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
         report.changed = true;
         doc.delete(stale);
     }
+    let revision = doc.revision();
+    doc.drop_loose_centers(centers);
+    report.changed |= doc.revision() != revision;
 }
 
 #[cfg(test)]

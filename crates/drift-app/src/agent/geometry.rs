@@ -14,19 +14,19 @@ use super::{Res, Session};
 struct Points {
     made: Vec<(DVec2, EntityId)>,
     existing: Vec<(DVec2, EntityId)>,
-    /// The points of walls and openings, which sketch geometry never shares (#313): it gets
-    /// one of its own in the same place.
+    /// The points of walls and openings (#313), and those that offsets, arrays and sweeps make,
+    /// which sketch geometry never shares: it gets one of its own in the same place.
     build: HashSet<EntityId>,
 }
 
 impl Points {
     fn new(doc: &Document, join: bool) -> Self {
-        let build: HashSet<EntityId> = if doc.has_walls() {
+        let build: HashSet<EntityId> = if doc.has_made() {
             let owners = doc.wall_owners();
             let points = doc.iter().filter(|(_, e)| e.kind.is_point());
             points
                 .map(|(id, _)| id)
-                .filter(|id| owners.build(*id))
+                .filter(|id| owners.build(*id) || owners.generated(*id))
                 .collect()
         } else {
             HashSet::new()

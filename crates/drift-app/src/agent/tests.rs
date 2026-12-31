@@ -4624,3 +4624,28 @@ fn a_finely_drawn_file_comes_in_as_its_outline() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Geometry drawn from a corner that an offset made gets a point of its own there, as it does
+/// from a wall's: the offset's follow its source.
+#[test]
+fn geometry_never_shares_a_point_something_else_makes() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 0], "to": [0, 1000] }] }),
+    );
+    let ed = &mut s.editor;
+    let line = ed.doc.iter().find(|(_, e)| !e.kind.is_point()).unwrap().0;
+    ed.offset(line, 100.0, drift_core::DVec2::new(500.0, 500.0))
+        .unwrap();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [100, 0], "to": [600, 0] }] }),
+    );
+    let doc = &s.editor.doc;
+    for p in doc.generated_entities() {
+        assert!(doc.users_of(p).all(|c| doc.generated().contains(&c)));
+    }
+}

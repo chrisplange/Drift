@@ -66,6 +66,16 @@ impl Editor {
         // after each frame would end the drag's session.)
         let trim: std::collections::HashSet<EntityId> =
             (self.doc.sweeps().flat_map(|(_, s)| s.made.entities())).collect();
+        // (With the points only it is on: centers of its own, while it can't be made. But not a
+        // point a curve of the drawing's own is on, which the solver pins: that curve is in the
+        // scope, and can't be solved without it.)
+        let trim: std::collections::HashSet<EntityId> = (trim.iter())
+            .flat_map(|id| {
+                let points = self.doc.get(*id).into_iter().flat_map(|e| e.kind.points());
+                points.chain([*id])
+            })
+            .filter(|id| self.doc.users_of(*id).all(|c| trim.contains(&c)))
+            .collect();
         let parts: Vec<std::rc::Rc<std::collections::HashSet<EntityId>>> =
             drift_solver::connected_parts_with(
                 &self.doc,
@@ -1442,6 +1452,11 @@ impl Editor {
         let report = self.solve_in(&dragged, scope.clone());
         let ok = !self.new_conflicts(&report);
         self.index.update_moved(&self.doc, scope.iter().copied());
+        // (So the trim along a path turns with it, not only once the turn is placed.)
+        if self.follow_sweeps() {
+            self.index
+                .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
+        }
         self.carry_hatches();
         (ok, removed)
     }

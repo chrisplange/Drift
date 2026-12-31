@@ -79,7 +79,8 @@ impl Editor {
     /// arrays. Nothing to do, and nothing paid, on a drawing without sweeps. Whether any was
     /// (so driven dimensions on them want measuring again).
     ///
-    /// One that can't be made (too wide for its path now) keeps what it had, and says why.
+    /// One that can't be made (too wide for its path now) keeps what it had when the edit began,
+    /// where it was, and says why.
     pub(crate) fn follow_sweeps(&mut self) -> bool {
         if !self.doc.has_sweeps() || !self.doc.in_transaction() {
             return false;
@@ -100,7 +101,7 @@ impl Editor {
                 records.contains(id)
                     || profiles.contains(&s.profile)
                     || s.source.iter().any(hit)
-                    || s.made.entities().any(|e| touched.contains(&e))
+                    || s.made.entities().any(|e| hit(&e))
             })
             .map(|(id, _)| id)
             .collect();

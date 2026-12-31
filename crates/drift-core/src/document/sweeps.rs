@@ -127,6 +127,87 @@ impl Document {
         }
     }
 
+    /// What sweep `id` made put back as it was when the open transaction began: what a sweep that
+    /// can't be made any more shows, wherever its path goes. Its arcs, round the centres of its
+    /// path's, are given centres of their own where those have moved. (One begun in this
+    /// transaction has nothing to go back to, and keeps what it has.)
+    pub fn put_back_sweep(&mut self, id: SweepId) {
+        let Some(before) = (self.sweep_before_transaction(id)).filter(|s| !s.made.is_empty())
+        else {
+            return;
+        };
+        let Some(mut s) = self.sweeps.get(&id).cloned() else {
+            return;
+        };
+        let now: Vec<EntityId> = s.made.entities().collect();
+        let center = |e: &Entity| match e.kind {
+            EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        };
+        let had: BTreeSet<EntityId> = (now.iter())
+            .filter_map(|e| center(self.entities.get(e)?))
+            .collect();
+        let mut centers: Vec<(DVec2, EntityId)> = (had.iter())
+            .filter_map(|c| Some((self.point(*c).ok()?, *c)))
+            .collect();
+        // (Its points first, which its curves are on.)
+        let points = before.made.points.values();
+        for &e in points.chain(before.made.curves.values()) {
+            let Some(was) = self.entity_before_transaction(e) else {
+                continue;
+            };
+            let mut kind = was.kind;
+            if let Some(c) = center(&was)
+                && let Some(Entity {
+                    kind: EntityKind::Point(at),
+                    ..
+                }) = self.entity_before_transaction(c)
+                && self.point(c).ok() != Some(at)
+            {
+                let own = centers.iter().find(|(p, _)| *p == at).map(|(_, own)| *own);
+                let own = own.unwrap_or_else(|| {
+                    let own = self.add_point(at);
+                    let _ = self.set_entity_layer(own, was.layer);
+                    centers.push((at, own));
+                    own
+                });
+                kind.replace_point(c, own);
+            }
+            // (Looking and on the layer it is now, if it is there.)
+            let to = Entity {
+                kind,
+                ..self.entities.get(&e).copied().unwrap_or(was)
+            };
+            if self.entities.get(&e) != Some(&to) {
+                self.touch(e);
+                self.entities.insert(e, to);
+            }
+        }
+        // The record before what is left over goes, so that the sweep isn't taken as deleted.
+        s.lines = before.lines;
+        s.made = before.made;
+        let kept: BTreeSet<EntityId> = s.made.entities().collect();
+        let _ = self.set_sweep(id, s);
+        let gone: Vec<EntityId> = (now.into_iter())
+            .filter(|e| !kept.contains(e) && self.entities.contains_key(e))
+            .collect();
+        if !gone.is_empty() {
+            self.delete(gone);
+        }
+        self.drop_loose_centers(had);
+    }
+
+    /// Those of `centers`, which a sweep's arcs were round, that nothing uses or names go.
+    pub fn drop_loose_centers(&mut self, centers: impl IntoIterator<Item = EntityId>) {
+        let loose: Vec<EntityId> = (centers.into_iter())
+            .filter(|c| self.entities.contains_key(c))
+            .filter(|c| self.users_of(*c).next().is_none() && !self.is_named(*c))
+            .collect();
+        if !loose.is_empty() {
+            self.delete(loose);
+        }
+    }
+
     /// The sweeps of `block` drawn with `from` are drawn with `to`, a set it has.
     pub fn replace_swept_set(&mut self, block: BlockId, from: u32, to: u32) {
         let has = |b: &Block| to == AS_DRAWN || b.sets.contains_key(&to);

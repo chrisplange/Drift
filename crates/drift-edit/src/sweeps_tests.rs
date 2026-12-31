@@ -1105,3 +1105,115 @@ fn an_array_of_trim_takes_in_a_line_put_into_the_profile() {
     ed.undo();
     assert!(ed.doc == was);
 }
+
+// ----- What the solver-tier review found --------------------------------------------------------
+
+/// A line drawn from a corner of the trim, as another program could, is held by its relation in a
+/// drag of it or of the path.
+#[test]
+fn a_line_on_a_corner_of_the_trim_is_dragged_with_its_relation() {
+    for which in 0..3 {
+        let (mut ed, points) = rounded(true, |_, _| ());
+        let made = &ed.doc.sweeps().next().unwrap().1.made;
+        let corner = *made.points.values().last().unwrap();
+        let at = ed.doc.point(corner).unwrap();
+        ed.doc.begin();
+        let far = ed.doc.add_point(at + v(-300.0, 0.0));
+        let line = ed.doc.add_line(corner, far).unwrap();
+        ed.doc
+            .add_constraint(Constraint::Horizontal { line })
+            .unwrap();
+        assert!(ed.commit("Line"));
+        let ids = [vec![far], vec![points[2]], points.clone()][which].clone();
+        for (went, _) in dragged(&mut ed, &ids, &[v(10.0, 14.0); 3], &points) {
+            assert!(went);
+        }
+        let [a, b] = ends(&ed, line).map(|p| ed.doc.point(p).unwrap());
+        assert!((a.y - b.y).abs() < 1e-6, "{a} {b}");
+        up_to_date(&ed);
+    }
+}
+
+#[test]
+fn too_wide_for_a_round_it_stays_put_while_its_path_moves() {
+    let (mut ed, points) = rounded(true, |_, _| ());
+    let (id, s) = ed.doc.sweeps().next().unwrap();
+    let (profile, path, mut s) = (s.profile, s.source.clone(), s.clone());
+    ed.doc.begin();
+    s.side = Side::Right;
+    ed.doc.set_sweep(id, s).unwrap();
+    assert!(ed.commit("Turn in"));
+    up_to_date(&ed);
+    let shapes = |ed: &Editor| -> Vec<_> {
+        let trim = ed.sweep_curves(id).into_iter();
+        trim.map(|c| (c, ed.doc.shape(c))).collect()
+    };
+    // (A round of 200.)
+    ed.doc.begin();
+    ed.doc.set_block(profile, casing(300.0));
+    assert!(ed.commit("Too wide"));
+    assert!(ed.out.notice.take().is_some());
+    let (was, trim) = (ed.doc.clone(), shapes(&ed));
+    for ids in [points.clone(), vec![points[4]]] {
+        dragged(&mut ed, &ids, &[v(90.0, 30.0); 4], &points);
+        assert_eq!(shapes(&ed), trim);
+        for (c, shape) in &trim {
+            assert_eq!(ed.index.shape(*c).copied(), *shape, "found where it is");
+        }
+        // Again, from there; and opened again.
+        ed.selection = path.iter().copied().collect();
+        assert_eq!(ed.nudge(v(50.0, 0.0)), Some(true));
+        assert_eq!(shapes(&ed), trim);
+        assert_eq!(Editor::new(ed.doc.clone()).doc, ed.doc);
+        // With a profile that fits it is made again, round its path's centers.
+        ed.doc.begin();
+        ed.doc.set_block(profile, casing(60.0));
+        assert!(ed.commit("Fits"));
+        up_to_date(&ed);
+        assert_eq!(loose_points(&ed.doc), 0);
+        for _ in 0..3 {
+            ed.undo();
+        }
+        assert!(ed.doc == was);
+    }
+}
+
+#[test]
+fn it_turns_with_its_path_before_the_turn_is_placed() {
+    let (mut ed, points) = rounded(true, |_, _| ());
+    let path = ed.doc.sweeps().next().unwrap().1.source.clone();
+    let points: BTreeSet<EntityId> = points.into_iter().collect();
+    ed.doc.begin();
+    assert!(ed.rotate_geometry(&path, &points, v(300.0, 300.0), 40.0).0);
+    up_to_date(&ed);
+}
+
+#[test]
+fn a_mirrored_offset_of_an_arc_and_a_line_is_of_both() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [m, a, b, c] =
+        [v(0., 0.), v(500., 0.), v(0., 500.), v(-600., 500.)].map(|p| ed.doc.add_point(p));
+    let path = vec![
+        ed.doc.add_arc(m, a, b).unwrap(),
+        ed.doc.add_line(b, c).unwrap(),
+    ];
+    let axis = [v(3000., 0.), v(3000., 900.)].map(|p| ed.doc.add_point(p));
+    let axis = ed.doc.add_line(axis[0], axis[1]).unwrap();
+    let offset = drift_core::Offset::new(path.clone(), Side::Left, 70.0);
+    let id = ed.doc.add_offset(offset).unwrap();
+    assert!(ed.commit("Offset"));
+    ed.mirror(&path, axis).unwrap();
+    let (_, image) = ed.doc.offsets().find(|(x, _)| *x != id).unwrap();
+    assert_eq!(image.source.len(), 2);
+    let radius = image
+        .made
+        .curves
+        .values()
+        .find_map(|c| match ed.doc.shape(*c)? {
+            Shape::Arc { radius, .. } => Some(radius),
+            _ => None,
+        });
+    assert!((radius.unwrap() - 430.0).abs() < 1e-6, "{radius:?}");
+    assert_eq!(image.made.curves.len(), 2);
+}

@@ -13,24 +13,22 @@ use crate::editor::Editor;
 
 pub use drift_trace::Options as TraceOptions;
 
-impl Editor {
-    /// Trace a picture: the curves of its first picture's strokes, in the sketch, where the
-    /// picture lies (moved, turned and scaled as it is; what its crop hides left out).
-    pub fn trace_picture(
-        &self,
-        id: UnderlayId,
-        options: &TraceOptions,
-    ) -> Result<Vec<Shape>, String> {
-        let u = self.doc.underlay(id).ok_or("That picture is gone")?;
-        let image = u.images.first().ok_or("There is no picture to trace")?;
+/// A picture ready to be traced: its pixels, where it lies and how. Made on the drawing's
+/// thread ([`Editor::trace_job`]) and run on any (it holds nothing of the drawing but
+/// shared pixels), so that tracing a big picture doesn't hold the app up.
+pub struct TraceJob {
+    underlay: drift_core::Underlay,
+    image: drift_core::UnderlayImage,
+    options: TraceOptions,
+}
+
+impl TraceJob {
+    /// Trace it: the curves of its strokes, in the sketch, where the picture lies (moved,
+    /// turned and scaled as it is; what its crop hides left out).
+    pub fn run(&self) -> Vec<Shape> {
+        let (u, image) = (&self.underlay, &self.image);
         let (w, h) = (f64::from(image.width), f64::from(image.height));
-        // A pixel must be square where it lies, and not mirrored: an arc stays an arc then.
         let (across, down) = (image.across / w, image.down / h);
-        let square = (across.length() - down.length()).abs() <= 1e-6 * across.length().max(1e-12)
-            && across.dot(down).abs() <= 1e-6 * across.length_squared();
-        if !square || across.length() < 1e-12 {
-            return Err("The picture is stretched or skewed: it can't be traced".into());
-        }
         let luma = drift_trace::luma_of_rgba(&image.rgba);
         let traced = drift_trace::trace(
             drift_trace::Image {
@@ -38,7 +36,7 @@ impl Editor {
                 height: image.height,
                 luma: &luma,
             },
-            options,
+            &self.options,
         );
         // The picture's pixels (x right, y up from its lower-left corner) to the sketch.
         let corner = image.at + image.down;
@@ -61,7 +59,7 @@ impl Editor {
                 })
             })
         };
-        let shapes = traced
+        traced
             .into_iter()
             .map(|shape| match shape {
                 Shape::Line { a, b } => Shape::Line { a: to(a), b: to(b) },
@@ -85,8 +83,37 @@ impl Editor {
                 other => other,
             })
             .filter(shown)
-            .collect();
-        Ok(shapes)
+            .collect()
+    }
+}
+
+impl Editor {
+    /// Get a picture ready to trace (its first picture), or say why it can't be.
+    pub fn trace_job(&self, id: UnderlayId, options: &TraceOptions) -> Result<TraceJob, String> {
+        let u = self.doc.underlay(id).ok_or("That picture is gone")?;
+        let image = u.images.first().ok_or("There is no picture to trace")?;
+        let (w, h) = (f64::from(image.width), f64::from(image.height));
+        // A pixel must be square where it lies: an arc stays an arc then.
+        let (across, down) = (image.across / w, image.down / h);
+        let square = (across.length() - down.length()).abs() <= 1e-6 * across.length().max(1e-12)
+            && across.dot(down).abs() <= 1e-6 * across.length_squared();
+        if !square || across.length() < 1e-12 {
+            return Err("The picture is stretched or skewed: it can't be traced".into());
+        }
+        Ok(TraceJob {
+            underlay: u.clone(),
+            image: image.clone(),
+            options: *options,
+        })
+    }
+
+    /// Trace a picture, here and now (see [`TraceJob::run`]).
+    pub fn trace_picture(
+        &self,
+        id: UnderlayId,
+        options: &TraceOptions,
+    ) -> Result<Vec<Shape>, String> {
+        Ok(self.trace_job(id, options)?.run())
     }
 
     /// Keep a trace: its curves on the current layer, as a group called `name`, picked (to

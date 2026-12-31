@@ -384,14 +384,15 @@ pub(super) fn heavy(steps: u32, n: u32) -> Mesh {
 fn heavy_model_redraw_times() {
     for (steps, n) in [(8, 96), (20, 512), (40, 1536), (60, 2048)] {
         let mesh = heavy(steps, n);
+        let model = Model::from(mesh.clone());
         let mut o = Options::new("m.stl");
         o.sides.insert(Side::SectionPlan);
         let from = std::time::Instant::now();
-        let set = views(&mesh, &o).unwrap();
+        let set = model.views(&o).unwrap();
         let first = from.elapsed();
         o.cuts.insert(Side::SectionPlan, 0.37);
         let from = std::time::Instant::now();
-        let again = views(&mesh, &o).unwrap();
+        let again = model.views(&o).unwrap();
         let moved = from.elapsed();
         let from = std::time::Instant::now();
         let faces = Faces::new(&mesh);

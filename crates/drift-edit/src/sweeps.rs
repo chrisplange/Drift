@@ -1,12 +1,15 @@
 //! Sweeps in the editor (#1013): keeping them made as the drawing changes
 //! ([`Editor::follow_sweeps`], run by every commit and drag step after the offsets and arrays,
 //! whose curves can be a sweep's path), what is a sweep's, picking one whole, copies, Detach,
-//! and putting right on opening what an older build edited. Nothing makes a sweep here yet.
+//! and putting right on opening what an older build edited. The Sweep tool
+//! (`tools/sweep.rs`) makes them, and the Inspector changes them
+//! ([`Editor::edit_sweeps`]).
 //!
 //! The geometry is `drift_geom::sweeps`; the record is `drift_core::Sweep`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use drift_core::blocks::AS_DRAWN;
 use drift_core::{Amount, BlockId, Document, EntityId, Kind, LayerId, Sweep, SweepId, ViewThing};
 
 use crate::editor::{EditError, Editor};
@@ -42,6 +45,97 @@ impl Editor {
         out
     }
 
+    /// The sweeps picked: any line of one is all of it (a line that comes back with an undo, or
+    /// that an edit makes, isn't picked itself).
+    pub fn selected_sweeps(&self) -> BTreeSet<SweepId> {
+        if !self.doc.has_sweeps() {
+            return BTreeSet::new();
+        }
+        let owners = self.wall_owners();
+        let picked = self.selection.iter();
+        picked.filter_map(|id| owners.sweep(*id)).collect()
+    }
+
+    /// Change sweeps' records (one undo step). One that could be made and couldn't be as `f`
+    /// leaves it refuses them all, saying why. Whether anything changed.
+    pub fn edit_sweeps(
+        &mut self,
+        sweeps: &[SweepId],
+        label: &str,
+        mut f: impl FnMut(&mut Sweep),
+    ) -> Result<bool, EditError> {
+        let mut changed: Vec<(SweepId, Sweep)> = Vec::new();
+        for id in sweeps {
+            let Some(was) = self.doc.sweep(*id) else {
+                continue;
+            };
+            let mut s = was.clone();
+            f(&mut s);
+            if s == *was {
+                continue;
+            }
+            if let Err(why) = drift_geom::sweeps::check(&self.doc, &s)
+                && drift_geom::sweeps::can_be_made(&self.doc, was)
+            {
+                return Err(EditError::Invalid(format!("Not changed: {why}")));
+            }
+            changed.push((*id, s));
+        }
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        let picked = self.selected_sweeps();
+        self.doc.begin();
+        for (id, s) in changed {
+            if let Err(e) = self.doc.set_sweep(id, s) {
+                self.doc.rollback();
+                self.sync();
+                return Err(EditError::Invalid(e.to_string()));
+            }
+        }
+        let ok = self.commit(label);
+        // (Its lines can be others now: what was picked still is, whole.)
+        for id in picked {
+            let set = self.sweep_pick_set(id);
+            self.selection.extend(set);
+        }
+        Ok(ok)
+    }
+
+    /// Set how far from their paths sweeps start, from typed text (a length, or an expression
+    /// of variables, which is kept and worked out again when they change).
+    pub fn set_sweep_reveal(&mut self, sweeps: &[SweepId], text: &str) -> Result<(), EditError> {
+        let reveal = self.array_amount(text, Kind::Length)?;
+        self.edit_sweeps(sweeps, "Reveal", |s| s.reveal = reveal.clone())?;
+        Ok(())
+    }
+
+    /// Draw sweeps with another profile, as its type of the same name if it has one.
+    pub fn set_sweep_profile(
+        &mut self,
+        sweeps: &[SweepId],
+        block: BlockId,
+    ) -> Result<(), EditError> {
+        let types: HashMap<(BlockId, u32), String> = (self.doc.sweeps())
+            .filter_map(|(_, s)| {
+                let b = self.doc.block(s.profile)?;
+                let name = b.sets.get(&b.type_of(s.set)?)?.name.clone();
+                Some(((s.profile, s.set), name))
+            })
+            .collect();
+        let Some(to) = self.doc.block(block).cloned() else {
+            return Ok(());
+        };
+        self.edit_sweeps(sweeps, "Profile", |s| {
+            if s.profile != block {
+                let same = types.get(&(s.profile, s.set));
+                s.set = same.and_then(|n| to.type_named(n)).unwrap_or(AS_DRAWN);
+                s.profile = block;
+            }
+        })?;
+        Ok(())
+    }
+
     /// Whether `id` only follows something else (an offset's source, an array's, a sweep's
     /// path): what a trim or an extend meets there isn't joined to it, nor held on it.
     pub(crate) fn only_follows(&self, id: EntityId) -> bool {
@@ -54,8 +148,10 @@ impl Editor {
         if sweeps.is_empty() {
             return false;
         }
-        self.doc.begin();
         let mut curves: BTreeSet<EntityId> = BTreeSet::new();
+        self.doc.begin();
+        let own: Vec<EntityId> = sweeps.iter().flat_map(|s| self.sweep_curves(*s)).collect();
+        self.keep_in_edit(&own);
         for s in sweeps {
             let own = self.sweep_curves(*s);
             let of: Vec<_> = own.iter().map(|e| ViewThing::Curve(*e)).collect();
@@ -70,6 +166,15 @@ impl Editor {
             self.selected_region = None;
         }
         ok
+    }
+
+    /// Made curves about to be plain ones stay in the group or block that is open: they were in
+    /// it by what made them. Call inside a transaction, before the records go.
+    pub(crate) fn keep_in_edit(&mut self, curves: &[EntityId]) {
+        if let (Some(group), Some(scope)) = (self.edit_group(), self.edit_scope()) {
+            let within = curves.iter().copied().filter(|c| scope.contains(c));
+            let _ = (self.doc).add_group_members(group, within.collect::<Vec<_>>());
+        }
     }
 
     // ----- Keeping sweeps made -----------------------------------------------------------

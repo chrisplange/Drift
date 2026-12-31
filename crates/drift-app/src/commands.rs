@@ -185,6 +185,8 @@ pub(crate) enum Command {
     ExplodeWalls,
     /// The picked offsets' curves as plain curves, no longer following their source (#247).
     DetachOffset,
+    /// The picked sweeps' lines as plain curves, no longer following their path (#1013).
+    DetachSweep,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
     /// X and Y follow the picked line or block copy, or global coordinates.
@@ -506,6 +508,7 @@ pub(crate) enum When {
     Walls,
     /// An offset is picked (all of its pieces).
     Offsets,
+    Sweeps,
     /// A view picked: its crop in the model (nothing else picked), or on the sheet shown.
     PickedView,
     /// A view picked on the sheet shown.
@@ -597,6 +600,7 @@ impl When {
             When::SimilarSource => app.can_select_similar(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
+            When::Sweeps => !app.drawing.editor.selected_sweeps().is_empty(),
             When::PickedView => {
                 app.drawing
                     .picked_view
@@ -675,6 +679,7 @@ impl When {
             When::SimilarSource => "Pick one note, dimension or text first",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
+            When::Sweeps => "Pick a sweep",
             When::PickedView => "Pick a view's crop, or a view on a sheet",
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
@@ -913,6 +918,7 @@ impl Spec {
                 | W::EvenJoint
                 | W::ClosedShapes
                 | W::Offsets
+                | W::Sweeps
                 | W::FilledShape
         ) && !matches!(
             self.command,
@@ -1106,7 +1112,7 @@ pub(crate) const RAIL: &[RailGroup] = {
             slots: &[
                 Slot {
                     head: tool(T::Wall),
-                    more: &[K::WallsFromCurves, K::WallsFromLines],
+                    more: &[K::WallsFromCurves, K::WallsFromLines, tool(T::Sweep)],
                 },
                 Slot {
                     head: tool(T::Opening),
@@ -2809,6 +2815,23 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Curves)
         .words("convert faces import dwg dxf plan pairs"),
+        tool("build.sweep", C::Build, ToolKind::Sweep)
+            .keys(const { &[shift(Key::W)] })
+            .aliases(&["SWEEP"])
+            .words(
+                "trim casing baseboard skirting chair rail crown cornice moulding molding \
+                 architrave profile miter mitre",
+            ),
+        Spec::new(
+            "build.detach_sweep",
+            C::Build,
+            K::DetachSweep,
+            "Detach sweep",
+            "Turn the picked trim into plain curves that no longer follow their path",
+        )
+        .when(When::Sweeps)
+        .aliases(&["DETACHSWEEP"])
+        .words("explode plain curves trim"),
         tool("build.opening", C::Build, ToolKind::Opening)
             .keys(const { &[shift(Key::O)] })
             .aliases(&["DOOR", "DR", "WINDOW", "WN", "OPENING"])

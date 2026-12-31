@@ -53,6 +53,8 @@ rest stand alone.
     sizes, slid, flipped and resized.
 16. [Plans in Blender](tutorials/16-plans-in-blender.md): a plan standing up in Blender, with its
     walls, openings and furniture, following Drift as you draw.
+17. [Trim](tutorials/17-trim.md): casing, baseboard, rails and crown on an elevation, run along
+    a path with their miters.
 
 **Reference.** One page per area, to look things up.
 

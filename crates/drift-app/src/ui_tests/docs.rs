@@ -105,6 +105,7 @@ fn docs_screenshots() {
     shapes();
     importing();
     walls_and_openings();
+    trim();
     offsets();
     block_copy();
     array_preview();
@@ -1163,6 +1164,52 @@ fn importing() {
     h.state_mut().import_now("plan.dxf", text.into_bytes(), 0.0);
     h.run_steps(3);
     shot("import-report.png", &mut h);
+}
+
+/// An interior elevation's trim (tutorial 17), its crown being drawn.
+fn trim() {
+    use drift_edit::trim_profiles::{Starter, TrimProfile};
+    let mut h = harness().unwrap();
+    h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds {
+        min: DVec2::new(-300.0, -200.0),
+        max: DVec2::new(4300.0, 2650.0),
+    });
+    h.run();
+    h.run();
+    let runs: [(Starter, &[(f64, f64)]); 5] = [
+        (
+            Starter::Casing,
+            &[
+                (1600.0, 0.0),
+                (1600.0, 2050.0),
+                (2450.0, 2050.0),
+                (2450.0, 0.0),
+            ],
+        ),
+        (Starter::Baseboard, &[(0.0, 0.0), (1530.0, 0.0)]),
+        (Starter::Baseboard, &[(2520.0, 0.0), (4000.0, 0.0)]),
+        (Starter::ChairRail, &[(0.0, 850.0), (1530.0, 850.0)]),
+        (Starter::ChairRail, &[(2520.0, 850.0), (4000.0, 850.0)]),
+    ];
+    let start = |h: &mut Harness<'_, DriftApp>, s: Starter| {
+        h.state_mut().set_tool(ToolKind::Sweep);
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.choose_trim_profile(TrimProfile::Starter(s));
+        h.run();
+    };
+    for (s, points) in runs {
+        start(&mut h, s);
+        for p in points {
+            click_world(&mut h, DVec2::new(p.0, p.1));
+        }
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    start(&mut h, Starter::Crown);
+    click_world(&mut h, DVec2::new(0.0, 2440.0));
+    h.hover_at(screen(&h, DVec2::new(4000.0, 2440.0)));
+    h.run();
+    shot("trim.png", &mut h);
 }
 
 fn walls_and_openings() {

@@ -30,7 +30,7 @@ pub mod regen;
 mod tests;
 pub use profile::{block_lines, profile_lines};
 use profile::{heading, nearest};
-pub use regen::{can_be_made, regenerate, regenerate_some};
+pub use regen::{can_be_made, check, path_closes, regenerate, regenerate_some};
 
 /// A turn (radians) up to this is a smooth join: no edge of the profile is drawn there, and
 /// the trim has no mitre. About half a degree, so a join a little off from an import is

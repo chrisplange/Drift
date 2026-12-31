@@ -1338,3 +1338,138 @@ fn a_mirrored_offset_of_an_arc_or_a_loop_of_two_is_on_the_same_side_of_it() {
         }
     }
 }
+
+// ----- Changing a sweep (the Inspector) ----------------------------------------------------------
+
+#[test]
+fn a_picked_sweep_is_changed_in_one_step_and_stays_picked_whole() {
+    let (mut ed, id, _) = cased();
+    ed.selection = ed.sweep_pick_set(id);
+    let was = ed.doc.clone();
+    assert!(
+        ed.edit_sweeps(&[id], "Miters", |s| s.mitres = false)
+            .unwrap()
+    );
+    assert_eq!(ed.sweep_curves(id).len(), 8);
+    assert!(
+        ed.edit_sweeps(&[id], "Miters", |s| s.mitres = true)
+            .unwrap()
+    );
+    // (The mitres that came back are other lines, and picked.)
+    assert_eq!(ed.selection.len(), ed.sweep_curves(id).len());
+    assert_eq!(ed.selected_sweeps(), [id].into());
+    ed.undo();
+    ed.undo();
+    assert!(ed.doc == was);
+    assert_eq!(ed.selected_sweeps(), [id].into());
+    assert!(
+        !ed.edit_sweeps(&[id], "Miters", |s| s.mitres = true)
+            .unwrap()
+    );
+}
+
+#[test]
+fn an_edit_that_does_not_fit_is_refused_and_changes_nothing() {
+    let (mut ed, id, _) = cased();
+    let was = ed.doc.clone();
+    let e = ed.edit_sweeps(&[id], "Other side", |s| {
+        s.side = Side::Right;
+        s.reveal = drift_core::Amount::new(390.0);
+    });
+    assert!(e.unwrap_err().to_string().contains("too wide"));
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_reveal_is_typed_as_a_length_or_a_formula() {
+    let (mut ed, id, _) = cased();
+    ed.set_sweep_reveal(&[id], "5").unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().reveal.value, 5.0);
+    ed.set_sweep_reveal(&[id], "-5").unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().reveal.value, -5.0);
+    assert!(ed.set_sweep_reveal(&[id], "wat").is_err());
+    up_to_date(&ed);
+}
+
+#[test]
+fn another_profile_keeps_the_type_of_the_same_name() {
+    let (mut ed, id, _) = cased();
+    ed.doc.begin();
+    let mut other = casing(40.0);
+    other.name = "Slim".into();
+    let wide = other.sets.remove(&1).unwrap();
+    other.sets.insert(7, wide);
+    let slim = ed.doc.add_block(other);
+    let mut plain = casing(30.0);
+    (plain.name, plain.sketch) = ("Plain".into(), None);
+    plain.sets.clear();
+    let plain = ed.doc.add_block(plain);
+    ed.commit("Blocks");
+    ed.set_sweep_profile(&[id], slim).unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, 7);
+    ed.set_sweep_profile(&[id], plain).unwrap();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, AS_DRAWN);
+    up_to_date(&ed);
+    // A starter comes with its block, in one step.
+    let was = ed.doc.clone();
+    ed.set_sweep_starter(&[id], crate::trim_profiles::Starter::Crown)
+        .unwrap();
+    let s = ed.doc.sweep(id).unwrap();
+    assert_eq!(ed.doc.block(s.profile).unwrap().name, "Crown 90");
+    up_to_date(&ed);
+    ed.undo();
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_type_replaced_by_another_is_in_its_sweeps_too() {
+    let (mut ed, id, _) = cased();
+    let block = ed.doc.sweep(id).unwrap().profile;
+    assert_eq!(ed.sweeps_of_type(block, 1), 1);
+    assert_eq!(ed.type_table(block).unwrap().rows[0].sweeps, 1);
+    // (No copy of the block is of it.)
+    assert_eq!(ed.replace_type(block, Some(1), None).unwrap(), 0);
+    assert_eq!(ed.doc.sweep(id).unwrap().set, AS_DRAWN);
+    up_to_date(&ed);
+    ed.undo();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, 1);
+}
+
+/// Drawn in a block that is open and detached there, its lines are the block's still.
+#[test]
+fn detached_in_a_block_edited_in_place_it_stays_in_the_block() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let host = ed.doc.add_block(Block {
+        name: "Host".into(),
+        items: vec![casing(500.0).items[0]],
+        ..Block::default()
+    });
+    let at = drift_core::Instance::new(host, v(9000.0, 0.0));
+    let copy = ed.doc.add_instance(at).unwrap();
+    ed.commit("Place");
+    ed.edit_block(copy);
+    let line = (ed.doc.iter()).find(|(_, e)| !e.kind.is_point()).unwrap().0;
+    ed.doc.begin();
+    let profile = ed.doc.add_block(casing(60.0));
+    let own = Sweep::new(vec![line], Side::Left, profile);
+    let own = ed.doc.add_sweep(own).unwrap();
+    assert!(ed.commit("Sweep"));
+    let trim = ed.sweep_curves(own);
+    assert!(ed.detach_sweeps(&[own]));
+    assert!(trim.iter().all(|c| ed.in_scope(*c)));
+    // An offset likewise.
+    ed.offset(line, 200.0, v(9250.0, -900.0)).unwrap();
+    let x = ed.doc.offsets().next().unwrap().0;
+    let pieces = ed.offset_curves(x);
+    assert!(ed.detach_offsets(&[x]));
+    assert!(pieces.iter().all(|c| ed.in_scope(*c)));
+    ed.finish_block_edit();
+    let items = ed.doc.block(host).unwrap().items.len();
+    assert_eq!(items, 1 + trim.len() + pieces.len());
+    assert_eq!(
+        ed.doc.iter().count(),
+        0,
+        "nothing left behind in the drawing"
+    );
+}

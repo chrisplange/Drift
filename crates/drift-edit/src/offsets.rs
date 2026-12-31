@@ -304,6 +304,11 @@ impl Editor {
             return false;
         }
         self.doc.begin();
+        let own: Vec<EntityId> = offsets
+            .iter()
+            .flat_map(|x| self.offset_curves(*x))
+            .collect();
+        self.keep_in_edit(&own);
         let mut pieces: BTreeSet<EntityId> = BTreeSet::new();
         for x in offsets {
             let own = self.offset_curves(*x);

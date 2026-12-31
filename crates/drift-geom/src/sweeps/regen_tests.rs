@@ -325,3 +325,63 @@ fn a_guide_from_the_trim_goes_by_the_path() {
     let roots = crate::links::source_roots(&doc, &drift_core::LinkSource::Point(point));
     assert!(s.source.iter().all(|c| roots.contains(c)));
 }
+
+/// Joined to both ends of what is there, one curve is still the whole path; and two between the
+/// same points close, whatever else ends there.
+#[test]
+fn a_path_of_one_curve_takes_in_nothing_it_is_joined_to() {
+    let mut doc = Document::new();
+    let p = [(0., 0.), (0., 900.), (700., 900.), (700., 0.)].map(|p| doc.add_point(p.into()));
+    let u: Vec<_> = (0..3)
+        .map(|k| doc.add_line(p[k], p[k + 1]).unwrap())
+        .collect();
+    let foot = doc.add_line(p[3], p[0]).unwrap();
+    assert_eq!(path_now(&doc, &[foot]), Some((vec![(foot, true)], false)));
+    let over = doc.add_line(p[1], p[0]).unwrap();
+    assert_eq!(path_now(&doc, &[over]), Some((vec![(over, true)], false)));
+    let bow = doc.add_point((300.0, 450.0).into());
+    let arc = doc.add_arc(bow, p[0], p[1]).unwrap();
+    assert_eq!(
+        path_now(&doc, &[arc, u[0]]),
+        Some((vec![(arc, true), (u[0], false)], true))
+    );
+}
+
+/// A ring trimmed to an arc while its trim doesn't fit is on its side still once it does.
+#[test]
+fn a_ring_made_an_arc_keeps_its_side_through_a_time_it_cannot_be_made() {
+    let mut doc = Document::new();
+    let slim = doc.add_block(profile(&[0.0, 60.0]));
+    let c = doc.add_point((0.0, 0.0).into());
+    let ring = doc.add_circle(c, 500.0).unwrap();
+    // Inside it.
+    let id = doc
+        .add_sweep(Sweep::new(vec![ring], Side::Right, slim))
+        .unwrap();
+    regenerate(&mut doc);
+    let far = |doc: &Document| {
+        let curves = doc.sweep(id).unwrap().made.curves.values();
+        let shapes = curves.filter_map(|c| doc.shape(*c));
+        shapes.map(|s| s.bounds().max.y).fold(0.0, f64::max)
+    };
+    assert!((far(&doc) - 500.0).abs() < 1e-9);
+    let ends = [(500.0, 0.0), (-500.0, 0.0)].map(|p| doc.add_point(p.into()));
+    let arc = EntityKind::Arc {
+        center: c,
+        start: ends[0],
+        end: ends[1],
+    };
+    doc.set_entity_kind(ring, arc).unwrap();
+    let mut s = doc.sweep(id).unwrap().clone();
+    s.reveal = drift_core::Amount::new(600.0);
+    doc.set_sweep(id, s).unwrap();
+    for _ in 0..3 {
+        assert_eq!(regenerate(&mut doc).notices.len(), 1);
+    }
+    let mut s = doc.sweep(id).unwrap().clone();
+    s.reveal = drift_core::Amount::new(0.0);
+    doc.set_sweep(id, s).unwrap();
+    assert!(regenerate(&mut doc).notices.is_empty());
+    assert!((far(&doc) - 500.0).abs() < 1e-9);
+    assert!(!regenerate(&mut doc).changed);
+}

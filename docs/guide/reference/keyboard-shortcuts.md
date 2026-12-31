@@ -111,10 +111,11 @@ With no key (use the Draw menu or the command palette): **Sheet index**, **Revis
 | Key | Command | Does |
 |---|---|---|
 | W | **Wall** | Walls along a centreline: they join the walls they meet. W again: arcs; Space: orientation |
+| Shift+W | **Sweep** | Trim along a path: casing, baseboard, chair rail, crown, with its miters. Shift+W again: arcs, or pick a path |
 | Shift+O | **Opening** | Doors, windows and openings in walls: hover a wall, click to place. Space: the way it opens; type the offset, Tab: width |
 | I | **Place block** | Place copies of a block from the Blocks tab; R turns, X mirrors |
 
-With no key (use the Build menu or the command palette): **Walls from curves**, **Walls from lines**, **Room**, **Join walls**, **Unjoin walls**, **Explode walls**.
+With no key (use the Build menu or the command palette): **Walls from curves**, **Walls from lines**, **Detach sweep**, **Room**, **Join walls**, **Unjoin walls**, **Explode walls**.
 
 ## Modify
 

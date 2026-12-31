@@ -9069,6 +9069,54 @@ fn a_gap_adds_no_concentric_the_sketch_already_implies() {
     }
 }
 
+/// Centres held together one way only (both level by a Fix Y, or both on one level line) are
+/// not concentric yet: the gap adds the Concentric, and they stay together (the late review
+/// of #860: it was left out, and a drag took them 30 mm apart with the gap still on them).
+#[test]
+fn a_gap_holds_centres_the_sketch_holds_only_one_way() {
+    for on_a_line in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (c1, c2) = (ed.doc.add_point(v(0.0, 0.0)), ed.doc.add_point(v(0.0, 0.0)));
+        let inner = ed.doc.add_circle(c1, 40.0).unwrap();
+        let outer = ed.doc.add_circle(c2, 65.0).unwrap();
+        let ends = [v(-200.0, 0.0), v(200.0, 0.0)].map(|p| ed.doc.add_point(p));
+        let l = ed.doc.add_line(ends[0], ends[1]).unwrap();
+        ed.commit("Rings");
+        let held: Vec<Constraint> = if on_a_line {
+            ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: l }])
+                .unwrap();
+            [c1, c2]
+                .map(|point| Constraint::PointOnCurve { point, curve: l })
+                .into()
+        } else {
+            [c1, c2]
+                .map(|point| Constraint::FixY { point, y: 0.0 })
+                .into()
+        };
+        for c in held {
+            ed.add_constraints("Held", &[c]).unwrap();
+        }
+        let gap = Constraint::RadialGap {
+            a: inner,
+            b: outer,
+            value: 25.0,
+        };
+        ed.add_constraints("Gap", &[gap]).unwrap();
+        assert!(
+            ed.doc
+                .constraints()
+                .any(|(_, c)| matches!(c, Constraint::Concentric { .. })),
+            "on a line {on_a_line}"
+        );
+        let to = ed.doc.point(c2).unwrap() + v(30.0, 0.0);
+        ed.move_point_to(c2, to);
+        let apart = (ed.doc.point(c1).unwrap()).distance(ed.doc.point(c2).unwrap());
+        assert!(apart < 1e-6, "on a line {on_a_line}: {apart} apart");
+        assert!(ed.analysis().conflicts.is_empty());
+    }
+}
+
 /// A gap made a reference, its circles dragged past each other, then made driving again
 /// holds them as they are now, inner first: nothing moves (their sizes swapped: re-review
 /// of #521, #523).

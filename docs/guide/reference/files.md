@@ -226,6 +226,11 @@ elevations drawn from the model that comes back.
 
 ## The model file from Blender
 
+After its first lines the file may have more that are comments to any other program: a `# camera:` line
+for each orthographic camera sent as a view (where it stands, its axes, its frame and how far it sees),
+and, in a plan's model, an `# own:` line naming the objects that are the plan's own. See
+[Cameras as views](../tutorials/16-plans-in-blender.md#cameras-as-views).
+
 With **Send Model to Drift** on for a plan in Blender (ticked, or by itself for a plan opened from a Drift
 that draws views from models, once the drawing has a section or an elevation mark), the add-on writes `Plan.drift-model.obj` beside the
 link file on each save of the .blend; see

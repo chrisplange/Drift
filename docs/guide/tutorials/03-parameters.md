@@ -41,7 +41,9 @@ double-clicking one shows `width / 2` again.
 - **Type a new value:** click the variable's value field, type `120` and press Enter. The
   panel resizes and its height follows.
 - **Scrub it:** drag the slider. The sketch re-solves live as you drag. A value the sketch
-  can't take is skipped, and releasing the slider makes one undo step.
+  can't take is skipped, and releasing the slider makes one undo step. The slider's range
+  stays around the value you set, which sits in the middle: drag back there, or double-click
+  the slider, to return to it. Type a new value to get a new range around it.
 
 Each change is one undo step. A change that would break the sketch (a negative length, or a
 conflict) is refused with the reason, and nothing moves.

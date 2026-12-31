@@ -2573,6 +2573,22 @@ def sent_on_saving():
     assert f.root[plan.MARKS] == 3 and settings.send_model
     f.drift(lambda data: data.update(marks=[]))
     assert not settings.send_model
+    # …or a camera sent as a view, wherever it is in the scene. With it picked, its plan is sent.
+    eye = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+    ctx.scene.collection.objects.link(eye)
+    eye.data.type = "ORTHO"
+    assert not settings.send_model
+    eye.drift_camera.view = True
+    assert settings.send_model
+    ui.select(ctx, [eye])
+    assert ui.sent_from(ctx) == f.root and ui.DRIFT_PT_send.poll(ctx)
+    assert not ui.DRIFT_PT_plan.poll(ctx)
+    assert bpy.ops.drift.send_model() == {"FINISHED"}
+    assert '"name": "Eye"' in Read(path).text
+    os.remove(path)
+    eye.data.type = "PERSP"
+    assert not settings.send_model, "a perspective camera is no view"
+    bpy.data.objects.remove(eye)
     f.back()
     assert settings.send_model
     # …until it is said here, either way.

@@ -320,10 +320,11 @@ impl DriftApp {
             return;
         };
         let ed = &self.drawing.editor;
-        match reading(|| ed.plan_at_marks(&model, &file)) {
-            Ok(plan) if plan.lost.is_empty() => self.draw_at_marks(offer),
+        let extras = &self.drawing.model_follow.extras;
+        match reading(|| ed.lost_by_drawing(&model, &file, extras)) {
+            Ok(lost) if lost.is_empty() => self.draw_at_marks(offer),
             // (The notice says so.)
-            Ok(plan) => self.drawing.model_follow.held = plan.lost,
+            Ok(lost) => self.drawing.model_follow.held = lost,
             Err(e) => {
                 self.drawing.model_follow.settled = Some(offer);
                 self.status_error_next = Some(not_drawn(&file, &e));
@@ -384,7 +385,7 @@ impl DriftApp {
         let ed = &mut self.drawing.editor;
         // At the marks, where there is one to draw at; then what its cameras see, and what was
         // added in the plan.
-        let at_marks = !offer.1.is_empty() || ed.doc.models().any(|(_, m)| m.at_marks());
+        let at_marks = ed.draws_at_marks();
         let (done, sighted) = ed.as_one_step("Update 3D views", |ed| {
             let done = reading(|| match at_marks {
                 true => ed.update_at_marks(&model, &file),
@@ -400,7 +401,7 @@ impl DriftApp {
         follow.settled = Some(offer);
         follow.held.clear();
         match done {
-            Ok(report) => {
+            Ok(mut report) => {
                 let made = self
                     .drawing
                     .editor
@@ -420,6 +421,7 @@ impl DriftApp {
                     said = format!("Drew from {}", file.name);
                 }
                 said.push_str(&super::model_ui::sights_said(&sighted));
+                report.lost.extend(sighted.lost);
                 if !report.lost.is_empty() {
                     let lost = report.lost.len();
                     said.push_str(&format!(". {lost} on them couldn't be kept"));
@@ -515,8 +517,9 @@ impl DriftApp {
             });
         match offer {
             Some(offer) if update => {
+                let views = self.drawing.editor.doc.views().count();
                 self.draw_at_marks(offer);
-                if first && self.drawing.editor.doc.models().any(|(_, m)| m.at_marks()) {
+                if first && self.drawing.editor.doc.views().count() > views {
                     // (They are out of sight else.)
                     self.show_sheet(None);
                     self.drawing.view.fit_target = Some(self.fit_bounds());

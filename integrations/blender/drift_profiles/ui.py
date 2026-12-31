@@ -189,11 +189,13 @@ def may_be_around(_self, collection):
 
 def sent_unless_said(self, value, is_set):
     """Until it is ticked or unticked here, a plan's model goes where Drift draws views from one and
-    the drawing has a section or an elevation mark for it to draw."""
+    has one to draw: the drawing has a section or an elevation mark, or a camera here is a view."""
     if is_set:
         return value
     root = self.id_data
-    return bool(root.get(plan.MODEL_WANTED) and root.get(plan.MARKS))
+    if not root.get(plan.MODEL_WANTED):
+        return False
+    return bool(root.get(plan.MARKS)) or model.has_view(source.scene_of(root, bpy.context.scene))
 
 
 class DRIFT_PG_plan(bpy.types.PropertyGroup):
@@ -258,7 +260,7 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         description="Each time the .blend is saved, write the plan as it stands here, with what is "
         "built round it, beside the drawing: Drift draws sections and elevations from it. On by "
         "itself for a plan opened from a Drift that draws them, once the drawing has a section or an "
-        "elevation mark",
+        "elevation mark, or a camera is sent as a view",
         default=False,
         get_transform=sent_unless_said,
     )
@@ -675,6 +677,17 @@ class DRIFT_OT_move_storey(bpy.types.Operator):
         return {"FINISHED"} if storeys.move(root, 1 if self.up else -1) else {"CANCELLED"}
 
 
+def sent_from(context):
+    """The plan whose model is sent from here: the active object's, or, with a camera active, the
+    only one of the scene (a camera is of no plan, but it is sent with one)."""
+    thing = context.active_object
+    root = plan.root_of(thing)
+    if root is not None or thing is None or thing.type != "CAMERA":
+        return root
+    there = [r for r in source.local(plan.roots()) if context.scene in r.users_scene]
+    return there[0] if len(there) == 1 else None
+
+
 class DRIFT_OT_send_model(bpy.types.Operator):
     """Write the plan's model beside the drawing now, for Drift to draw sections and elevations from"""
 
@@ -684,10 +697,10 @@ class DRIFT_OT_send_model(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return plan.root_of(context.active_object) is not None
+        return sent_from(context) is not None
 
     def execute(self, context):
-        root = plan.root_of(context.active_object)
+        root = sent_from(context)
         sent, text = model.try_to_send(root)
         if not sent:
             text = text or model.unsent(root)
@@ -961,12 +974,16 @@ class DRIFT_PT_send(PlanPanel, bpy.types.Panel):
     bl_label = "Send Model to Drift"
     bl_idname = "DRIFT_PT_send"
 
+    @classmethod
+    def poll(cls, context):
+        return sent_from(context) is not None
+
     def draw_header(self, context):
-        root = plan.root_of(context.active_object)
+        root = sent_from(context)
         self.layout.prop(root.drift_plan_settings, "send_model", text="")
 
     def draw(self, context):
-        layout, root = self.layout, plan.root_of(context.active_object)
+        layout, root = self.layout, sent_from(context)
         settings = root.drift_plan_settings
         column = layout.column()
         column.active = settings.send_model

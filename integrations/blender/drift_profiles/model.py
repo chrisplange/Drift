@@ -83,6 +83,11 @@ def is_ortho(thing):
     return thing is not None and thing.type == "CAMERA" and thing.data.type == "ORTHO"
 
 
+def has_view(scene):
+    """Whether a camera of a scene is sent as a view."""
+    return any(is_ortho(thing) and thing.drift_camera.view for thing in scene.objects)
+
+
 def cameras_of(scene, root, scale):
     """The orthographic cameras of a scene that are ticked for Drift, as :mod:`obj` has them, from where
     ``root`` stands (or as they stand in the world): ``(those sent as views, those that limit)``. One

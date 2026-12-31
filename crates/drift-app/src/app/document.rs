@@ -325,6 +325,7 @@ impl DriftApp {
         if let Some(key) = self.model_unit.and_then(app::model_ui::unit_key) {
             prefs.push(format!("modelunit={key}"));
         }
+        prefs.push(format!("tracewith={}", self.trace_with.to_pref()));
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("pngweights={}", self.png_weights.to_pref()));
@@ -510,6 +511,11 @@ impl DriftApp {
                     }
                 }
                 "ai" => self.ai_link = on,
+                "tracewith" => {
+                    if let Some(with) = app::trace_ui::TraceWith::from_pref(value) {
+                        self.trace_with = with;
+                    }
+                }
                 "models" => self.model_views = on,
                 "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),

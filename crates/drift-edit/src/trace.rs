@@ -184,6 +184,10 @@ impl TraceJob {
     }
 }
 
+/// A mirror line (two points of the sketch) and the pairs of curves, by their place in the
+/// preview, to make mirror images about it.
+pub type MirrorPairs = ([DVec2; 2], Vec<(usize, usize)>);
+
 /// What an assistant asks of a trace it was shown ([`Editor::edit_trace`]): which curves,
 /// by their place in the preview, never where a curve is to go.
 #[derive(Clone, Debug, Default)]
@@ -195,7 +199,7 @@ pub struct TraceEdit {
     pub join: Vec<Vec<usize>>,
     /// Pairs to make mirror images of each other (the second becomes the first's image)
     /// about a line through two points of the sketch.
-    pub symmetric: Vec<([DVec2; 2], Vec<(usize, usize)>)>,
+    pub symmetric: Vec<MirrorPairs>,
 }
 
 /// What an edit of a trace did.

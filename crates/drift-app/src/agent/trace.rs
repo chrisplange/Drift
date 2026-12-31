@@ -591,7 +591,7 @@ fn path_data(d: &str) -> Result<Vec<Shape>, String> {
             handle = None;
             return Ok(());
         }
-        if n.is_empty() || n.len() % take != 0 {
+        if n.is_empty() || !n.len().is_multiple_of(take) {
             return Err(format!("`{c}` takes its numbers {take} at a time"));
         }
         let mut c = c;

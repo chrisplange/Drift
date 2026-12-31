@@ -795,7 +795,16 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     h.run_steps(4);
     let trace = h.state().trace.as_ref().expect("a trace to look at");
     assert_eq!(trace.started, 1);
-    assert_eq!((trace.id, trace.shapes.len()), (id, 4));
+    let shapes = &h
+        .state()
+        .drawing
+        .editor
+        .tracing
+        .preview
+        .as_ref()
+        .unwrap()
+        .shapes;
+    assert_eq!((trace.id, shapes.len()), (id, 4));
     assert_eq!(lines(&h), 0);
     save_png("drift_ui_trace_preview.png", &mut h);
     // Cancel leaves everything as it was.
@@ -812,10 +821,7 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     assert!(
         h.state().trace.is_none(),
         "Keep kept it: started {:?}",
-        h.state()
-            .trace
-            .as_ref()
-            .map(|t| (t.started, t.shapes.len()))
+        h.state().trace.as_ref().map(|t| t.started)
     );
     assert_eq!(lines(&h), 4);
     let ed = &h.state().drawing.editor;
@@ -847,4 +853,120 @@ fn a_picked_picture_is_traced_and_the_trace_kept() {
     );
     assert!(h.state_mut().drawing.editor.undo());
     assert_eq!(h.state().drawing.editor.doc.blocks().count(), 0);
+}
+
+/// #983: asked each time, Trace… asks where; Ask the assistant is the user's leave for the
+/// drawing's pictures and leaves a request pending; what an assistant then does to the
+/// trace, or draws itself, is the preview here, said to be what it is, and the user's to
+/// keep.
+#[test]
+fn an_assistant_is_asked_to_help_trace_a_picture() {
+    use crate::agent::{LiveDoc, call_live};
+    use crate::app::trace_ui::TraceWith;
+    use drift_edit::trace::TraceOrigin;
+    use serde_json::{Value, json};
+
+    for with in TraceWith::ALL {
+        assert_eq!(TraceWith::from_pref(with.to_pref()), Some(with));
+    }
+    let Some(mut h) = harness() else { return };
+    // 200 × 100 pixels, white, with a black box drawn on it 3 pixels wide.
+    let mut rgba = vec![255u8; 200 * 100 * 4];
+    for y in 0..100u32 {
+        for x in 0..200u32 {
+            let in_x = (39..=161).contains(&x);
+            let in_y = (19..=81).contains(&y);
+            let edge = (in_x && (y.abs_diff(20) <= 1 || y.abs_diff(80) <= 1))
+                || (in_y && (x.abs_diff(40) <= 1 || x.abs_diff(160) <= 1));
+            if edge {
+                let i = ((y * 200 + x) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    let file = drift_io::picture::png_file(200, 100, &rgba, None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("box.png", picture, DVec2::new(0.0, 0.0), 100.0)
+        .unwrap();
+    h.state_mut().trace_with = TraceWith::Ask;
+    h.run();
+    // An assistant on the link, working on the drawing in front.
+    let live = |h: &mut Harness<'_, DriftApp>, args: Value| {
+        let ctx = h.ctx.clone();
+        let doc = LiveDoc {
+            editor: &mut h.state_mut().drawing.editor,
+            version: Default::default(),
+            path: None,
+            meta: Default::default(),
+            ctx,
+            new_rules: Default::default(),
+        };
+        call_live(doc, "trace_image", &args, None).0
+    };
+    let lines = |h: &Harness<'_, DriftApp>| count(h, |k| matches!(k, EntityKind::Line { .. }));
+
+    // Before the user says so, the picture isn't given.
+    let refused = live(&mut h, json!({ "action": "review" }));
+    assert!(refused.is_error, "{}", refused.json);
+
+    // Trace…: asked where. Nothing is traced until it is said.
+    h.get_by_label("Trace…").click();
+    h.run();
+    h.get_by_label("On this computer");
+    assert_eq!(h.state().trace.as_ref().map(|t| t.started), Some(0));
+    assert!(!h.state().drawing.editor.tracing.shared);
+    h.get_by_label("Ask the assistant").click();
+    h.run();
+    h.state_mut().wait_for_trace();
+    h.run();
+    let tracing = &h.state().drawing.editor.tracing;
+    assert!(tracing.shared);
+    assert_eq!(tracing.asked, Some(id));
+    assert_eq!(tracing.preview.as_ref().map(|p| p.shapes.len()), Some(4));
+    h.get_by_label_contains("Waiting for the assistant");
+
+    // The assistant looks, and takes a curve out: the preview here is that, said to be.
+    let seen = live(&mut h, json!({ "action": "review" }));
+    assert!(!seen.is_error && seen.image.is_some(), "{}", seen.json);
+    assert_eq!(seen.json["pending"], format!("trace image {id}"));
+    let done = live(&mut h, json!({ "action": "apply", "delete": [1] }));
+    assert!(!done.is_error, "{}", done.json);
+    h.run();
+    h.get_by_label_contains("tidied by the assistant");
+    let tracing = &h.state().drawing.editor.tracing;
+    assert_eq!(tracing.asked, None);
+    assert_eq!(
+        tracing.preview.as_ref().map(|p| (p.shapes.len(), p.origin)),
+        Some((3, TraceOrigin::Reviewed))
+    );
+    assert_eq!(lines(&h), 0);
+    save_png("drift_ui_trace_reviewed.png", &mut h);
+    // Keep is the user's: three lines, one undo step.
+    h.get_by_label("Keep").click();
+    h.run();
+    assert_eq!(lines(&h), 3);
+    assert!(h.state().drawing.editor.tracing.preview.is_none());
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(lines(&h), 0);
+
+    // A redraw put with no panel open shows up in the picture's Inspector, said to be one.
+    h.state_mut().drawing.editor.selected_underlay = None;
+    h.run();
+    let put = live(
+        &mut h,
+        json!({ "action": "put", "size": [200, 100], "paths": ["M40 20 H160 V80 H40 Z"] }),
+    );
+    assert!(!put.is_error, "{}", put.json);
+    h.run();
+    h.run();
+    h.get_by_label_contains("redrawn by the assistant");
+    assert_eq!(h.state().trace.as_ref().map(|t| t.id), Some(id));
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().drawing.editor.tracing.preview.is_none() && h.state().trace.is_none());
+    assert_eq!(lines(&h), 0);
 }

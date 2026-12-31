@@ -362,6 +362,23 @@ impl DriftApp {
                  switch drawings, an assistant is told before it changes anything. Only \
                  programs running as you on this computer can connect.",
         );
+        theme::row(ui, "Image tracing", |ui| {
+            egui::ComboBox::from_id_salt("trace_with")
+                .selected_text(self.trace_with.name())
+                .show_ui(ui, |ui| {
+                    for with in app::trace_ui::TraceWith::ALL {
+                        ui.selectable_value(&mut self.trace_with, with, with.name());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "What Trace… on a placed picture does. On this computer: Drift traces \
+                     it, and nothing leaves the computer unless you press Ask the assistant. \
+                     Through the AI link: Drift traces it and asks a connected assistant to \
+                     tidy the trace, or to draw a photo's lines: the picture leaves this \
+                     computer. Ask each time: you choose when you press Trace….",
+                );
+        });
         if let Some(e) = &self.link.failed {
             ui.label(
                 egui::RichText::new(format!("The link couldn't start: {e}"))

@@ -1178,6 +1178,8 @@ pub struct DriftApp {
     updates: app::update_ui::Updates,
     /// AI assistants may edit the open drawing through the live link (a preference).
     ai_link: bool,
+    /// Where Trace… on a picture has it traced: here, or with an assistant on the AI link.
+    trace_with: app::trace_ui::TraceWith,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
     /// The views at the drawing's marks are updated from Blender's model without asking (a
@@ -1440,6 +1442,7 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             ai_link: false,
+            trace_with: Default::default(),
             model_views: false,
             model_by_itself: false,
             #[cfg(not(target_arch = "wasm32"))]

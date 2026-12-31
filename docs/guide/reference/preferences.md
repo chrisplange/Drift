@@ -135,6 +135,12 @@ or another assistant connected through `drift-mcp`, then works on the drawing in
 window, and you see each change as it is made. It is off until you turn it on. See
 [Drawing with AI assistants](../ai/assistants.md).
 
+**Image tracing** sets what **Trace…** on a placed picture does. *On this computer* (the
+default): Drift traces it, and nothing leaves the computer unless you press **Ask the
+assistant** in the Trace panel. *Through the AI link*: Drift traces it and asks a connected
+assistant to tidy the trace, or to draw a photo's lines; the picture leaves your computer.
+*Ask each time*: you choose when you press Trace….
+
 **Server** shows where the installed `drift-mcp` is. **Copy Claude Desktop config** copies
 the entry to paste into Claude Desktop's `claude_desktop_config.json`, with `--root` set to
 your Documents folder.

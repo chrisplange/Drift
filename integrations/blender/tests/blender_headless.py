@@ -21,6 +21,7 @@ import tempfile
 import traceback
 
 import bpy
+from mathutils import Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -29,6 +30,7 @@ import drift_profiles  # noqa: E402
 from drift_profiles import (  # noqa: E402
     convert,
     curves,
+    frames,
     materials,
     model,
     obj as objs,
@@ -2884,6 +2886,87 @@ def cameras_sent():
     assert near(json.loads(line[len(objs.CAMERA) :])["at"], (-10.0, -9.0, 1.5)), line
     shown = panel(f.root, "VIEW_3D")
     assert "Views: South" in shown, shown
+
+    # A frame of its own starts as it is, and is then no matter of the render's.
+    def told():
+        """The cameras' own file, or None."""
+        try:
+            with open(model.moved_path(f.root), encoding="utf-8") as said:
+                head, *lines = said.read().splitlines()
+        except FileNotFoundError:
+            return None
+        assert head + "\n" == objs.MOVED_HEAD
+        return [json.loads(line[len(objs.CAMERA) :]) for line in lines]
+
+    f.root.drift_plan_settings.send_model = True
+    ui.auto_reload()
+    assert told() is None, "as the model has it"
+    south.drift_camera.own_frame = True
+    assert near((south.drift_camera.width, south.drift_camera.height), (10.0, 5.625))
+    ui.auto_reload()
+    assert told() is None
+    south.drift_camera.height = 3.0
+    scene.render.resolution_y = 1920
+    ui.auto_reload()
+    (said,) = told()
+    assert near((said["width"], said["height"]), (10.0, 3.0)), said
+    at = frames.corners(south, scene)
+    assert near((*at[0], *at[2]), (-5.0, -9.0, 0.0, 5.0, -9.0, 3.0)), at
+    assert {"Own Frame", "Width", "Height"} <= set(panel(south, "PROPERTIES"))
+    # A side is dragged by itself, to a corner of what is modelled however far off it is; the camera
+    # stays. (The dragging itself wants a window: what it comes to is what is looked at here.)
+    held = frames.Held(south, scene, "LEFT")
+    held.pull(Vector((-2.0, 40.0, 7.0)))
+    at = frames.corners(south, scene)
+    assert near((*at[0], *at[2]), (-2.0, -9.0, 0.0, 5.0, -9.0, 3.0)), at
+    assert near(south.location, (0.0, -9.0, 1.5))
+    frames.Held(south, scene, "TOP_RIGHT").pull(Vector((1.0, 0.0, 2.4)))
+    at = frames.corners(south, scene)
+    assert near((*at[0], *at[2]), (-2.0, -9.0, 0.0, 1.0, -9.0, 2.4)), at
+    held.let_go()
+    at = frames.corners(south, scene)
+    assert near((*at[0], *at[2]), (-5.0, -9.0, 0.0, 5.0, -9.0, 3.0)), at
+    assert frames.pulled(0.0, 1.0, 1, -4.0) == (0.0, frames.LEAST), "never inside out"
+    points = frames.scene_corners(bpy.context.evaluated_depsgraph_get())
+    house = f.walls("w1", "w2")
+    corner = house.matrix_world @ house.data.vertices[0].co
+    assert min((Vector(p.tolist()) - corner).length for p in points) < 1e-4
+    flat = frames.on_screen(points[:1], Matrix.Identity(4), 200, 100)
+    assert near(flat[0], ((points[0][0] + 1.0) * 100.0, (points[0][1] + 1.0) * 50.0))
+    assert frames.nearest(flat, flat[0] + 3.0, 14.0) == 0
+    assert frames.nearest(flat, flat[0] + 30.0, 14.0) is None
+    # Moved, Drift is told, once, and the model is left alone.
+    stamp = os.stat(model.path_of(f.root)).st_mtime_ns
+    south.location.x = 2.0
+    bpy.context.view_layer.update()
+    ui.auto_reload()
+    (said,) = told()
+    assert near(said["at"], (-8.0, -9.0, 1.5)), said
+    then = os.stat(model.moved_path(f.root)).st_mtime_ns
+    ui.auto_reload()
+    assert os.stat(model.moved_path(f.root)).st_mtime_ns == then
+    assert os.stat(model.path_of(f.root)).st_mtime_ns == stamp
+    # Sent, the model has it, and the other file goes.
+    assert model.send(f.root) and told() is None
+    ui.auto_reload()
+    assert told() is None
+    # What a limiting camera lets through waits for the model; and nothing is told unasked.
+    south.drift_camera.limit = True
+    south.location.x = 3.0
+    bpy.context.view_layer.update()
+    ui.auto_reload()
+    assert told() is None
+    south.drift_camera.limit = False
+    f.root.drift_plan_settings.send_model = False
+    ui.auto_reload()
+    assert told() is None
+    f.root.drift_plan_settings.send_model = True
+    ui.auto_reload()
+    assert near(told()[0]["at"], (-7.0, -9.0, 1.5))
+    # No view any more: Drift has none to follow.
+    south.drift_camera.view = False
+    ui.auto_reload()
+    assert told() == []
     shutil.rmtree(f.dir)
 
 

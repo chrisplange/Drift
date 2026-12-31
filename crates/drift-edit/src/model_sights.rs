@@ -60,6 +60,16 @@ fn name_of(sight: &Sight) -> &str {
     }
 }
 
+/// The file as a sight's record keeps it: with a sum of its own for a camera that was moved since
+/// the file was written, so that only the views whose cameras moved are drawn again.
+fn file_for(file: &ModelFile, extras: &Extras, sight: &Sight) -> ModelFile {
+    let moved = extras.moved.get(&sight.camera);
+    ModelFile {
+        hash: file.hash ^ moved.filter(|_| !sight.in_place).unwrap_or(&0),
+        ..file.clone()
+    }
+}
+
 impl Editor {
     /// Do `work`, and make the steps it took one step, called `label`: what one click asked
     /// for is one thing to take back.
@@ -85,23 +95,24 @@ impl Editor {
         sights(model, extras)
             .iter()
             .any(|s| match self.sight_record(&file.name, s) {
-                Some((_, m)) => m.hash != file.hash || s.changed(m).is_some(),
+                Some((_, m)) => m.hash != file_for(file, extras, s).hash || s.changed(m).is_some(),
                 None => true,
             })
     }
 
     /// What of the drawing would be lost by drawing the model where the drawing and the file ask
-    /// for it, at the marks (where there are any) and as sights, or why it can't be.
+    /// for it, `at_marks` and as sights, or why it can't be.
     pub fn lost_by_drawing(
         &self,
         model: &Model,
         file: &ModelFile,
         extras: &Extras,
+        at_marks: bool,
     ) -> Result<Vec<String>, String> {
         let mut trial = Editor::new(self.doc.clone());
         trial.prefs = self.prefs.clone();
         let mut lost = Vec::new();
-        if trial.draws_at_marks() {
+        if at_marks {
             lost = trial.update_at_marks(model, file)?.lost;
         }
         lost.extend(trial.update_sights(model, file, extras).lost);
@@ -118,6 +129,7 @@ impl Editor {
     fn draw_sights(&mut self, model: &Model, file: &ModelFile, extras: &Extras) -> Sighted {
         let mut done = Sighted::default();
         for sight in sights(model, extras) {
+            let file = &file_for(file, extras, &sight);
             let known = self.sight_record(&file.name, &sight);
             let known = known.map(|(id, m)| (id, m.clone()));
             let drawn = match known {

@@ -35,6 +35,9 @@ import uuid
 from itertools import chain
 
 EXTENSION = ".drift-model.obj"
+#: The file of moved cameras, beside that one, and its first line: see ``model``.
+MOVED = ".drift-cameras"
+MOVED_HEAD = "# Drift cameras 1\n"
 HEAD = "# Drift model 1\n# source: {}\n# unit: m\n# up: Z\n"
 
 #: Drift cuts names to 200 letters: with some to spare for a number.
@@ -264,6 +267,24 @@ def save(path, text):
                 return False
     except (FileNotFoundError, UnicodeDecodeError):
         pass
+    put(path, text)
+    return True
+
+
+def cameras_in(path):
+    """The cameras' lines of a model file. Raises OSError."""
+    lines = []
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
+        for line in f:
+            if not line.startswith("#"):
+                break
+            if line.startswith(CAMERA):
+                lines.append(line)
+    return lines
+
+
+def put(path, text):
+    """Write a file whole. Raises OSError."""
     part = "{}.{}.tmp".format(path, uuid.uuid4().hex[:8])
     try:
         with open(part, "w", encoding="utf-8", newline="") as f:
@@ -275,4 +296,3 @@ def save(path, text):
         except OSError:
             pass
         raise
-    return True

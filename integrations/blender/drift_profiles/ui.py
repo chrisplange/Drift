@@ -12,14 +12,16 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
+    FloatVectorProperty,
     IntProperty,
     PointerProperty,
     StringProperty,
 )
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
+from mathutils import Matrix
 
-from . import convert, curves, materials, model, openings, plan, rooms, source, storeys
+from . import convert, curves, frames, materials, model, openings, plan, rooms, source, storeys
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -290,6 +292,19 @@ class DRIFT_PG_send(bpy.types.PropertyGroup):
     )
 
 
+def own_frame_changed(self, context):
+    """Ticked for the first time, it starts as the frame is."""
+    if self.own_frame and not self.is_property_set("width"):
+        thing = self.id_data
+        self.own_frame = False
+        now = model.camera_of(thing, context.scene, Matrix.Identity(4), 1.0)
+        if now is not None:
+            self.width, self.height = now["width"], now["height"]
+        else:
+            self.width = self.width
+        self.own_frame = True
+
+
 class DRIFT_PG_camera(bpy.types.PropertyGroup):
     """What an orthographic camera is to Drift. (The two are apart: a camera can frame a view of
     everything, or only keep the rest of a big scene out of the file.)"""
@@ -305,6 +320,26 @@ class DRIFT_PG_camera(bpy.types.PropertyGroup):
         "between its clip start and end. Each goes whole or not at all. With several such cameras, "
         "what any of them sees",
         default=False,
+    )
+    own_frame: BoolProperty(
+        name="Own Frame",
+        description="Give this camera a frame of its own for Drift, whatever the scene's render "
+        "size is. Renders are as before",
+        default=False,
+        update=own_frame_changed,
+    )
+    width: FloatProperty(
+        name="Width", description="How wide its frame is", subtype="DISTANCE", min=0.001, default=1.0
+    )
+    height: FloatProperty(
+        name="Height", description="How high its frame is", subtype="DISTANCE", min=0.001, default=1.0
+    )
+    shift: FloatVectorProperty(
+        name="Shift",
+        description="How far to the right and up the middle of its frame is from the camera's own",
+        subtype="TRANSLATION",
+        size=2,
+        default=(0.0, 0.0),
     )
 
 
@@ -1060,6 +1095,13 @@ class DRIFT_PT_object(bpy.types.Panel):
             return
         layout.prop(obj.drift_camera, "view")
         layout.prop(obj.drift_camera, "limit")
+        layout.prop(obj.drift_camera, "own_frame")
+        if obj.drift_camera.own_frame:
+            column = layout.column(align=True)
+            column.prop(obj.drift_camera, "width")
+            column.prop(obj.drift_camera, "height")
+            column.prop(obj.drift_camera, "shift")
+            layout.label(text="Drag its handles in the 3D view to fit it")
         layout.label(text="Goes with Send Model and Send Scene to Drift")
 
     def draw_walls(self, layout, obj):
@@ -1104,6 +1146,15 @@ PANELS = (
 )
 
 
+def tell_moved():
+    """Have the views of cameras in Drift move with them: also while one is being dragged."""
+    for root in local_plans():
+        try:
+            model.tell_moved(root)
+        except (OSError, model.ModelError):
+            pass  # (Tried again at the next look, and saving says what is wrong.)
+
+
 def local_plans():
     """The plans that are this .blend's own."""
     return source.local(plan.roots())
@@ -1121,6 +1172,7 @@ def auto_reload():
     looked = None
     source.beat(local_plans)
     try:
+        tell_moved()
         scene = bpy.context.scene
         # (Changing the scene under a render can crash it: that waits.)
         if scene is not None and not bpy.app.is_job_running("RENDER") and not moving():
@@ -1215,6 +1267,7 @@ classes = (
     DRIFT_OT_send_scene,
     DRIFT_OT_open_in_drift,
     DRIFT_MT_follow,
+    *frames.CLASSES,
     *PANELS,
 )
 
@@ -1243,6 +1296,7 @@ def register():
         update=model_changed,
     )
     source.register()
+    frames.register()
     for name, handler in HANDLERS:
         getattr(bpy.app.handlers, name).append(handler)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
@@ -1251,6 +1305,7 @@ def register():
 
 
 def unregister():
+    frames.unregister()
     if bpy.app.timers.is_registered(auto_reload):
         bpy.app.timers.unregister(auto_reload)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)

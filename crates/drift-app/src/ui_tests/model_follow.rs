@@ -687,3 +687,75 @@ fn cameras_are_drawn_by_themselves_with_no_mark() {
     let kept = h.state().drawing.editor.doc.constraint(id).is_some();
     assert!(kept, "nothing is lost unasked");
 }
+
+/// Where the add-on says the cameras are while they are moved: `x` for South, `later` seconds from
+/// now, and have it looked at.
+fn moves(h: &mut Harness<'_, DriftApp>, model: &Path, x: f64, later: u64) {
+    let camera = furnished(1.0);
+    let camera = camera.lines().find(|l| l.starts_with("# camera")).unwrap();
+    let camera = camera.replace("[2.5, -9, 1.2]", &format!("[{x}, -9, 1.2]"));
+    let camera = camera.replace("\"width\": 12", "\"width\": 6");
+    let path = model.with_file_name("House.drift-cameras");
+    std::fs::write(&path, format!("# Drift cameras 1\n{camera}\n")).unwrap();
+    let f = std::fs::File::options().write(true).open(&path).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(later))
+        .unwrap();
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+}
+
+/// A camera moved in Blender moves its view here, and nothing else; the whole move is one step.
+#[test]
+fn a_view_moves_with_its_camera_as_one_step() {
+    let Some((mut h, path, _)) = harness("follow-moving") else {
+        return;
+    };
+    let wide = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let (_, m) = doc.models().find(|(_, m)| m.camera == "South").unwrap();
+        let mut drawn = drift_core::Bounds::EMPTY;
+        for b in m.views[0].curves.iter().map(|c| c.shape.bounds()) {
+            drawn.include(b.min);
+            drawn.include(b.max);
+        }
+        drawn.size().x.round()
+    };
+    let others = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let all = doc.models().filter(|(_, m)| m.camera.is_empty());
+        all.map(|(_, m)| m.clone()).collect::<Vec<_>>()
+    };
+    // Not by itself: it is as it was sent, and nothing more is offered.
+    comes(&mut h, &path, &furnished(1.0), 1);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    moves(&mut h, &path, 2.1, 2);
+    assert!(!offered(&h));
+    assert_eq!(wide(&h), 5250.0);
+    // By itself. Its frame, 3 m to each side of it, ends within the right wall (5 to 5.25 m).
+    let (sent, rest) = (h.state().drawing.editor.doc.clone(), others(&h));
+    let depth = h.state().drawing.editor.history.undo_depth();
+    h.state_mut().model_by_itself = true;
+    for (k, x) in [2.1, 2.2, 2.05].into_iter().enumerate() {
+        moves(&mut h, &path, x, 3 + k as u64);
+        assert_eq!(wide(&h), ((3.0 + x) * 1000.0).round(), "at {x}");
+        assert_eq!(others(&h), rest);
+        assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    }
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!(h.state().drawing.editor.doc, sent);
+    assert!(h.state_mut().drawing.editor.redo());
+    assert_eq!(wide(&h), 5050.0);
+    // Something drawn in between is a step of its own.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(DVec2::new(-50.0, -50.0));
+    ed.commit("Point");
+    moves(&mut h, &path, 2.1, 7);
+    assert_eq!(wide(&h), 5100.0);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 3);
+    // The model sent after that has the cameras itself.
+    comes(&mut h, &path, &furnished(1.0), 9);
+    assert_eq!(wide(&h), 5250.0);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

@@ -52,6 +52,7 @@ const ADDON: &[(&str, &str)] = addon![
     "rooms.py",
     "solids.py",
     "source.py",
+    "frames.py",
     "storeys.py",
     "ui.py",
 ];

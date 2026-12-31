@@ -24,7 +24,13 @@ it has changed.
 **Cameras.** An orthographic camera can be sent as a view (Drift draws what it sees, as it frames it) and
 can limit what is sent to what it may see: two ticks of its own, in its object's properties. A limit never
 cuts an object: what reaches into any limiting camera's frame, between where it starts and stops seeing,
-goes whole, and the rest not at all. A perspective camera is neither.
+goes whole, and the rest not at all. A perspective camera is neither. The frame is the render's shape, or
+the camera's own for Drift.
+
+**While a camera moves** its view in Drift moves too, without the model being sent again: a plan that is sent
+says where its cameras are now in a small file beside the model's (``Plan.drift-cameras``: the model
+file's own lines of them), until the model is sent next, which has them. What limiting cameras let through
+is only worked out with the model, so once one of those has moved that waits.
 
 **Names.** An object has its own. What a block copy, a door or a window shows has that of the copy, and
 where that is a model of the user's, the object's in it too (``D01 Handle``), as each of them is cut by
@@ -52,6 +58,10 @@ IN_VIEW_AND_RENDER = {
 # What each plan's last failure was, to say it once.
 _said = {}
 
+# The cameras' lines as Drift was last told of them, by plan, and those of the limiting ones as
+# they were when the model was sent.
+_told, _limits = {}, {}
+
 
 class ModelError(ValueError):
     """Why there is no model to send."""
@@ -75,7 +85,49 @@ def send(root):
     text = with_cameras(
         plan.stem(link) + ".drift", shapes(root), scene, root, storeys.scale_of(root)
     )
-    return obj.save(path_of(root), text)
+    changed = obj.save(path_of(root), text)
+    try:
+        os.remove(moved_path(root))
+    except OSError:
+        pass  # (There is none, most often; and Drift passes over one older than the model.)
+    _told[root[plan.PLAN]] = obj.cameras_in(path_of(root))
+    _limits[root[plan.PLAN]] = limit_lines(cameras_of(scene, root, storeys.scale_of(root))[1])
+    return changed
+
+
+def moved_path(root):
+    """Where a plan says that its cameras have moved."""
+    return path_of(root)[: -len(obj.EXTENSION)] + obj.MOVED
+
+
+def limit_lines(limits):
+    return [obj.camera_line(c, c["name"]) for c in limits]
+
+
+def tell_moved(root):
+    """Tell Drift where the cameras are, if that isn't as it was told last. Only of a plan that is
+    sent, and was. Returns whether it was told. Raises OSError."""
+    if not root.drift_plan_settings.send_model:
+        return False
+    scene, key = source.scene_of(root, bpy.context.scene), root[plan.PLAN]
+    views, limits = cameras_of(scene, root, storeys.scale_of(root))
+    if key not in _told:
+        if not views:
+            return False
+        try:
+            _told[key] = obj.cameras_in(path_of(root))
+        except FileNotFoundError:
+            return False
+        _limits[key] = limit_lines(limits)
+    now = obj.camera_lines(views)
+    if now == _told[key] or limit_lines(limits) != _limits[key]:
+        return False
+    # (One that was the first to be ticked has the model to wait for, if that was never sent.)
+    if not os.path.isfile(path_of(root)):
+        return False
+    obj.put(moved_path(root), obj.MOVED_HEAD + "".join(now))
+    _told[key] = now
+    return True
 
 
 def is_ortho(thing):
@@ -98,9 +150,9 @@ def cameras_of(scene, root, scale):
     except ValueError:
         return [], []
     views, limits = [], []
-    for thing in sorted(scene.objects, key=lambda o: o.name):
+    for thing in sorted((o for o in scene.objects if is_ortho(o)), key=lambda o: o.name):
         ticks = thing.drift_camera
-        if not is_ortho(thing) or not (ticks.view or ticks.limit):
+        if not (ticks.view or ticks.limit):
             continue
         camera = camera_of(thing, scene, home, scale)
         if camera is None:
@@ -124,14 +176,19 @@ def camera_of(thing, scene, home, scale):
     frame = thing.data.view_frame(scene=scene)
     xs, ys = [c.x for c in frame], [c.y for c in frame]
     middle = axes[0] * ((min(xs) + max(xs)) / 2.0) + axes[1] * ((min(ys) + max(ys)) / 2.0)
+    wide, high = (max(xs) - min(xs)) * sizes[0], (max(ys) - min(ys)) * sizes[1]
+    ticks = thing.drift_camera
+    if ticks.own_frame:
+        wide, high = ticks.width, ticks.height
+        middle += right * ticks.shift[0] + up * ticks.shift[1]
     return {
         "name": thing.name,
         "at": tuple((m.translation + middle) * scale),
         "right": tuple(right),
         "up": tuple(up),
         "toward": tuple(toward),
-        "width": (max(xs) - min(xs)) * sizes[0] * scale,
-        "height": (max(ys) - min(ys)) * sizes[1] * scale,
+        "width": wide * scale,
+        "height": high * scale,
         "near": thing.data.clip_start * sizes[2] * scale,
         "far": thing.data.clip_end * sizes[2] * scale,
     }
@@ -249,7 +306,8 @@ def scene_unsent(scene):
 
 def forget():
     """Another .blend was opened."""
-    _said.clear()
+    for known in (_said, _told, _limits):
+        known.clear()
 
 
 def is_library(collection):

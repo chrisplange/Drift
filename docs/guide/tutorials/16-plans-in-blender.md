@@ -322,12 +322,23 @@ past the frame ends at it, and a circle it cuts is an arc. Turn the camera in Bl
 its **Orthographic Scale**, and the same view shows that at the next update; rename it and Drift draws a new view, and leaves the old
 one as it was. Delete the camera and its view stays.
 
+**To have the view move as you move the camera,** tick **Update the views from Blender by itself** in Drift
+(under the same preference as above). While you drag, turn or resize a camera, Drift draws its view again,
+without the .blend being saved. All of one such move is one undo step in Drift. The rest of the model still
+goes when you save. A big model is drawn less often, so that Drift stays usable. (Not for a scene without a
+plan, below, nor once a camera that limits what is sent has moved: those wait for the next save.)
+
 **Limit What Is Sent**, the tick beside it, is apart from that: only the objects that reach into that
 camera's frame, between its clip start and end, go into the model at all, each of them whole. Use it to
 keep a big site out of the sections of one house. With several such cameras, what any of them sees goes.
 
 - The frame is the camera's, as the render's shape has it: change the scene's resolution and it is another
-  shape. Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
+  shape. For a frame that stays, tick **Own Frame** and set its **Width** and **Height**. It is shown in
+  orange in the 3D view, and your renders are as before.
+- To fit that frame to the model, select the camera and drag a side or a corner of the frame by its handle:
+  it snaps to the corners of what is under the pointer, and the opposite side stays. Hold **Ctrl** to drag
+  it freely; **Esc** puts it back. Looking through the camera (Numpad 0) is the easiest way to do it.
+- Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
   far. To see less of that, limit what is sent.
 - A camera that has nothing of the model in its frame draws nothing, and Drift says so. One that had a
   view keeps it as it was.

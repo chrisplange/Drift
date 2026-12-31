@@ -6,14 +6,16 @@
 //!
 //! The file is looked at as linked files are: every couple of seconds, on a thread of its own,
 //! which reads it too. What it holds stays in memory, as a mark that is moved has it drawn again.
+//! Between one sending and the next the add-on says where the cameras are in a small file of its
+//! own (`Plan.drift-cameras`), so that their views move with them, by themselves.
 //! Only where there is a file beside the drawing, so not in a browser.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use drift_core::MarkCut;
+use drift_core::{BlockLink, MarkCut};
 use drift_edit::model_views::ModelReport;
-use drift_io::model::{Model, ModelFile, path_beside};
+use drift_io::model::{Extras, Model, ModelFile, cameras_beside, path_beside};
 
 use crate::app::document::is_sketch_file;
 use crate::app::import_ui::reading;
@@ -23,6 +25,13 @@ use crate::*;
 
 /// How often the file is looked at (seconds).
 const EVERY_S: f64 = 2.0;
+/// Where views of cameras are drawn by themselves, how often it is looked at; and how often for
+/// [`STILL_S`] after a camera moved, so that its view moves with it.
+const CAMERAS_S: f64 = 0.5;
+const MOVING_S: f64 = 0.1;
+const STILL_S: f64 = 5.0;
+/// Drawing the views as a camera moves takes at most one part in this many of the time.
+const DRAWING: f64 = 4.0;
 /// A file larger than this isn't read (bytes): its views would take minutes.
 const LARGEST: u64 = 512 * 1024 * 1024;
 
@@ -48,7 +57,16 @@ pub(crate) struct ModelFollow {
     /// It, read.
     model: Option<(ModelFile, Arc<Model>)>,
     /// What else it says: the cameras sent as views, and which of its objects are the drawing's.
-    extras: drift_io::model::Extras,
+    extras: Extras,
+    /// The same with its cameras as they were moved since it was written, and when that was said.
+    moved: Option<Extras>,
+    moved_time: Option<u64>,
+    /// When a camera was last seen to have moved, and how long drawing its view took.
+    moved_at: Option<f64>,
+    took: f64,
+    /// The drawing's revision after the last update by itself that only followed cameras: the
+    /// next one goes with it, as one step to take back.
+    followed: Option<u64>,
     /// What the marks ask for, as of a revision of the drawing: worked out once for each.
     behind: Option<(u64, u64, Option<Vec<MarkCut>>)>,
     /// What was offered and answered, or done by itself: undone, it isn't done again.
@@ -72,11 +90,15 @@ struct News {
     time: Option<u64>,
     /// Read, if it was written since it was last seen.
     read: Option<(ModelFile, Result<Model, String>)>,
-    extras: drift_io::model::Extras,
+    extras: Extras,
+    /// When the cameras' own file was written, if that was after the model, and what it says if it
+    /// was written since it was last seen.
+    moved_time: Option<u64>,
+    moved: Option<Vec<u8>>,
 }
 
 /// Look at the file, and read it if it was written since `seen`. (Off the interface's thread.)
-fn look(path: PathBuf, seen: Option<u64>, read: bool) -> News {
+fn look(path: PathBuf, seen: Option<u64>, read: bool, cameras: Cameras) -> News {
     let time = drift_platform::version::file_time(&path);
     let changed = read && time.is_some() && time != seen;
     let mut extras = Default::default();
@@ -89,24 +111,64 @@ fn look(path: PathBuf, seen: Option<u64>, read: bool) -> News {
         match bytes {
             Ok(bytes) => {
                 let model = reading(|| Model::read_beside(&name, &bytes));
-                extras = drift_io::model::Extras::said(&bytes);
+                extras = Extras::said(&bytes);
                 (ModelFile::new(&name, &bytes), model)
             }
             Err(e) => (ModelFile::new(&name, &[]), Err(e)),
         }
     });
+    // (Of no use without the model, nor once that was written after it.)
+    let moved_time = drift_platform::version::file_time(&cameras.path)
+        .filter(|at| cameras.wanted && time.is_some_and(|model| *at >= model));
+    let moved = (moved_time.is_some() && moved_time != cameras.seen)
+        .then(|| std::fs::read(&cameras.path).ok())
+        .flatten();
     News {
         path,
         time,
         read,
         extras,
+        moved_time,
+        moved,
     }
+}
+
+/// The file that says where the cameras are while they are moved, for [`look`].
+struct Cameras {
+    path: PathBuf,
+    seen: Option<u64>,
+    wanted: bool,
 }
 
 impl ModelFollow {
     /// Whether there is a model to draw.
     pub(crate) fn is_there(&self) -> bool {
         self.model.is_some()
+    }
+
+    /// What the model's file says besides the model, with its cameras where they are now.
+    fn extras(&self) -> &Extras {
+        self.moved.as_ref().unwrap_or(&self.extras)
+    }
+
+    /// What tells one state of the model and its cameras from another.
+    fn stamp(&self) -> Option<u64> {
+        let (file, _) = self.model.as_ref()?;
+        let each =
+            |(name, sum): (&String, &u64)| BlockLink::sum_of(name.as_bytes()).rotate_left(1) ^ sum;
+        let moved = self.moved.iter().flat_map(|m| &m.moved).map(each);
+        Some(moved.fold(file.hash, |all, one| all.wrapping_add(one)))
+    }
+
+    /// How long until the next look.
+    fn wait(&self, now: f64, by_itself: bool) -> f64 {
+        if !by_itself || self.extras().cameras.is_empty() {
+            return EVERY_S;
+        }
+        match self.moved_at {
+            Some(at) if now - at < STILL_S => (self.took * DRAWING).clamp(MOVING_S, EVERY_S),
+            _ => CAMERAS_S,
+        }
     }
 
     /// Look again as soon as may be.
@@ -149,9 +211,13 @@ impl DriftApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => follow.looking = None,
             }
         }
+        if self.drawing.model_follow.moved_at == Some(f64::INFINITY) {
+            self.drawing.model_follow.moved_at = Some(now);
+        }
         self.update_by_itself();
         let path = self.model_beside();
-        let on = self.model_views;
+        let (on, by_itself) = (self.model_views, self.model_by_itself);
+        let cameras = self.cameras_to_look_at();
         let follow = &mut self.drawing.model_follow;
         if follow.path != path {
             *follow = ModelFollow {
@@ -162,11 +228,12 @@ impl DriftApp {
         // (While it is off there is only the one thing to say, and that once.)
         let path = path.filter(|_| on || !self.said_model_views_off)?;
         let since = follow.looked_at.map_or(f64::INFINITY, |t| now - t);
+        let every = follow.wait(now, by_itself);
         if follow.looking.is_some() {
-            return Some(EVERY_S);
+            return Some(every);
         }
-        if !follow.due && since < EVERY_S {
-            return Some(EVERY_S - since);
+        if !follow.due && since < every {
+            return Some(every - since);
         }
         follow.due = false;
         follow.looked_at = Some(now);
@@ -175,7 +242,7 @@ impl DriftApp {
         let spawned = std::thread::Builder::new()
             .name("blender model".into())
             .spawn(move || {
-                let _ = send.send(look(path, seen, on));
+                let _ = send.send(look(path, seen, on, cameras));
                 if let Some(ctx) = super::document::WAKE.get() {
                     ctx.request_repaint();
                 }
@@ -183,7 +250,18 @@ impl DriftApp {
         if spawned.is_ok() {
             follow.looking = Some(receive);
         }
-        Some(EVERY_S)
+        Some(every)
+    }
+
+    /// The cameras' own file: only where views are drawn by themselves. (Else each move would be
+    /// one more thing to answer: they are drawn as they are when the model is sent.)
+    fn cameras_to_look_at(&self) -> Cameras {
+        let drawing = self.drawing.file.path.as_deref();
+        Cameras {
+            path: drawing.map(cameras_beside).unwrap_or_default(),
+            seen: self.drawing.model_follow.moved_time,
+            wanted: self.model_views && self.model_by_itself,
+        }
     }
 
     /// Look at the file now, on this thread.
@@ -198,7 +276,8 @@ impl DriftApp {
             };
         }
         if let Some(path) = path {
-            let news = look(path, follow.time, self.model_views);
+            let time = follow.time;
+            let news = look(path, time, self.model_views, self.cameras_to_look_at());
             self.use_model_news(news);
         }
         self.update_by_itself();
@@ -227,9 +306,12 @@ impl DriftApp {
         let Some(time) = news.time else {
             // (Gone: what was drawn stays, and there is nothing to offer.)
             (follow.time, follow.model) = (None, None);
+            (follow.moved_time, follow.moved) = (None, None);
             return;
         };
+        let (moved_time, moved) = (news.moved_time, news.moved);
         let Some((file, model)) = news.read else {
+            self.use_moved(moved_time, moved, false);
             return;
         };
         follow.time = Some(time);
@@ -246,6 +328,7 @@ impl DriftApp {
                     self.status_next = Some(nothing_to_draw(&file, &why));
                 }
                 follow.model = Some((file, Arc::new(model)));
+                self.use_moved(moved_time, moved, true);
             }
             Err(e) => {
                 follow.model = None;
@@ -257,6 +340,24 @@ impl DriftApp {
         }
     }
 
+    /// Take in where the cameras are now, as of `time`; `model` if that was read too.
+    fn use_moved(&mut self, time: Option<u64>, bytes: Option<Vec<u8>>, model: bool) {
+        let follow = &mut self.drawing.model_follow;
+        if time.is_none() {
+            (follow.moved_time, follow.moved) = (None, None);
+        } else if let Some(bytes) = bytes {
+            follow.moved_time = time;
+            follow.moved = follow.extras.with_moved(&bytes);
+            follow.held.clear();
+            // (The next tick knows when that is.)
+            follow.moved_at = Some(f64::INFINITY);
+        } else if model {
+            // (Of the model before: read again at the next look.)
+            (follow.moved_time, follow.moved) = (None, None);
+            follow.look_soon();
+        }
+    }
+
     /// What there is to draw, if the views aren't as the model and the marks have them.
     fn model_behind(&mut self) -> Option<Vec<MarkCut>> {
         if !self.model_views {
@@ -264,9 +365,10 @@ impl DriftApp {
         }
         let doc = &self.drawing.editor.doc;
         let hash = self.drawing.model_follow.model.as_ref()?.0.hash;
+        let stamp = self.drawing.model_follow.stamp()?;
         let revision = doc.revision();
         let known = self.drawing.model_follow.behind.as_ref();
-        if let Some((_, _, cuts)) = known.filter(|(r, h, _)| (*r, *h) == (revision, hash)) {
+        if let Some((_, _, cuts)) = known.filter(|(r, h, _)| (*r, *h) == (revision, stamp)) {
             return cuts.clone();
         }
         // (In the middle of a drag, what the marks ask is still changing.)
@@ -277,9 +379,9 @@ impl DriftApp {
         let follow = &self.drawing.model_follow;
         // (With no mark to draw at, what its cameras see or was added in the plan may be.)
         let sights = (follow.model.as_ref())
-            .is_some_and(|(file, model)| ed.sights_behind(model, file, &follow.extras));
+            .is_some_and(|(file, model)| ed.sights_behind(model, file, follow.extras()));
         let cuts = ed.marks_behind(hash).or_else(|| sights.then(Vec::new));
-        self.drawing.model_follow.behind = Some((revision, hash, cuts.clone()));
+        self.drawing.model_follow.behind = Some((revision, stamp, cuts.clone()));
         cuts
     }
 
@@ -292,8 +394,7 @@ impl DriftApp {
     fn model_offer(&mut self) -> Option<Offer> {
         let cuts = self.model_behind()?;
         let follow = &self.drawing.model_follow;
-        let hash = follow.model.as_ref()?.0.hash;
-        let offer = (hash, cuts);
+        let offer = (follow.stamp()?, cuts);
         let answered = follow.settled.as_ref().is_some_and(|s| same(s, &offer));
         (!answered).then_some(offer)
     }
@@ -320,9 +421,23 @@ impl DriftApp {
             return;
         };
         let ed = &self.drawing.editor;
-        let extras = &self.drawing.model_follow.extras;
-        match reading(|| ed.lost_by_drawing(&model, &file, extras)) {
-            Ok(lost) if lost.is_empty() => self.draw_at_marks(offer),
+        let extras = self.drawing.model_follow.extras();
+        let at_marks = ed.draws_at_marks() && !offer.1.is_empty();
+        let began = web_time::Instant::now();
+        match reading(|| ed.lost_by_drawing(&model, &file, extras, at_marks)) {
+            Ok(lost) if lost.is_empty() => {
+                let (before, steps) = (ed.doc.revision(), ed.history.undo_depth());
+                let after_another = self.drawing.model_follow.followed == Some(before);
+                self.draw_at_marks(offer);
+                let ed = &mut self.drawing.editor;
+                let drew = ed.history.undo_depth() > steps;
+                if !at_marks && drew && after_another {
+                    ed.history.squash_last(2, "Update 3D views");
+                }
+                let follow = &mut self.drawing.model_follow;
+                follow.followed = (!at_marks && drew).then(|| ed.doc.revision());
+                follow.took = began.elapsed().as_secs_f64();
+            }
             // (The notice says so.)
             Ok(lost) => self.drawing.model_follow.held = lost,
             Err(e) => {
@@ -357,7 +472,10 @@ impl DriftApp {
         if ed.marks_undrawn() {
             match reading(|| ed.plan_at_marks(&model, &file)) {
                 Ok(plan) if plan.is_nothing() => self.drawing.model_follow.report = Some(plan),
-                Ok(_) => return self.draw_at_marks((file.hash, Vec::new())),
+                Ok(_) => {
+                    let stamp = self.drawing.model_follow.stamp().unwrap_or(file.hash);
+                    return self.draw_at_marks((stamp, Vec::new()));
+                }
                 Err(e) => {
                     self.status_error_next = Some(not_drawn(&file, &e));
                     return;
@@ -381,11 +499,13 @@ impl DriftApp {
         };
         self.abort_operation();
         let views = self.drawing.editor.doc.views().count();
-        let extras = self.drawing.model_follow.extras.clone();
+        let extras = self.drawing.model_follow.extras().clone();
         let ed = &mut self.drawing.editor;
         // At the marks, where there is one to draw at; then what its cameras see, and what was
         // added in the plan.
-        let at_marks = ed.draws_at_marks();
+        // (Those at the marks stay as they are where only a camera moved.)
+        let only_sights = offer.1.is_empty() && ed.sights_behind(&model, &file, &extras);
+        let at_marks = ed.draws_at_marks() && !only_sights;
         let (done, sighted) = ed.as_one_step("Update 3D views", |ed| {
             let done = reading(|| match at_marks {
                 true => ed.update_at_marks(&model, &file),
@@ -426,7 +546,11 @@ impl DriftApp {
                     let lost = report.lost.len();
                     said.push_str(&format!(". {lost} on them couldn't be kept"));
                 }
-                self.status_next = Some(said);
+                // (Not said over and over while a camera is moved.)
+                let moving = self.drawing.model_follow.moved.is_some();
+                if !(moving && only_sights && sighted.new == 0 && sighted.notes.is_empty()) {
+                    self.status_next = Some(said);
+                }
                 let follow = &mut self.drawing.model_follow;
                 follow.report = Some(report).filter(|r| !lists(r).is_empty());
             }

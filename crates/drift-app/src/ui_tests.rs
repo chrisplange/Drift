@@ -11876,6 +11876,8 @@ fn saved_preferences_read_back_unchanged() {
         .replace("models=0;", "")
         .replace("modelfollows=0;", "")
         .replace("chainpick=0;", "")
+        // (And where pictures are traced since #983: on this computer, its default.)
+        .replace("tracewith=here;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")
         // (And the combs' scale since: 1, its default.)

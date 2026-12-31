@@ -30,6 +30,8 @@ pub(crate) enum TraceWith {
 impl TraceWith {
     pub(crate) const ALL: [Self; 3] = [Self::Here, Self::Link, Self::Ask];
 
+    // (Named in Preferences, which the browser's Drift has no AI link page of.)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Here => "On this computer",

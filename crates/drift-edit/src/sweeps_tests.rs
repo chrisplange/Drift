@@ -1105,3 +1105,90 @@ fn an_array_of_trim_takes_in_a_line_put_into_the_profile() {
     ed.undo();
     assert!(ed.doc == was);
 }
+
+// ----- Found by the solver-tier reviews of #1051 ------------------------------------------------
+
+#[test]
+fn a_line_that_shares_a_corner_of_the_trim_can_be_dragged() {
+    // (No tool joins to a made point, but a file can have it so.)
+    let (mut ed, id, path) = cased();
+    let made = ed.doc.sweep(id).unwrap().made.clone();
+    let corner = *(made.points.values())
+        .max_by(|a, b| {
+            let at = |p: &EntityId| ed.doc.point(*p).unwrap();
+            (at(a).y - at(a).x).total_cmp(&(at(b).y - at(b).x))
+        })
+        .unwrap();
+    ed.doc.begin();
+    let far = ed
+        .doc
+        .add_point(ed.doc.point(corner).unwrap() - v(400.0, 0.0));
+    let line = ed.doc.add_line(corner, far).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Horizontal { line })
+        .unwrap();
+    assert!(ed.commit("Line"));
+    let top = ends(&ed, path[0])[1];
+    for id in [far, top] {
+        let dragged = drift_solver::Param::point(id).to_vec();
+        ed.doc.begin();
+        for k in 1..=4 {
+            ed.drag(&[id], v(-10.0, 15.0) * f64::from(k), &dragged);
+            up_to_date(&ed);
+        }
+        ed.commit("Drag");
+        up_to_date(&ed);
+    }
+}
+
+#[test]
+fn a_round_one_that_cannot_be_made_stays_whole_as_its_path_moves() {
+    let (mut ed, points) = rounded(true, |_, _| {});
+    let (id, s) = ed.doc.sweeps().map(|(i, s)| (i, s.clone())).next().unwrap();
+    ed.doc.begin();
+    let turned = Sweep {
+        side: Side::Right,
+        ..s
+    };
+    ed.doc.set_sweep(id, turned).unwrap();
+    assert!(ed.commit("Turn in"));
+    let shapes = |ed: &Editor| -> Vec<Shape> {
+        let curves = ed.sweep_curves(id).into_iter();
+        curves.map(|c| ed.doc.shape(c).unwrap()).collect()
+    };
+    let was = shapes(&ed);
+    ed.doc.begin();
+    ed.doc.set_block(s.profile, casing(250.0));
+    assert!(ed.commit("Too wide"));
+    assert_eq!(shapes(&ed), was);
+    let dragged: Vec<_> = (points.iter())
+        .flat_map(|p| drift_solver::Param::point(*p))
+        .collect();
+    ed.doc.begin();
+    for k in 1..=3 {
+        assert!(ed.drag(&points, v(300.0, 100.0) * f64::from(k), &dragged));
+        assert_eq!(shapes(&ed), was);
+    }
+    assert!(ed.commit("Move"));
+    assert_eq!(shapes(&ed), was);
+    for (c, e) in ed.doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+        assert_eq!(ed.index.shape(c).copied(), ed.doc.shape(c), "{e:?}");
+    }
+    // Room for it again: it goes to where its path is.
+    ed.doc.begin();
+    ed.doc.set_block(s.profile, casing(60.0));
+    assert!(ed.commit("Narrower"));
+    up_to_date(&ed);
+}
+
+#[test]
+fn it_turns_with_its_path_before_the_turn_is_confirmed() {
+    let (mut ed, points) = rounded(true, |_, _| {});
+    let ids: Vec<EntityId> = ed.doc.sweeps().next().unwrap().1.source.clone();
+    ed.doc.begin();
+    let all = points.iter().copied().collect();
+    ed.rotate_geometry(&ids, &all, v(0.0, 0.0), 30.0);
+    up_to_date(&ed);
+    assert!(ed.commit("Turn"));
+    up_to_date(&ed);
+}

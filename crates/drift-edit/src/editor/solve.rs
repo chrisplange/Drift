@@ -61,11 +61,6 @@ impl Editor {
         {
             return (scope.clone(), parts.clone());
         }
-        // (A sweep's arcs are round the points its path's are round, which joins them to it. They
-        // follow it once it is solved: in the solve they would hold it back, and what moves them
-        // after each frame would end the drag's session.)
-        let trim: std::collections::HashSet<EntityId> =
-            (self.doc.sweeps().flat_map(|(_, s)| s.made.entities())).collect();
         let parts: Vec<std::rc::Rc<std::collections::HashSet<EntityId>>> =
             drift_solver::connected_parts_with(
                 &self.doc,
@@ -77,12 +72,6 @@ impl Editor {
             .map(|part| match self.doc.has_links() {
                 true => self.without_other_targets(part, ids),
                 false => part,
-            })
-            .map(|mut part: std::collections::HashSet<EntityId>| {
-                if !trim.is_empty() {
-                    part.retain(|id| !trim.contains(id));
-                }
-                part
             })
             .map(std::rc::Rc::new)
             .collect();
@@ -1442,6 +1431,7 @@ impl Editor {
         let report = self.solve_in(&dragged, scope.clone());
         let ok = !self.new_conflicts(&report);
         self.index.update_moved(&self.doc, scope.iter().copied());
+        self.follow_sweeps_live();
         self.carry_hatches();
         (ok, removed)
     }

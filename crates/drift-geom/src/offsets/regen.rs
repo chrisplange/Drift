@@ -88,7 +88,8 @@ pub fn rechain(doc: &Document, source: &[EntityId]) -> Option<(Vec<(EntityId, bo
                 } else if closed {
                     walk.len() + p - start
                 } else {
-                    usize::MAX
+                    // (Before it: the walk runs the other way.)
+                    0
                 }
             };
             let fwd = many.windows(2).all(|w| ahead(w[1]) > ahead(w[0]));

@@ -132,6 +132,7 @@ pub enum SweepPoint {
     Start(SweepPart),
     /// Where it ends, likewise.
     End(SweepPart),
-    /// A pen curve's handle: 0 leaving its start, 1 arriving at its end.
+    /// A pen curve's handle: 0 leaving its start, 1 arriving at its end. Of an arc or a circle,
+    /// 0 is its centre, unless a curve made before it is round the same one.
     Handle(SweepPart, u8),
 }

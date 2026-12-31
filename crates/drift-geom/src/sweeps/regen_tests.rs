@@ -219,7 +219,8 @@ fn a_round_window_and_a_frame_are_written_closed() {
     let frame = doc.add_sweep(Sweep::new(sides, Side::Left, block)).unwrap();
     regenerate(&mut doc);
     let made = |id| &doc.sweep(id).unwrap().made;
-    assert_eq!((made(round).curves.len(), made(round).points.len()), (4, 0));
+    // (A centre of its own, not the path's.)
+    assert_eq!((made(round).curves.len(), made(round).points.len()), (4, 1));
     assert_eq!(
         (made(frame).curves.len(), made(frame).points.len()),
         (20, 16)

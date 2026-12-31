@@ -120,6 +120,16 @@ impl Editor {
         true
     }
 
+    /// Make the sweeps again in a turn in progress, and tell the index. (The arrays wait for
+    /// what turns them.)
+    pub(crate) fn follow_sweeps_live(&mut self) {
+        let before = self.doc.revision();
+        if self.follow_sweeps() && self.doc.revision() != before {
+            self.index
+                .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
+        }
+    }
+
     /// Whether an offset or an array is of a sweep's lines.
     fn sweeps_are_followed(&self) -> bool {
         let sources = (self.doc.offsets().flat_map(|(_, o)| &o.source))

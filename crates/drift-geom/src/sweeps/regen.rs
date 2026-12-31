@@ -154,8 +154,8 @@ struct Plan {
     shape: Shape,
     /// The points it starts and ends at as stored (none for a circle), and its handles.
     ends: Option<[SweepPoint; 2]>,
-    /// The path's curve it is of.
-    of: Option<EntityId>,
+    /// What an arc or a circle is round.
+    center: Option<SweepPoint>,
 }
 
 fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Report) {
@@ -188,37 +188,29 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     let line = |l: u16| numbers.get(usize::from(l)).copied().unwrap_or(l);
     let of = |k: usize| chain[k].0;
     let mut points: Vec<(SweepPoint, DVec2)> = Vec::new();
+    let mut centres: Vec<(SweepPoint, DVec2)> = Vec::new();
     let mut plans: Vec<Plan> = Vec::with_capacity(made.len());
     for piece in &made {
-        let (part, source) = match piece.part {
-            Part::Along { line: l, source, n } => {
-                let of = of(source);
-                (
-                    SweepPart::Along {
-                        line: line(l),
-                        of,
-                        n,
-                    },
-                    Some(of),
-                )
-            }
+        let part = match piece.part {
+            Part::Along { line: l, source, n } => SweepPart::Along {
+                line: line(l),
+                of: of(source),
+                n,
+            },
             Part::CarriedOn {
                 line: l,
                 source,
                 last,
-            } => {
-                let of = of(source);
-                let line = line(l);
-                (SweepPart::CarriedOn { line, of, last }, Some(of))
-            }
-            Part::Mitre { after, n } => (
-                SweepPart::Mitre {
-                    after: of(after),
-                    n,
-                },
-                None,
-            ),
-            Part::Cap { last } => (SweepPart::Cap { last }, None),
+            } => SweepPart::CarriedOn {
+                line: line(l),
+                of: of(source),
+                last,
+            },
+            Part::Mitre { after, n } => SweepPart::Mitre {
+                after: of(after),
+                n,
+            },
+            Part::Cap { last } => SweepPart::Cap { last },
         };
         let mut point = |key: SweepPoint, at: DVec2| {
             let near = |(_, p): &&(SweepPoint, DVec2)| p.distance(at) <= tolerance::NEAR;
@@ -243,14 +235,29 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
                 _ => ends,
             }
         });
+        let center = match piece.shape {
+            Shape::Arc { center, .. } | Shape::Circle { center, .. } => {
+                let near = |(_, p): &&(SweepPoint, DVec2)| p.distance(center) <= tolerance::NEAR;
+                let known = centres.iter().find(near).map(|(key, _)| *key);
+                Some(known.unwrap_or_else(|| {
+                    let key = SweepPoint::Handle(part, 0);
+                    centres.push((key, center));
+                    key
+                }))
+            }
+            _ => None,
+        };
         plans.push(Plan {
             part,
             shape: piece.shape,
             ends,
-            of: source,
+            center,
         });
     }
-    // (Handles are never shared: a line's end on one isn't tied to it.)
+    // (Handles are never shared: a line's end on one isn't tied to it. Nor is a centre, but by
+    // the arcs round it. It isn't the path's own: so a sweep that can't follow its path stays
+    // whole, and nothing joins the two in a solve.)
+    points.extend(centres);
     for plan in &plans {
         if let Shape::Bezier { p } = plan.shape {
             points.push((SweepPoint::Handle(plan.part, 0), p[1]));
@@ -293,11 +300,7 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     for plan in plans {
         let at = |p: SweepPoint| new.points.get(&p).copied();
         let ends = plan.ends.and_then(|[a, b]| Some((at(a)?, at(b)?)));
-        // (Round what the path's curve is round.)
-        let center = plan.of.and_then(|c| match doc.get(c)?.kind {
-            EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => Some(center),
-            _ => None,
-        });
+        let center = plan.center.and_then(at);
         let kind = match (plan.shape, ends, center) {
             (Shape::Line { .. }, Some((a, b)), _) => EntityKind::Line { a, b },
             (Shape::Circle { radius, .. }, _, Some(center)) => {

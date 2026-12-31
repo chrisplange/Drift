@@ -1790,10 +1790,6 @@ impl Editor {
                 })
             })
             .collect();
-        // (A sweep's arcs are round its path's points, and out of the scope.)
-        if self.doc.has_sweeps() {
-            whole.arcs = self.doc.arcs_using(&whole.moved);
-        }
         whole.arcs.sort_unstable();
         whole.arcs.dedup();
         whole.make_up = self.doc.make_up();

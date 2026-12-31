@@ -12,6 +12,7 @@ mod crop;
 mod cut;
 mod edges;
 mod faces;
+mod holes;
 mod lines;
 mod marks;
 mod matching;
@@ -22,6 +23,7 @@ mod parts;
 mod project;
 mod snap;
 mod solid;
+mod solids;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -34,6 +36,7 @@ mod turn;
 mod update;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use drift_core::{
     Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, FillKind, Hatch, Layer, LayerId,
@@ -55,8 +58,8 @@ pub use turn::Turn;
 pub use update::{Framed, ModelFile, Redrawn, RedrawnView, Sight, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
-use parts::Solids;
 use project::Stretch;
+use solids::Solids;
 
 /// The model file types that can be read.
 pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
@@ -332,7 +335,10 @@ impl Frame {
 
 /// Draw the views `options` asks for, of a mesh that is all one part.
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
-    let posed = Posed::new(mesh, mesh, options)?;
+    let mut posed = Posed::new(mesh, mesh, options)?;
+    if options.sides.iter().any(|s| s.is_section()) {
+        posed.solids = Solids::new(mesh, &[]).into();
+    }
     Ok(posed.views(&[], options))
 }
 
@@ -343,12 +349,12 @@ impl Model {
         Ok(self.posed(&shown, options)?.views(&self.materials, options))
     }
 
-    /// Ready to draw `shown`, which is all of it or some of its parts.
+    /// Ready to draw `shown`, which is it without the parts `options` leaves out.
     fn posed(&self, shown: &Model, options: &Options) -> Result<Posed, String> {
         let mut posed = Posed::new(&self.mesh, &shown.mesh, options)?;
         posed.parts = shown.part_of();
         if options.sides.iter().any(|s| s.is_section()) {
-            posed.solids = shown.solids();
+            posed.solids = self.solids(shown, &options.left_out);
         }
         Ok(posed)
     }
@@ -359,7 +365,7 @@ struct Posed {
     /// What is drawn.
     mesh: Mesh,
     /// How it is cut, and which part each triangle is of.
-    solids: Solids,
+    solids: Arc<Solids>,
     parts: Vec<u32>,
     /// The size of the whole model, whatever is left out, and where it is from.
     size: DVec3,
@@ -402,7 +408,7 @@ impl Posed {
         }
         Ok(Self {
             mesh,
-            solids: Solids::default(),
+            solids: Arc::default(),
             parts: Vec::new(),
             size: hi - lo,
             across,

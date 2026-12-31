@@ -446,13 +446,13 @@ impl Editor {
 
     /// Whether three of the picked curves share no point, nor any curve that leads from one to
     /// another: three objects, whatever else is picked. Only looked for where that is all that
-    /// joins curves (no walls, offsets, arrays or groups, nothing hidden), and not far: false
+    /// joins curves (no walls, offsets, arrays, sweeps or groups, nothing hidden), and not far: false
     /// says nothing.
     pub(crate) fn three_stand_apart(&self) -> bool {
         /// Curves looked at before giving up.
         const MOST: usize = 4096;
         let doc = &self.doc;
-        let plain = !(doc.has_walls() || doc.has_offsets() || doc.has_arrays())
+        let plain = !doc.has_made()
             && doc.groups().next().is_none()
             && doc.layers().all(|(_, l)| l.visible)
             && self.index.is_current(doc);

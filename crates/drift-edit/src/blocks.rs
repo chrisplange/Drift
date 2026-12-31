@@ -1819,8 +1819,8 @@ impl Editor {
         Ok(())
     }
 
-    /// The blocks with no copies in the drawing, in the model or on a sheet as symbols (not
-    /// one being edited): what
+    /// The blocks with no copies in the drawing, in the model or on a sheet as symbols, that no
+    /// sweep is of (not one being edited): what
     /// [`purge_unused_blocks`](Self::purge_unused_blocks) would delete.
     pub fn unused_blocks(&self) -> Vec<BlockId> {
         let counts = self.copy_counts();
@@ -1829,6 +1829,7 @@ impl Editor {
             .map(|(id, _)| id)
             .filter(|id| counts.get(id).copied().unwrap_or(0) == 0)
             .filter(|id| self.doc.block_symbols(*id) == 0)
+            .filter(|id| self.doc.sets_swept(*id).is_empty())
             .filter(|id| self.block_edit.is_none_or(|e| e.block != *id))
             .collect()
     }

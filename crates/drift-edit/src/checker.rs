@@ -179,8 +179,7 @@ impl Editor {
         }
         // (Those at an offset's end last: Fix leaves them, so they mustn't take an end that
         // another gap could close on.)
-        let at_offset =
-            |i: usize| self.offset_of(open[i].0).is_some() || self.array_of(open[i].0).is_some();
+        let at_offset = |i: usize| self.only_follows(open[i].0);
         let mut pairs: Vec<_> = pairs
             .into_iter()
             .map(|(d, i, j)| (at_offset(i) || at_offset(j), d, i, j))
@@ -273,12 +272,8 @@ impl Editor {
     /// would open again, or move the other curve off what holds it.
     pub fn at_offsets_end(&self, issue: &Issue) -> bool {
         match *issue {
-            Issue::Gap { keep, join, .. } => [keep, join]
-                .iter()
-                .any(|p| self.offset_of(*p).is_some() || self.array_of(*p).is_some()),
-            Issue::Short { point, .. } => {
-                self.offset_of(point).is_some() || self.array_of(point).is_some()
-            }
+            Issue::Gap { keep, join, .. } => [keep, join].iter().any(|p| self.only_follows(*p)),
+            Issue::Short { point, .. } => self.only_follows(point),
             Issue::ZeroLength { .. } => false,
         }
     }

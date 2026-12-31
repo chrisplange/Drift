@@ -354,7 +354,8 @@ impl Editor {
         let own: Vec<EntityId> = picked
             .iter()
             .copied()
-            .filter(|c| self.build_at(*c).is_none() && self.offset_of(*c).is_none())
+            .filter(|c| self.build_at(*c).is_none())
+            .filter(|c| self.offset_of(*c).is_none() && self.sweep_of(*c).is_none())
             .collect();
         let (mut shapes, left) = self.closed_shapes_among(&own);
         let (made, stray) = self.areas_among(&mut shapes, left);
@@ -500,7 +501,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
+        self.build_at(id).is_some() || self.only_follows(id)
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.
@@ -1152,6 +1153,9 @@ impl Replacing {
             .any(|(_, o)| o.source.iter().any(|c| curves.contains(c)))
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
+        }
+        if (ed.doc.sweeps()).any(|(_, s)| s.source.iter().any(|c| curves.contains(c))) {
+            return Err("A sweep follows a picked shape: delete the sweep first".into());
         }
         if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
             return Err(why.into());

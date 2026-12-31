@@ -1473,10 +1473,10 @@ pub fn layout_annotations(
                 let world = first.normalize_or(DVec2::X).perp() * if *flip { -1.0 } else { 1.0 };
                 let look = space.map.way(world);
                 let r = flag_radius(font);
-                // The cutting line, heavy at each end and corner. The flags stand clear of its
-                // ends, so no line runs into a circle.
-                let ends = crate::flags::cutting_line(&points, r, &mut layout.marks);
-                let reach = r + crate::flags::line_gap(r);
+                // The cutting line, one weight from end to end, runs into its flags: each
+                // circle stands on its end of the line.
+                let ends = crate::flags::cutting_line(&points, &mut layout.marks);
+                let reach = r;
                 for (end, out) in ends {
                     // (On an end that runs the way it looks, the flag is turned square to it:
                     // its wedge never points along its own line.)
@@ -2205,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cutting_line_stops_short_of_its_flags() {
+    fn a_cutting_line_joins_its_flags_and_is_one_weight() {
         for style in drift_core::MarkStyle::ALL {
             for angle in (0..360).step_by(15) {
                 let (_, layouts) = marks(style, f64::from(angle));
@@ -2228,29 +2228,12 @@ mod tests {
                     }
                 }
                 for (c, r) in flags {
-                    // The line's nearest point to the circle's centre is outside it, by the
-                    // gap.
+                    // The line ends on the circle: it joins its flag, with no gap and
+                    // without running into it.
                     let ab = b - a;
                     let t = ((c - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
                     let gap = (a + ab * t - c).length() - r;
-                    let want = crate::flags::line_gap(r);
-                    assert!(gap > 0.0, "{style:?} {angle}: into the circle by {gap}");
-                    assert!(
-                        (gap - want).abs() < 0.05 * r,
-                        "{style:?} {angle}: gap {gap}, want {want}"
-                    );
-                    // Close enough to read as the line's: under a radius away.
-                    assert!(gap < r);
-                    // Nor do the heavy ends (drawn next after the line) reach the circle.
-                    for m in &section.marks[1..3] {
-                        if let Mark::Solid(points) = m
-                            && points.len() == 4
-                        {
-                            for p in points {
-                                assert!((*p - c).length() > r, "{style:?} {angle}");
-                            }
-                        }
-                    }
+                    assert!(gap.abs() < 0.05 * r, "{style:?} {angle}: gap {gap}");
                 }
             }
         }

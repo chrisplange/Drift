@@ -25,6 +25,7 @@ use crate::openings::{Opening, OpeningId};
 use crate::paths::{Path, PathId};
 use crate::sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId};
 use crate::sheets::{PlacedView, Sheet, SheetId, View, ViewId};
+use crate::sweeps::{Sweep, SweepId};
 use crate::texts::{SketchText, TextId};
 use crate::underlays::{Underlay, UnderlayId};
 use crate::units::{Kind, Units};
@@ -56,6 +57,7 @@ mod rooms;
 mod settings;
 mod sheet_masters;
 mod sheets;
+mod sweeps;
 #[cfg(test)]
 mod tests;
 mod texts;
@@ -172,6 +174,8 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
+    /// Profiles run along chains of curves, and the curves they made (#1013).
+    sweeps: Shared<BTreeMap<SweepId, Sweep>>,
     /// Arrays of curves and block copies, and the copies they made (#874).
     arrays: Shared<BTreeMap<ArrayId, Array>>,
     /// What arrays last were as another kind (not part of the content: see [`ArrayKinds`]).
@@ -194,7 +198,7 @@ pub struct Document {
     next_param_id: u32,
     /// Next id for fills and annotations (one counter, ids never reused).
     next_drafting_id: u32,
-    /// Next id for walls, property dimensions, openings, offsets, linked views and links (one
+    /// Next id for walls, property dimensions, openings, offsets, sweeps, linked views and links (one
     /// counter, ids never reused).
     next_wall_id: u32,
     /// Incremented on every change, so caches (spatial index, autosave) can tell when to refresh.
@@ -419,6 +423,7 @@ impl PartialEq for Document {
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
+            && self.sweeps == other.sweeps
             && self.arrays == other.arrays
             && self.linked_views == other.linked_views
             && self.links == other.links
@@ -478,6 +483,7 @@ impl Default for Document {
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
+            sweeps: BTreeMap::new().into(),
             arrays: BTreeMap::new().into(),
             array_kinds: Shared::default(),
             linked_views: BTreeMap::new().into(),
@@ -581,8 +587,9 @@ impl Document {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                     self.next_wall_id = self.next_wall_id.max(next);
                 }
-                // Openings, property dimensions, offsets, arrays, links and linked views.
-                'o' | 'q' | 'x' | 'A' | 'y' | 'z' => {
+                // Openings, property dimensions, offsets, arrays, sweeps, links and linked
+                // views.
+                'o' | 'q' | 'x' | 'A' | 'S' | 'y' | 'z' => {
                     self.next_wall_id = self.next_wall_id.max(next)
                 }
                 _ => {}
@@ -630,6 +637,7 @@ impl Document {
             'q' => self.property_dim(PropertyDimId(n)).is_some(),
             'x' => self.offset(OffsetId(n)).is_some(),
             'A' => self.array(ArrayId(n)).is_some(),
+            'S' => self.sweep(SweepId(n)).is_some(),
             'y' => self.link(LinkId(n)).is_some(),
             'z' => self.linked_view(LinkedViewId(n)).is_some(),
             'a' => self
@@ -946,7 +954,7 @@ fn spelled_id(id: &str) -> Option<(char, u32)> {
     let mut chars = id.chars();
     let kind = chars
         .next()
-        .filter(|c| c.is_ascii_lowercase() || *c == 'A')?;
+        .filter(|c| c.is_ascii_lowercase() || matches!(c, 'A' | 'S'))?;
     let digits = chars.as_str();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

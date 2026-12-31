@@ -12,6 +12,7 @@
 //! straight run into an arc).
 
 use std::collections::BTreeSet;
+use std::f64::consts::FRAC_PI_4;
 
 use drift_core::{DVec2, Document, EntityId, Shape, Side, tolerance};
 
@@ -20,6 +21,7 @@ use crate::offset::OffsetError;
 use crate::offsets::{OFFSET_FIT, OffsetPiece, crosses_itself, piece_end, pieces_cut};
 
 mod profile;
+pub mod regen;
 #[cfg(test)]
 #[allow(
     clippy::unreachable,
@@ -28,6 +30,7 @@ mod profile;
 mod tests;
 pub use profile::{block_lines, profile_lines};
 use profile::{heading, nearest};
+pub use regen::{regenerate, regenerate_some};
 
 /// A turn (radians) up to this is a smooth join: no edge of the profile is drawn there, and
 /// the trim has no mitre. About half a degree, so a join a little off from an import is
@@ -274,6 +277,28 @@ fn travel((shape, forward): &(Shape, bool)) -> Shape {
     }
 }
 
+/// A curve of the path as the pieces of an offset come: arcs and circles as stored, the rest in
+/// travel order, an ellipse as pen curves.
+fn own_pieces(side: &(Shape, bool)) -> Vec<(Shape, bool)> {
+    let curves = match side.0 {
+        Shape::Bezier { p } => vec![p],
+        s @ Shape::Ellipse { .. } => s.cubics(FRAC_PI_4),
+        _ => return vec![(travel(side), side.1)],
+    };
+    let mut curves: Vec<[DVec2; 4]> = curves;
+    if !side.1 {
+        curves.reverse();
+        for [a, c1, c2, b] in &mut curves {
+            std::mem::swap(a, b);
+            std::mem::swap(c1, c2);
+        }
+    }
+    curves
+        .into_iter()
+        .map(|p| (Shape::Bezier { p }, true))
+        .collect()
+}
+
 /// One profile line at signed distance `d` along the chain, its opened corners carried on to
 /// the mitre (those after the curves `cut` though its pieces would meet).
 fn run(path: &Path, line: u16, d: f64, cut: &BTreeSet<usize>) -> Result<Run, OffsetError> {
@@ -290,11 +315,15 @@ fn run(path: &Path, line: u16, d: f64, cut: &BTreeSet<usize>) -> Result<Run, Off
         sides
             .iter()
             .enumerate()
-            .map(|(source, side)| OffsetPiece {
-                shape: travel(side),
-                source,
-                forward: side.1,
-                bridge: false,
+            .flat_map(|(source, side)| {
+                own_pieces(side)
+                    .into_iter()
+                    .map(move |(shape, forward)| OffsetPiece {
+                        shape,
+                        source,
+                        forward,
+                        bridge: false,
+                    })
             })
             .collect()
     } else {

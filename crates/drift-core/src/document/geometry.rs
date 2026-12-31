@@ -757,6 +757,7 @@ impl Document {
         self.prune_walls();
         self.prune_offsets();
         self.prune_arrays();
+        self.prune_sweeps();
         self.prune_links();
     }
 

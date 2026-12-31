@@ -2557,8 +2557,7 @@ impl Editor {
     /// names, nor one a driving dimension or pin sizes (it can't grow), nor what walls,
     /// openings and offsets make (made again from their sources, they follow them).
     fn grown_held_rounds(&self, start: &Geometry, named: &HashSet<EntityId>) -> Vec<EntityId> {
-        let owners = (self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays())
-            .then(|| self.wall_owners());
+        let owners = self.doc.has_made().then(|| self.wall_owners());
         // (A size on a curved wall's face is its centreline's: that is what it names.)
         let faces = drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied());
         let centrelines: HashSet<EntityId> = faces.values().map(|(centre, _)| *centre).collect();
@@ -2909,7 +2908,7 @@ impl Editor {
 impl Editor {
     /// Whether a constraint names a wall's generated face or corner.
     pub(crate) fn on_wall_faces(&self, c: &Constraint) -> bool {
-        (self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays()) && {
+        self.doc.has_made() && {
             let owners = self.wall_owners();
             c.entities().any(|e| owners.generated(e))
         }
@@ -2942,6 +2941,9 @@ impl Editor {
         }
         if c.entities().any(|e| self.array_of(e).is_some()) {
             return Some(crate::arrays::FOLLOWS.to_owned());
+        }
+        if c.entities().any(|e| self.sweep_of(e).is_some()) {
+            return Some(crate::sweeps::FOLLOWS.to_owned());
         }
         drift_geom::walls::lower::lower_constraint(&self.doc, c)?.err()
     }

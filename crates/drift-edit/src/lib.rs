@@ -37,6 +37,7 @@ mod block_dims;
 pub mod block_files;
 pub mod blocks;
 pub mod build;
+pub mod categories;
 pub mod checker;
 pub mod clipboard;
 pub mod combine;
@@ -91,6 +92,7 @@ pub mod objects;
 pub mod offsets;
 #[cfg(test)]
 mod offsets_tests;
+pub mod on_fill;
 pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
@@ -113,6 +115,7 @@ pub mod sheet_copies;
 pub mod sheet_leaders;
 pub mod simplify;
 pub mod stack;
+pub mod sweeps;
 pub mod symmetry;
 pub mod tags;
 pub mod temp_dims;

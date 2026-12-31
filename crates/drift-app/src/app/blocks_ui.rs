@@ -775,6 +775,13 @@ impl DriftApp {
                 );
             }
         }
+        if ui
+            .button("Categories…")
+            .on_hover_text("What the drawing's blocks are, and how high")
+            .clicked()
+        {
+            self.open_categories();
+        }
         ui.separator();
         ui.label(egui::RichText::new("Thumbnails").small().weak());
         for (size, label) in BlockTiles::ALL {
@@ -926,6 +933,7 @@ impl DriftApp {
                 if *copies > 0 && ui.button("Select all copies").clicked() {
                     select = Some(*id);
                 }
+                ui.menu_button("Category", |ui| self.category_items(ui, &[*id]));
                 if ui.button("Save block as…").clicked() {
                     save = Some((*id, shown));
                 }
@@ -1236,6 +1244,7 @@ impl DriftApp {
             if let Some(b) = replace {
                 self.drawing.editor.replace_block(b);
             }
+            self.copies_category_row(ui);
             // A block that follows a file is changed there: what it follows, and how they
             // stand.
             if let Some(link) = &follows {

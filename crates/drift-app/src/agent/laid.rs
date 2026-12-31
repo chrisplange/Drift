@@ -155,20 +155,20 @@ impl Size {
     }
 
     /// From the text's middle to the middle of `edge`.
-    pub(super) fn to_edge(&self, edge: Edge) -> DVec2 {
+    pub(super) fn edge_from_middle(&self, edge: Edge) -> DVec2 {
         self.axes().0 * (edge.along() * self.half.x)
     }
 
     /// From the text's middle to `edge`, at the height its leader lands at: the top (its
     /// first line), the middle or the bottom.
-    pub(super) fn to_hold(&self, edge: Edge, attach: Option<drift_core::Attach>) -> DVec2 {
+    pub(super) fn hold_from_middle(&self, edge: Edge, attach: Option<drift_core::Attach>) -> DVec2 {
         use drift_core::Attach;
         let up = match attach.unwrap_or_default() {
             Attach::Top | Attach::Underline => 1.0,
             Attach::Middle => 0.0,
             Attach::Bottom => -1.0,
         };
-        self.to_edge(edge) + self.axes().1 * (up * self.half.y)
+        self.edge_from_middle(edge) + self.axes().1 * (up * self.half.y)
     }
 
     /// The box the text takes up with its middle at `at`.

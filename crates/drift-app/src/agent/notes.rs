@@ -215,12 +215,16 @@ fn place(
 ) -> Result<DVec2, String> {
     let named = edge(a)?;
     if let Some(at) = args::opt_vec2(a, "at")? {
-        let to = named.zip(now).map_or(DVec2::ZERO, |(e, n)| n.to_edge(e));
+        let to = named
+            .zip(now)
+            .map_or(DVec2::ZERO, |(e, n)| n.edge_from_middle(e));
         return Ok(at - to);
     }
     let hold = named.unwrap_or(Edge::of(align));
     Ok(match was.zip(now) {
-        Some((was, now)) => middle + was.to_hold(hold, attach) - now.to_hold(hold, attach),
+        Some((was, now)) => {
+            middle + was.hold_from_middle(hold, attach) - now.hold_from_middle(hold, attach)
+        }
         None => middle,
     })
 }

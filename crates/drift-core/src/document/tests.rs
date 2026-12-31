@@ -2405,6 +2405,7 @@ fn marked_plan() -> (
         sheet: String::new(),
         view: Some(detail),
         port: None,
+        range: None,
     };
     let elevation = Annotation::Elevation {
         at: DVec2::new(200.0, 200.0),

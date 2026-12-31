@@ -229,6 +229,7 @@ fn jogged_and_many_ways() -> Document {
     .unwrap();
     let arm = |angle, label: &str, sheet: &str, view| Arm {
         port: None,
+        range: None,
         angle,
         label: label.into(),
         sheet: sheet.into(),
@@ -351,6 +352,7 @@ fn naming() -> (Document, drift_core::PortId) {
         port: Some(port),
         coarsest: Some(50.0),
         note: "SIM".into(),
+        range: None,
     };
     let mut view = doc.view(detail).unwrap().clone();
     let d = view.detail.as_mut().unwrap();
@@ -379,9 +381,11 @@ fn naming() -> (Document, drift_core::PortId) {
             sheet: String::new(),
             view: Some(detail),
             port: Some(port),
+            range: None,
         }],
         set: MarkSet {
             note: "TYP".into(),
+            range: None,
             ..Default::default()
         },
     })
@@ -457,4 +461,102 @@ fn a_mark_naming_a_placement_that_is_gone_reads_the_first() {
     let (back, meta, _) = load_with_notes(&gone).unwrap();
     assert!(!meta.carried.any());
     assert!(!save(&back, &meta).contains("w99"));
+}
+
+/// An elevation that looks two ways, each with a range of its own (54.31).
+fn ranged() -> Document {
+    let mut doc = Document::new();
+    let range = |left, right, depth| Some(drift_core::MarkRange { left, right, depth });
+    let mark = Annotation::Elevation {
+        at: V(1000.0, 500.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: vec![Arm {
+            angle: 0.0,
+            label: "2".into(),
+            sheet: String::new(),
+            view: None,
+            port: None,
+            range: range(-750.0, 1250.5, 3000.0),
+        }],
+        set: drift_core::MarkSet {
+            range: range(200.0, 4000.0, 6000.0),
+            ..Default::default()
+        },
+    };
+    doc.add_annotation(mark).unwrap();
+    doc
+}
+
+#[test]
+fn what_an_elevation_sees_round_trips() {
+    let doc = ranged();
+    let text = save(&doc, &Metadata::default());
+    assert!(
+        text.contains(
+            r#""more":[{"angle":0.0,"label":"2","range":{"left":-750.0,"right":1250.5,"depth":3000.0}}],"range":{"left":200.0,"right":4000.0,"depth":6000.0}}"#
+        ),
+        "{text}"
+    );
+    let (back, _, notes) = load_with_notes(&text).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), text);
+    // Without one it is written as it always was, and sees all there is.
+    let mut plain = doc.clone();
+    let (id, mut a) = plain
+        .annotations()
+        .map(|(id, a)| (id, a.clone()))
+        .next()
+        .unwrap();
+    a.set_range(0, None);
+    a.set_range(1, None);
+    plain.set_annotation(id, a).unwrap();
+    assert!(!save(&plain, &Metadata::default()).contains("range"));
+}
+
+#[test]
+fn a_range_no_drawing_can_keep_is_refused_and_a_sections_is_let_go() {
+    let text = save(&ranged(), &Metadata::default());
+    // Its right no further than its left, no depth, and a number that is none.
+    for (from, to) in [
+        (
+            r#""left":200.0,"right":4000.0"#,
+            r#""left":4000.0,"right":4000.0"#,
+        ),
+        (r#""depth":6000.0"#, r#""depth":0.0"#),
+        (r#""depth":3000.0"#, r#""depth":-3000.0"#),
+        (r#""left":-750.0"#, r#""left":-1e300"#),
+        (r#""right":1250.5,"#, ""),
+    ] {
+        let bad = load(&changed(&text, from, to));
+        assert!(bad.is_err(), "{to}");
+    }
+    let flat = changed(&text, r#""depth":6000.0"#, r#""depth":0.0"#);
+    assert!(matches!(
+        load(&flat),
+        Err(LoadError::InvalidField { field: "range", .. })
+    ));
+    // A section has no range: one written on it is passed over.
+    let mut doc = Document::new();
+    let section = Annotation::Section {
+        a: V(0.0, 0.0),
+        b: V(1000.0, 0.0),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: None,
+        set: Default::default(),
+    };
+    doc.add_annotation(section).unwrap();
+    let text = save(&doc, &Metadata::default());
+    let with = changed(
+        &text,
+        r#""label":"A"}"#,
+        r#""label":"A","range":{"left":0.0,"right":10.0,"depth":10.0}}"#,
+    );
+    assert_eq!(load(&with).unwrap().0, doc);
 }

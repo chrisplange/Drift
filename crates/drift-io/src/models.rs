@@ -108,6 +108,9 @@ struct MarkRecord {
     arm: u32,
     line: Vec<[f64; 2]>,
     look: [f64; 2],
+    /// What an elevation saw of what was on its side (54.31).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<crate::drafting::RangeRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -180,6 +183,7 @@ fn mark(doc: &Document, m: &MarkCut) -> MarkRecord {
         arm: m.arm,
         line: m.line.iter().map(|p| p.to_array()).collect(),
         look: m.look.to_array(),
+        range: m.range.as_ref().map(crate::drafting::range_record),
     }
 }
 
@@ -414,6 +418,7 @@ fn parse(doc: &Document, claimed: &mut Claimed, r: ModelRecord) -> Result<ModelS
 }
 
 fn cut_at(doc: &Document, m: MarkRecord) -> Result<MarkCut, LoadError> {
+    let range = crate::drafting::parse_range(m.id.as_deref().unwrap_or("models"), m.range)?;
     let id = match m.id {
         Some(a) => Some(AnnotationId(parse_prefixed(&a, 'n')?)),
         None => None,
@@ -425,6 +430,7 @@ fn cut_at(doc: &Document, m: MarkRecord) -> Result<MarkCut, LoadError> {
         arm: m.arm,
         line: m.line.into_iter().map(DVec2::from_array).collect(),
         look: DVec2::from_array(m.look),
+        range,
     })
 }
 

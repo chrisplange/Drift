@@ -1115,6 +1115,7 @@ mod tests {
     fn a_four_way_mark_draws_four_wedges_each_with_its_number() {
         let arm = |angle: f64, label: &str, sheet: &str| drift_core::Arm {
             port: None,
+            range: None,
             angle,
             label: label.into(),
             sheet: sheet.into(),

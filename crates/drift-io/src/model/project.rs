@@ -72,6 +72,9 @@ pub struct Stretch {
     pub from: f64,
     pub to: f64,
     pub depth: f64,
+    /// How far behind the cut it sees: nothing further from the looker than that is drawn.
+    /// Without an end unless an elevation mark's range sets one.
+    pub reach: f64,
 }
 
 impl Stretch {
@@ -80,6 +83,7 @@ impl Stretch {
             from: f64::NEG_INFINITY,
             to: f64::INFINITY,
             depth,
+            reach: f64::INFINITY,
         }
     }
 
@@ -89,6 +93,23 @@ impl Stretch {
             from,
             to,
             depth: f64::NEG_INFINITY,
+            reach: f64::INFINITY,
+        }
+    }
+
+    /// The part (0 to 1) of an edge that is further than it sees, as a span to leave out. The
+    /// edge's ends are at the depths `at` (along [`Camera::toward`]).
+    fn too_far(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        if !self.reach.is_finite() || !self.depth.is_finite() {
+            return None;
+        }
+        let far = self.depth - self.reach;
+        let (a, b) = (at.0 - far, at.1 - far);
+        match (a < 0.0, b < 0.0) {
+            (true, true) => Some((0.0, 1.0)),
+            (true, false) => Some((0.0, a / (a - b))),
+            (false, true) => Some((a / (a - b), 1.0)),
+            (false, false) => None,
         }
     }
 
@@ -294,13 +315,14 @@ impl Look<'_> {
             if length <= size * 1e-6 {
                 continue;
             }
-            let beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            let depth = (a.dot(camera.toward), b.dot(camera.toward));
+            let mut beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            beyond.extend(cut.and_then(|s| s.too_far(depth)));
             if beyond.contains(&(0.0, 1.0))
                 || cut.is_some_and(|s| ends_at(mesh, camera, s, e.faces(i, &sharp), (p, q), size))
             {
                 continue;
             }
-            let depth = (a.dot(camera.toward), b.dot(camera.toward));
             near.clear();
             // The surfaces it is an outline of: one it is within, or that ends in it edge-on.
             own.clear();
@@ -377,8 +399,11 @@ impl Look<'_> {
         // (Every edge, those behind another or not drawn too: what is in front may be gone in the
         // next model, and the line is then drawn for one of these.)
         for (i, e) in edges.iter().enumerate().filter(|_| !parts.is_empty()) {
-            let [p, q] = [e.a, e.b].map(|v| camera.flat(mesh.vertices[v as usize]));
-            let beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            let [a, b] = [e.a, e.b].map(|v| mesh.vertices[v as usize]);
+            let [p, q] = [a, b].map(|v| camera.flat(v));
+            let mut beyond = cut.map_or(Vec::new(), |s| s.beyond(p, q));
+            let depth = (a.dot(camera.toward), b.dot(camera.toward));
+            beyond.extend(cut.and_then(|s| s.too_far(depth)));
             let from = |f: &u32| section.as_ref().map_or(*f, |s| s.from[*f as usize]);
             let own = e.faces(i, &sharp).iter().map(|f| parts[from(f) as usize]);
             let own: Vec<u32> = own.collect();

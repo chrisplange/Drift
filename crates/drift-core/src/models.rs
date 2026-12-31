@@ -10,7 +10,7 @@ use glam::{DVec2, DVec3};
 
 use crate::bounds::Bounds;
 use crate::document::EntityId;
-use crate::drafting::{Annotation, AnnotationId, FillId, Hatch, MOST_CORNERS};
+use crate::drafting::{Annotation, AnnotationId, FillId, Hatch, MOST_CORNERS, MarkRange};
 use crate::shape::Shape;
 use crate::sheets::ViewId;
 
@@ -118,17 +118,20 @@ pub struct MarkCut {
     pub line: Vec<DVec2>,
     /// The way it looks, 1 long.
     pub look: DVec2,
+    /// What an elevation sees of what is on its side, if its mark sets that.
+    pub range: Option<MarkRange>,
 }
 
 impl MarkCut {
     /// The cuts a mark calls for, one for each way it looks: none for other annotations, and
     /// for a section's line without a length.
     pub fn of(mark: AnnotationId, a: &Annotation) -> Vec<MarkCut> {
-        let cut = |arm, line: Vec<DVec2>, look: DVec2| MarkCut {
+        let cut = |arm, line: Vec<DVec2>, look: DVec2, range| MarkCut {
             mark: Some(mark),
             arm,
             line,
             look,
+            range,
         };
         match a {
             Annotation::Section { flip, .. } => {
@@ -140,7 +143,7 @@ impl MarkCut {
                     return Vec::new();
                 };
                 let look = if *flip { -along.perp() } else { along.perp() };
-                vec![cut(0, line, look)]
+                vec![cut(0, line, look, None)]
             }
             Annotation::Elevation { at, .. } => {
                 let arms = a.arms().into_iter().zip(0..);
@@ -148,7 +151,8 @@ impl MarkCut {
                 let exact = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
                 arms.map(|(arm, k)| {
                     let look = DVec2::from_angle(arm.angle.to_radians());
-                    cut(k, vec![*at], DVec2::new(exact(look.x), exact(look.y)))
+                    let look = DVec2::new(exact(look.x), exact(look.y));
+                    cut(k, vec![*at], look, arm.range)
                 })
                 .collect()
             }
@@ -162,12 +166,20 @@ impl MarkCut {
         self.line.len() == other.line.len()
             && self.line.iter().zip(&other.line).all(|(a, b)| near(a, b))
             && self.look.distance(other.look) <= 1e-9
+            && match (self.range, other.range) {
+                (None, None) => true,
+                (Some(a), Some(b)) => [a.left - b.left, a.right - b.right, a.depth - b.depth]
+                    .iter()
+                    .all(|d| d.abs() <= 1e-6),
+                _ => false,
+            }
     }
 
     fn is_valid(&self) -> bool {
         (1..=MOST_CORNERS + 2).contains(&self.line.len())
             && self.line.iter().all(|p| p.is_finite())
             && (self.look.length() - 1.0).abs() <= 1e-6
+            && self.range.is_none_or(|r| self.line.len() == 1 && r.holds())
     }
 }
 

@@ -5335,6 +5335,7 @@ mod tests {
                 set: MarkSet {
                     coarsest: Some(limit),
                     note: "SIM".into(),
+                    range: None,
                     ..Default::default()
                 },
             })

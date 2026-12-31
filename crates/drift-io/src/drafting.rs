@@ -611,6 +611,45 @@ pub(crate) struct MarkSetRecord {
     coarsest: Option<f64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
+    /// What an elevation's first way sees (54.31); absent is all there is on its side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<RangeRecord>,
+}
+
+/// What a way of an elevation mark sees, from where the mark stands (54.31): from `left` to
+/// `right` along the picture's right, and `depth` far, in mm.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct RangeRecord {
+    left: f64,
+    right: f64,
+    depth: f64,
+}
+
+pub(crate) fn range_record(r: &drift_core::MarkRange) -> RangeRecord {
+    RangeRecord {
+        left: r.left,
+        right: r.right,
+        depth: r.depth,
+    }
+}
+
+/// The range of the mark `id`, which is refused if no drawing can keep it.
+pub(crate) fn parse_range(
+    id: &str,
+    r: Option<RangeRecord>,
+) -> Result<Option<drift_core::MarkRange>, LoadError> {
+    let range = r.map(|r| drift_core::MarkRange {
+        left: r.left,
+        right: r.right,
+        depth: r.depth,
+    });
+    if range.is_some_and(|r| !r.holds()) {
+        return Err(LoadError::InvalidField {
+            id: id.to_owned(),
+            field: "range",
+        });
+    }
+    Ok(range)
 }
 
 pub(crate) fn mark_set_record(set: &drift_core::MarkSet) -> MarkSetRecord {
@@ -618,15 +657,27 @@ pub(crate) fn mark_set_record(set: &drift_core::MarkSet) -> MarkSetRecord {
         port: set.port.map(|p| p.to_string()),
         coarsest: set.coarsest,
         note: set.note.clone(),
+        range: set.range.as_ref().map(range_record),
     }
 }
 
 /// The settings of the mark, or the detail view, `id`.
+/// As [`parse_mark_set`], for what is no elevation and so sees no range: one written on it
+/// is let go.
+pub(crate) fn parse_mark_set_alone(
+    id: &str,
+    r: MarkSetRecord,
+) -> Result<drift_core::MarkSet, LoadError> {
+    let range = None;
+    parse_mark_set(id, MarkSetRecord { range, ..r })
+}
+
 pub(crate) fn parse_mark_set(id: &str, r: MarkSetRecord) -> Result<drift_core::MarkSet, LoadError> {
     let set = drift_core::MarkSet {
         port: parse_port(r.port.as_deref())?,
         coarsest: r.coarsest,
         note: r.note,
+        range: parse_range(id, r.range)?,
     };
     if !set.holds() {
         return Err(LoadError::InvalidField {
@@ -654,6 +705,9 @@ pub(crate) struct ArmRecord {
     /// The viewport of the view it reads (54.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<String>,
+    /// What it sees (54.31).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<RangeRecord>,
 }
 
 fn no_offset(v: &[f64; 2]) -> bool {
@@ -766,6 +820,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
                     sheet: arm.sheet.clone(),
                     view: arm.view.map(|v| v.to_string()),
                     port: arm.port.map(|p| p.to_string()),
+                    range: arm.range.as_ref().map(range_record),
                 })
                 .collect(),
             set: mark_set_record(set),
@@ -1069,7 +1124,7 @@ pub(crate) fn parse_annotation(
             view,
             set,
         } => {
-            let set = parse_mark_set(&id, set)?;
+            let set = parse_mark_set_alone(&id, set)?;
             let (a, b) = (finite(&id, a)?, finite(&id, b)?);
             if via.len() > drift_core::MOST_CORNERS {
                 return Err(LoadError::InvalidField { id, field: "via" });
@@ -1121,6 +1176,7 @@ pub(crate) fn parse_annotation(
                         sheet: arm.sheet,
                         view: parse_view_link(arm.view.as_deref())?,
                         port: parse_port(arm.port.as_deref())?,
+                        range: parse_range(&id, arm.range)?,
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;

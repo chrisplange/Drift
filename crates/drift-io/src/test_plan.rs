@@ -310,6 +310,7 @@ fn marked(doc: &mut Document) {
             sheet: String::new(),
             view: Some(view),
             port: None,
+            range: None,
         }],
         set: MarkSet::default(),
     })

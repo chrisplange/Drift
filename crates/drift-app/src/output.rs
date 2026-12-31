@@ -40,6 +40,52 @@ const PAPER: Rgb = Rgb([0xff, 0xff, 0xff]);
 /// Nothing left out.
 static NOTHING: LeftOut = LeftOut::none();
 
+/// Which kinds of annotation a picture of the model shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Annotated {
+    /// Dimensions, ordinates among them.
+    pub dimensions: bool,
+    pub notes: bool,
+    /// Hole and chamfer callouts.
+    pub callouts: bool,
+    /// Section and elevation marks.
+    pub marks: bool,
+    /// Grid lines' bubbles (the lines themselves are geometry).
+    pub grids: bool,
+    /// Level, coordinate and slope markers.
+    pub levels: bool,
+    /// Centre marks and centre lines.
+    pub centres: bool,
+}
+
+impl Annotated {
+    pub const ALL: Self = Self {
+        dimensions: true,
+        notes: true,
+        callouts: true,
+        marks: true,
+        grids: true,
+        levels: true,
+        centres: true,
+    };
+    /// Nothing but centre marks and centre lines, which are linework: what a model export
+    /// without its dimensions and notes has always had.
+    pub const BARE: Self = Self {
+        dimensions: false,
+        notes: false,
+        callouts: false,
+        marks: false,
+        grids: false,
+        levels: false,
+        centres: true,
+    };
+
+    /// Whether any kind drawn as a note is on.
+    fn any_note(self) -> bool {
+        self.notes || self.callouts || self.marks || self.grids || self.levels
+    }
+}
+
 /// How world coordinates map onto the page.
 #[derive(Clone, Copy, Debug)]
 struct Space<'a> {
@@ -88,6 +134,8 @@ struct Space<'a> {
     texts: bool,
     /// Whether the marks of doors, windows and openings are.
     opening_marks: bool,
+    /// Which kinds of annotation are drawn, of those `dimensions` and `notes` let through.
+    kinds: Annotated,
     /// How far the view is turned on the page.
     turn: drift_core::QuarterTurn,
     /// What is on layers of its own, for sheets' views to draw themselves (DWG and DXF R2018).
@@ -1440,6 +1488,9 @@ fn block_fills(
 
 /// Centre marks and centre lines.
 fn centre_lines(ed: &Editor, s: &Space, d: &mut Drawing) {
+    if !s.kinds.centres {
+        return;
+    }
     let pen = Pen::new(THIN).with_type(LineType::Center);
     let on_sheets = |id| {
         ed.doc
@@ -1696,18 +1747,20 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             space.style(&doc.draft_style_for(drift_core::AnnotationRef::Annotation(layout.id)));
         // Ordinates are dimensions; centre marks are linework, and always drawn.
         let shown = match doc.annotation(layout.id) {
-            Some(drift_core::Annotation::Ordinate { .. }) => s.dimensions,
+            Some(drift_core::Annotation::Ordinate { .. }) => s.dimensions && s.kinds.dimensions,
+            Some(drift_core::Annotation::Note { .. }) => s.notes && s.kinds.notes,
             Some(
-                drift_core::Annotation::Note { .. }
-                | drift_core::Annotation::HoleCallout { .. }
-                | drift_core::Annotation::ChamferCallout { .. }
-                | drift_core::Annotation::Section { .. }
-                | drift_core::Annotation::Elevation { .. }
-                | drift_core::Annotation::Spot { .. },
-            ) => s.notes,
+                drift_core::Annotation::HoleCallout { .. }
+                | drift_core::Annotation::ChamferCallout { .. },
+            ) => s.notes && s.kinds.callouts,
+            Some(
+                drift_core::Annotation::Section { .. } | drift_core::Annotation::Elevation { .. },
+            ) => s.notes && s.kinds.marks,
+            Some(drift_core::Annotation::Spot { .. }) => s.notes && s.kinds.levels,
             // (On a layer that doesn't print, its line isn't there to name.)
             Some(drift_core::Annotation::Grid { line, .. }) => {
                 s.notes
+                    && s.kinds.grids
                     && doc
                         .get(*line)
                         .filter(|e| e.style != LineKind::Construction || s.construction)
@@ -1716,7 +1769,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                             s.draws(e.layer, layer) && stroked(e.appearance, s.look(e.layer, layer))
                         })
             }
-            _ => true,
+            _ => s.kinds.centres,
         };
         if !shown
             || !shows(doc, s, layout.id)
@@ -1881,6 +1934,7 @@ fn paper_space(out: &LeftOut, k: f64) -> Space<'_> {
         fills: true,
         texts: true,
         opening_marks: false,
+        kinds: Annotated::ALL,
         turn: drift_core::QuarterTurn::None,
         #[cfg(feature = "dwg")]
         apart: None,
@@ -2357,6 +2411,7 @@ fn views_onto(
             fills: v.fills,
             texts: v.texts,
             opening_marks: v.opening_marks,
+            kinds: Annotated::ALL,
             turn: v.turn,
             #[cfg(feature = "dwg")]
             apart: None,
@@ -2480,6 +2535,7 @@ fn model_space<'a>(
         fills: true,
         texts: true,
         opening_marks: false,
+        kinds: Annotated::ALL,
         turn: drift_core::QuarterTurn::None,
         #[cfg(feature = "dwg")]
         apart,
@@ -2636,8 +2692,24 @@ pub fn model_page(
     only: Option<&Scope>,
     annotate: bool,
 ) -> Drawing {
+    let kinds = if annotate {
+        Annotated::ALL
+    } else {
+        Annotated::BARE
+    };
+    model_page_showing(ed, patterns, painter, only, kinds)
+}
+
+/// [`model_page`] with the kinds of annotation chosen one by one (Export PNG's choices).
+pub fn model_page_showing(
+    ed: &mut Editor,
+    patterns: &PatternLibrary,
+    painter: &egui::Painter,
+    only: Option<&Scope>,
+    kinds: Annotated,
+) -> Drawing {
     let n = ed.doc.draft_style().scale;
-    model_page_for(ed, patterns, painter, only, annotate, n)
+    model_page_for(ed, patterns, painter, only, kinds, n)
 }
 
 /// [`model_page`] with annotations and line types sized for 1 : `n`.
@@ -2646,7 +2718,7 @@ fn model_page_for(
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     only: Option<&Scope>,
-    annotate: bool,
+    kinds: Annotated,
     n: f64,
 ) -> Drawing {
     let mut d = Drawing::new(DVec2::ZERO);
@@ -2662,8 +2734,8 @@ fn model_page_for(
         clip: None,
         inserts: false,
         cad: false,
-        dimensions: annotate,
-        notes: annotate,
+        dimensions: kinds.dimensions,
+        notes: kinds.any_note(),
         construction: false,
         out: &NOTHING,
         thing_looks: None,
@@ -2677,6 +2749,7 @@ fn model_page_for(
         fills: true,
         texts: true,
         opening_marks: false,
+        kinds,
         turn: drift_core::QuarterTurn::None,
         #[cfg(feature = "dwg")]
         apart: None,
@@ -2729,6 +2802,7 @@ pub fn view_drawing(
         fills: true,
         texts: true,
         opening_marks: false,
+        kinds: Annotated::ALL,
         turn: drift_core::QuarterTurn::None,
         #[cfg(feature = "dwg")]
         apart: None,
@@ -2761,7 +2835,7 @@ impl PdfPlacement {
         if self != PdfPlacement::TrueScale || ed.doc.sheets().next().is_some() {
             return None;
         }
-        let d = model_page_for(ed, patterns, painter, None, true, 1.0);
+        let d = model_page_for(ed, patterns, painter, None, Annotated::ALL, 1.0);
         (!d.items.is_empty()).then_some(d)
     }
 }
@@ -3718,6 +3792,104 @@ mod tests {
         };
         doc.add_annotation(note).unwrap();
         Editor::new(doc)
+    }
+
+    /// A picture of the model draws the kinds of annotation that are on and leaves the
+    /// others out, one by one; with none on, the drawing alone.
+    #[test]
+    fn a_model_page_draws_the_kinds_of_annotation_chosen() {
+        let v = DVec2::new;
+        let mut ed = noted("SEE DETAIL A", drift_core::NoteStyle::default());
+        ed.doc.begin();
+        let (a, b) = (
+            ed.doc.add_point(v(0.0, 0.0)),
+            ed.doc.add_point(v(100.0, 0.0)),
+        );
+        ed.doc.add_line(a, b).unwrap();
+        let length = drift_core::Constraint::Distance { a, b, value: 100.0 };
+        ed.doc.add_constraint(length).unwrap();
+        let c = ed.doc.add_point(v(50.0, 60.0));
+        let hole = ed.doc.add_circle(c, 5.0).unwrap();
+        for mark in [
+            drift_core::Annotation::Section {
+                a: v(-20.0, 40.0),
+                b: v(120.0, 40.0),
+                via: Vec::new(),
+                label: "A".into(),
+                sheet: String::new(),
+                flip: false,
+                view: None,
+                set: Default::default(),
+            },
+            drift_core::Annotation::HoleCallout {
+                curve: hole,
+                at: v(20.0, 20.0),
+                suffix: "THRU".into(),
+            },
+            drift_core::Annotation::CentreMark { curve: hole },
+        ] {
+            ed.doc.add_annotation(mark).unwrap();
+        }
+        ed.commit("Annotated");
+        let count = |ed: &mut Editor, kinds: Annotated| {
+            let d = model_page_showing(ed, &PatternLibrary::default(), &painter(), None, kinds);
+            d.items.len()
+        };
+        let none = Annotated {
+            centres: false,
+            ..Annotated::BARE
+        };
+        let bare = count(&mut ed, none);
+        let all = count(&mut ed, Annotated::ALL);
+        assert!(bare >= 2, "the line and the circle are drawn: {bare}");
+        // Each kind adds something of its own, and together they are everything.
+        let mut each = 0;
+        for kinds in [
+            Annotated {
+                dimensions: true,
+                ..none
+            },
+            Annotated {
+                notes: true,
+                ..none
+            },
+            Annotated {
+                callouts: true,
+                ..none
+            },
+            Annotated {
+                marks: true,
+                ..none
+            },
+            Annotated {
+                centres: true,
+                ..none
+            },
+        ] {
+            let with = count(&mut ed, kinds);
+            assert!(with > bare, "{kinds:?} draws nothing");
+            each += with - bare;
+        }
+        assert_eq!(each, all - bare, "the kinds together are all of them");
+        // Kinds the drawing has none of change nothing.
+        let unused = Annotated {
+            grids: true,
+            levels: true,
+            ..none
+        };
+        assert_eq!(count(&mut ed, unused), bare);
+        // The one switch other exports go by is all of them, or the centre marks alone.
+        let page = |ed: &mut Editor, on| {
+            model_page(ed, &PatternLibrary::default(), &painter(), None, on)
+                .items
+                .len()
+        };
+        assert_eq!(page(&mut ed, true), all);
+        let centres = Annotated {
+            centres: true,
+            ..none
+        };
+        assert_eq!(page(&mut ed, false), count(&mut ed, centres));
     }
 
     /// A line of a note with bold and underlined words is a text for each, one after another as

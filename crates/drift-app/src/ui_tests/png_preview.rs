@@ -491,3 +491,42 @@ fn a_view_picked_on_a_sheet_exports_as_a_png_by_itself() {
     h.state_mut().drawing.picked_view = None;
     assert!(h.state_mut().picked_views_page(&painter).is_none());
 }
+
+/// The Export PNG window is as big as it opened, frame after frame: nothing in it is wider
+/// or higher than the room it has, which would have it grow to fit. On a small screen and a
+/// large one, clean and with the long list of choices a picture by hand has.
+#[test]
+fn the_export_png_window_keeps_its_size() {
+    for (w, tall) in [(1280.0, 800.0), (3440.0, 1440.0), (1920.0, 1080.0)] {
+        let Some(mut h) = exporting_in(w, tall) else {
+            return;
+        };
+        settle(&mut h);
+        let size = |h: &Harness<'_, DriftApp>| {
+            let preview = h.get_by_label("Preview").rect();
+            let button = h.get_by_label("Cancel").rect();
+            (preview, button)
+        };
+        for by_hand in [false, true] {
+            if by_hand {
+                h.get_by_value("Clean").click();
+                h.run();
+                h.get_by_label("Prairie").click();
+                settle(&mut h);
+            }
+            let was = size(&h);
+            for _ in 0..40 {
+                h.run();
+            }
+            assert_eq!(size(&h), was, "{w} x {tall}, by hand: {by_hand}");
+            // Inside the screen, and a good share of it.
+            let (preview, button) = was;
+            assert!(button.max.y < tall && preview.max.x < w, "{was:?}");
+            assert!(
+                preview.width() > 0.3 * w,
+                "{w}: the picture is {}",
+                preview.width()
+            );
+        }
+    }
+}

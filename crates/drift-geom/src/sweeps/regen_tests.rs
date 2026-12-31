@@ -325,3 +325,24 @@ fn a_guide_from_the_trim_goes_by_the_path() {
     let roots = crate::links::source_roots(&doc, &drift_core::LinkSource::Point(point));
     assert!(s.source.iter().all(|c| roots.contains(c)));
 }
+
+/// Joined to both ends of what is there, one curve is still the whole path; and two between the
+/// same points close, whatever else ends there.
+#[test]
+fn a_path_of_one_curve_takes_in_nothing_it_is_joined_to() {
+    let mut doc = Document::new();
+    let p = [(0., 0.), (0., 900.), (700., 900.), (700., 0.)].map(|p| doc.add_point(p.into()));
+    let u: Vec<_> = (0..3)
+        .map(|k| doc.add_line(p[k], p[k + 1]).unwrap())
+        .collect();
+    let foot = doc.add_line(p[3], p[0]).unwrap();
+    assert_eq!(path_now(&doc, &[foot]), Some((vec![(foot, true)], false)));
+    let over = doc.add_line(p[1], p[0]).unwrap();
+    assert_eq!(path_now(&doc, &[over]), Some((vec![(over, true)], false)));
+    let bow = doc.add_point((300.0, 450.0).into());
+    let arc = doc.add_arc(bow, p[0], p[1]).unwrap();
+    assert_eq!(
+        path_now(&doc, &[arc, u[0]]),
+        Some((vec![(arc, true), (u[0], false)], true))
+    );
+}

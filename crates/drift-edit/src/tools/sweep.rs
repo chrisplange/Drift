@@ -28,12 +28,21 @@ pub struct SweepTool {
     joined: bool,
     /// Its segments.
     segs: Vec<Seg>,
+    /// The start as it was clicked, for when every segment has been taken back.
+    start: Option<Anchor>,
     /// The sweep being drawn (from its first segment on).
     sweep: Option<SweepId>,
+    /// How many steps the history had recorded once each segment was in: whether the last is
+    /// still the last step (another command can come between, a change of layer say).
+    steps: Vec<u64>,
+    /// The run that has just closed, and where: a double-click there closes it with its first
+    /// click.
+    closed: Option<(SweepId, DVec2)>,
     /// An arc's end, waiting for the point it bows through.
     arc_end: Option<Anchor>,
-    /// A click-drag from the next corner, and the way it pulls.
-    bend: Option<(Anchor, DVec2)>,
+    /// A click-drag from the next corner: the corner, where it was pressed, and the way it
+    /// pulls.
+    bend: Option<(Anchor, DVec2, DVec2)>,
     typed: [Option<f64>; 2],
     lock: Option<DrawLock>,
     /// The coordinate base, which X and Y follow.
@@ -124,27 +133,23 @@ impl SweepTool {
                 || to.pos.distance(first.pos) <= drift_core::tolerance::NEAR)
     }
 
-    /// The record's side and ends for the bar's: those of the path as it is drawn. A path of one
-    /// curve, or two that close, goes by how its first is stored, which for an arc drawn
+    /// A side and ends of the path as it is drawn, for the record, or the other way about. A path
+    /// of one curve, or two that close, goes by how its first is stored, which for an arc drawn
     /// clockwise is the other way.
-    fn as_stored(
-        &self,
-        set: &crate::trim_profiles::SweepSettings,
-        closes: bool,
-    ) -> (Side, [bool; 2]) {
+    fn as_stored(&self, side: Side, caps: [bool; 2], closes: bool) -> (Side, [bool; 2]) {
         let turned = matches!(self.segs.first(), Some(Seg::Arc { ccw: false, .. }))
             && (self.segs.len() == 1 || self.segs.len() == 2 && closes);
-        let [start, end] = set.caps;
+        let [start, end] = caps;
         match turned {
-            true => (set.side.flipped(), [end, start]),
-            false => (set.side, set.caps),
+            true => (side.flipped(), [end, start]),
+            false => (side, caps),
         }
     }
 
     /// Put the bar's settings into the run's record.
     fn set_record(&self, ed: &Editor, s: &mut Sweep, closes: bool) {
         let set = &ed.prefs.sweep;
-        (s.side, s.caps) = self.as_stored(set, closes);
+        (s.side, s.caps) = self.as_stored(ed.trim_side_now(), set.caps, closes);
         if s.reveal.value != set.reveal {
             s.reveal = Amount::new(set.reveal);
         }
@@ -154,7 +159,7 @@ impl SweepTool {
     /// Bring the tool up to what the bar says now: the way of drawing, and, on the run being
     /// drawn, the profile and settings (in its last step). What can't be made as set goes back.
     fn follow_bar(&mut self, ed: &mut Editor) {
-        self.picks = ed.prefs.sweep.pick;
+        self.picks = ed.sweep_picks;
         if self.picks && !self.corners.is_empty() {
             self.finish();
         }
@@ -190,16 +195,10 @@ impl SweepTool {
             ed.doc.rollback();
             ed.sync();
             ed.out.notice = Some(format!("Not changed: {why}"));
-            let (side, caps) = self.as_stored(
-                &crate::trim_profiles::SweepSettings {
-                    side: was.side,
-                    caps: was.caps,
-                    ..ed.prefs.sweep.clone()
-                },
-                false,
-            );
+            let (side, caps) = self.as_stored(was.side, was.caps, false);
+            ed.trim_side = Some(side);
             let set = &mut ed.prefs.sweep;
-            (set.side, set.caps, set.reveal) = (side, caps, was.reveal.value);
+            (set.caps, set.reveal) = (caps, was.reveal.value);
             (set.flip, set.mitres) = (was.flip, was.mitres);
             ed.trim_profile = Some(crate::trim_profiles::TrimProfile::Block(
                 was.profile,
@@ -208,9 +207,15 @@ impl SweepTool {
             return;
         }
         let _ = ed.doc.set_sweep(id, s);
-        if ed.commit("Sweep") {
+        let last = self.last_step(ed);
+        if ed.commit("Sweep") && last {
             ed.history.squash_last(2, "Sweep");
         }
+    }
+
+    /// Whether the last segment is the last step of the history.
+    fn last_step(&self, ed: &Editor) -> bool {
+        self.steps.last() == Some(&ed.history.recorded())
     }
 
     fn click(&mut self, p: &Pointer, ed: &mut Editor) {
@@ -225,7 +230,12 @@ impl SweepTool {
         }
         if ed.prefs.sweep.arc {
             match self.arc_end.take() {
-                None => self.arc_end = Some(self.onto(p.anchor(), p)),
+                None => {
+                    let end = self.onto(p.anchor(), p);
+                    // (Not where it starts.)
+                    let away = |at: DVec2| at.distance(end.pos) > drift_core::tolerance::NEAR;
+                    self.arc_end = Some(end).filter(|_| self.last().is_some_and(away));
+                }
                 Some(end) => match self.seg_to(end.pos, Some(p.pos()), None) {
                     Some(seg) => self.place(ed, end, seg, None),
                     // (In line with the ends: it curves nowhere yet.)
@@ -262,6 +272,7 @@ impl SweepTool {
     fn start(&mut self, anchor: Anchor, ed: &mut Editor) {
         ed.selection.clear();
         self.joined = anchor.on_geometry();
+        self.start = Some(anchor);
         self.corners.push(anchor);
     }
 
@@ -340,11 +351,13 @@ impl SweepTool {
         }
         self.joined |= !closes && to.on_geometry();
         self.sweep = Some(id);
+        self.steps.push(ed.history.recorded());
         let pos = ed.doc.point(b).unwrap_or(to.pos);
         self.corners.push(Anchor::existing(pos, b));
         self.lock = None;
         if closes {
             self.end_run(ed);
+            self.closed = Some((id, first.pos));
         }
     }
 
@@ -381,25 +394,70 @@ impl SweepTool {
             self.finish();
             return busy;
         }
-        ed.history.discard_last(1, &mut ed.doc);
-        ed.sync();
+        if self.last_step(ed) {
+            ed.history.discard_last(1, &mut ed.doc);
+            ed.sync();
+        } else {
+            self.take_out_last(ed);
+        }
+        self.steps.pop();
         self.corners.pop();
         self.segs.pop();
         if self.segs.is_empty() {
             self.sweep = None;
-            // (The start's point went with the segment, unless it was there before.)
-            if let Some(c) = self.corners.last_mut() {
+            // (As it was clicked: the point made there went with the segment.)
+            if let (Some(c), Some(start)) = (self.corners.last_mut(), self.start) {
+                *c = start;
                 c.existing = c.existing.filter(|id| ed.doc.contains(*id));
+                self.joined = start.on_geometry();
             }
         }
         true
+    }
+
+    /// Take the last segment out as an edit of its own: something else has been done since it was
+    /// drawn, which stays.
+    fn take_out_last(&self, ed: &mut Editor) {
+        let Some((id, mut s)) = self
+            .sweep
+            .and_then(|id| Some((id, ed.doc.sweep(id)?.clone())))
+        else {
+            return;
+        };
+        ed.doc.begin();
+        let mut gone: Vec<EntityId> = s.source.pop().into_iter().collect();
+        if s.source.is_empty() {
+            gone.extend(s.made.entities());
+            ed.doc.remove_sweep(id);
+        } else {
+            self.set_record_back(ed, &mut s);
+            let _ = ed.doc.set_sweep(id, s);
+        }
+        let start = self.start.and_then(|a| a.existing);
+        let points: Vec<EntityId> = (ed.doc.defining_points(gone.iter().copied()).into_iter())
+            .filter(|p| Some(*p) != start)
+            .collect();
+        ed.doc.delete(gone);
+        let loose = |p: &EntityId| ed.doc.contains(*p) && ed.doc.users_of(*p).next().is_none();
+        let loose: Vec<EntityId> = points.into_iter().filter(loose).collect();
+        ed.doc.delete(loose);
+        ed.commit("Sweep");
+    }
+
+    /// The bar's settings for the run without its last segment.
+    fn set_record_back(&self, ed: &Editor, s: &mut Sweep) {
+        let before = Self {
+            segs: self.segs[..self.segs.len().saturating_sub(1)].to_vec(),
+            ..Self::default()
+        };
+        before.set_record(ed, s, false);
     }
 
     /// The run so far with the next segment to the pointer.
     fn preview_segs(&self) -> Vec<Seg> {
         let mut segs = self.segs.clone();
         let next = match (&self.bend, &self.arc_end, &self.hover) {
-            (Some((to, t)), ..) => self.seg_to(to.pos, None, Some(*t)),
+            (Some((to, _, t)), ..) => self.seg_to(to.pos, None, Some(*t)),
             (None, Some(end), Some(p)) => self
                 .seg_to(end.pos, Some(p.pos()), None)
                 .or_else(|| self.seg_to(end.pos, None, None)),
@@ -436,7 +494,7 @@ impl SweepTool {
             return None;
         }
         let (doc, chain) = as_chain(&segs)?;
-        Self::trim(ed, &doc, &chain, ed.prefs.sweep.side)
+        Self::trim(ed, &doc, &chain, ed.trim_side_now())
     }
 
     // ----- Picking a path ----------------------------------------------------------------
@@ -510,6 +568,11 @@ impl SweepTool {
                     ed.hovered = None;
                     ed.highlight = chain.0.iter().map(|(c, _)| *c).collect();
                     self.picked = Some(chain);
+                } else {
+                    ed.out.notice = Some(
+                        "No line or curve there for the trim to follow. Shift+W draws a path instead"
+                            .into(),
+                    );
                 }
             }
             _ => {}
@@ -577,32 +640,55 @@ impl Tool for SweepTool {
                 if self.corners.is_empty() || ed.prefs.sweep.arc {
                     self.click(&p, ed);
                 } else {
-                    let anchor = self.onto(p.anchor(), &p);
-                    self.bend = Some((anchor, DVec2::ZERO));
+                    let anchor = match any_typed(self.typed) {
+                        true => Anchor::at(self.target(&p)),
+                        false => self.onto(p.anchor(), &p),
+                    };
+                    // (Pulled from the corner, or by as much, where it was typed elsewhere.)
+                    let from = if any_typed(self.typed) {
+                        p.raw
+                    } else {
+                        anchor.pos
+                    };
+                    self.bend = Some((anchor, from, DVec2::ZERO));
                 }
             }
             Input::Drag(p) => {
                 self.hover = Some(p);
-                if let Some((to, t)) = &mut self.bend {
-                    *t = p.raw - to.pos;
+                if let Some((_, from, t)) = &mut self.bend {
+                    *t = p.raw - *from;
                 }
             }
             Input::DragEnd(p, _) => {
                 self.hover = Some(p);
-                if let Some((to, t)) = self.bend.take() {
+                if let Some((to, _, t)) = self.bend.take() {
                     let pull = t.length() > p.tolerance;
                     if let Some(seg) = self.seg_to(to.pos, None, pull.then_some(t)) {
                         self.place(ed, to, seg, None);
                     }
                 }
             }
-            Input::DoubleClick(_) | Input::Finish => self.end_run(ed),
+            Input::DoubleClick(p) => {
+                // (Its first click may have closed the run, and its second begun another there.)
+                let closed = self.closed.filter(|(id, at)| {
+                    ed.doc.sweep(*id).is_some()
+                        && self.sweep.is_none()
+                        && at.distance(p.pos()) <= p.tolerance
+                });
+                self.end_run(ed);
+                if let Some((id, _)) = closed {
+                    self.pick(id, ed);
+                }
+            }
+            Input::Finish => self.end_run(ed),
         }
     }
 
     fn cancel(&mut self, ed: &mut Editor) -> bool {
         // Esc keeps what was drawn, as the Line tool does.
         let busy = self.is_busy();
+        // (What the bar was set to since the last segment.)
+        self.follow_bar(ed);
         if self.picked.is_some() {
             ed.highlight.clear();
         }
@@ -674,15 +760,13 @@ impl Tool for SweepTool {
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
         let handled = match key {
             ToolKey::Space if !self.picks => {
-                let side = &mut ed.prefs.sweep.side;
-                *side = side.flipped();
+                ed.trim_side = Some(ed.trim_side_now().flipped());
                 true
             }
             // Straight, arcs, then (between runs) picking a path, and round again.
             ToolKey::Again => {
-                let set = &mut ed.prefs.sweep;
                 let mid_run = !self.corners.is_empty();
-                (set.arc, set.pick) = match (set.arc, set.pick) {
+                (ed.prefs.sweep.arc, ed.sweep_picks) = match (ed.prefs.sweep.arc, ed.sweep_picks) {
                     (_, true) => (false, false),
                     (false, _) => (true, false),
                     (true, _) => (false, !mid_run),
@@ -691,7 +775,7 @@ impl Tool for SweepTool {
                 true
             }
             ToolKey::ArcNext | ToolKey::LineNext => {
-                (ed.prefs.sweep.arc, ed.prefs.sweep.pick) = (key == ToolKey::ArcNext, false);
+                (ed.prefs.sweep.arc, ed.sweep_picks) = (key == ToolKey::ArcNext, false);
                 self.arc_end = None;
                 true
             }

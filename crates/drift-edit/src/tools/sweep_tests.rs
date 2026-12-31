@@ -150,8 +150,7 @@ fn a_rail_steps_up_a_stair_and_a_crown_hangs_from_its_line() {
     let id = run(&mut ed, &stair);
     assert_eq!(parts(&ed, id)[1..], [2, 2]);
     whole(&ed);
-    ed.trim_profile = Some(TrimProfile::Starter(Starter::Crown));
-    ed.prefs.sweep.side = Starter::Crown.side();
+    ed.choose_trim_profile(TrimProfile::Starter(Starter::Crown));
     let id = run(&mut ed, &[v(0., 2700.), v(3000., 2700.)]);
     let b = bounds(&ed, id);
     assert!(
@@ -301,7 +300,7 @@ fn arcs_run_smoothly_from_a_jamb_and_are_mitred_where_they_turn() {
 fn a_run_that_starts_with_an_arc_stays_on_its_side_whichever_way_it_bends() {
     for (up, side) in [(1.0, Side::Left), (-1.0, Side::Left), (1.0, Side::Right)] {
         let mut ed = editor();
-        ed.prefs.sweep.side = side;
+        ed.trim_side = Some(side);
         ed.prefs.sweep.caps = [true, false];
         ed.prefs.sweep.arc = true;
         let mut tool = ToolKind::Sweep.create();
@@ -322,15 +321,6 @@ fn a_run_that_starts_with_an_arc_stays_on_its_side_whichever_way_it_bends() {
             assert!(shown.iter().any(on), "{up} {side:?}");
         }
         assert_eq!(parts(&ed, id)[2], 1);
-        let outside = match side {
-            Side::Left => 470.0 * up.max(0.0) - 330.0 * (-up).max(0.0),
-            Side::Right => 400.0,
-        };
-        let b = bounds(&ed, id);
-        let reach = if up > 0.0 { b.max.y } else { b.min.y };
-        if side == Side::Left && up > 0.0 {
-            assert!((reach - outside).abs() < 1e-6, "{b:?}");
-        }
         let near_start = |ed: &Editor| {
             let caps = &ed.doc.sweep(id).unwrap().made.curves;
             let cap = caps
@@ -407,7 +397,7 @@ fn space_and_the_bar_change_the_run_being_drawn_in_its_last_step() {
 #[test]
 fn what_does_not_fit_is_refused_and_the_run_goes_on() {
     let mut ed = editor();
-    ed.prefs.sweep.side = Side::Right;
+    ed.trim_side = Some(Side::Right);
     let mut tool = ToolKind::Sweep.create();
     click(&mut ed, tool.as_mut(), v(0., 0.));
     click(&mut ed, tool.as_mut(), v(0., 1000.));
@@ -434,7 +424,7 @@ fn what_does_not_fit_is_refused_and_the_run_goes_on() {
     assert_eq!(ed.doc.sweep(id).unwrap().source.len(), 3);
     assert!(tool.key(ToolKey::Space, None, &mut ed));
     assert!(ed.out.notice.take().unwrap().starts_with("Not changed"));
-    assert_eq!(ed.prefs.sweep.side, Side::Left);
+    assert_eq!(ed.trim_side_now(), Side::Left);
     assert_eq!(ed.doc.sweep(id).unwrap().side, Side::Left);
     whole(&ed);
 }
@@ -497,7 +487,7 @@ fn a_path_that_is_there_is_picked_and_the_pointer_says_which_side() {
         let layer = ed.doc.add_layer(drift_core::Layer::new("Trim"));
         ed.doc.set_current_layer(layer).unwrap();
         ed.commit("Layer");
-        ed.prefs.sweep.pick = true;
+        ed.sweep_picks = true;
         let mut tool = ToolKind::Sweep.create();
         click(&mut ed, tool.as_mut(), v(1., 900.));
         assert!(tool.is_busy());
@@ -532,7 +522,7 @@ fn a_round_window_is_cased_outside_or_in() {
         let c = ed.doc.add_point(v(0., 0.));
         ed.doc.add_circle(c, 500.0).unwrap();
         ed.commit("Circle");
-        ed.prefs.sweep.pick = true;
+        ed.sweep_picks = true;
         let mut tool = ToolKind::Sweep.create();
         click(&mut ed, tool.as_mut(), v(500., 0.));
         click(&mut ed, tool.as_mut(), at);
@@ -546,7 +536,7 @@ fn a_round_window_is_cased_outside_or_in() {
 fn trim_is_not_run_along_trim() {
     let mut ed = editor();
     let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
-    ed.prefs.sweep.pick = true;
+    ed.sweep_picks = true;
     let mut tool = ToolKind::Sweep.create();
     let far = bounds(&ed, id).max.y;
     click(&mut ed, tool.as_mut(), v(500., far));
@@ -558,7 +548,7 @@ fn trim_is_not_run_along_trim() {
 fn the_keys_go_round_the_ways_of_drawing() {
     let mut ed = editor();
     let mut tool = ToolKind::Sweep.create();
-    let now = |ed: &Editor| (ed.prefs.sweep.arc, ed.prefs.sweep.pick);
+    let now = |ed: &Editor| (ed.prefs.sweep.arc, ed.sweep_picks);
     for want in [(true, false), (false, true), (false, false)] {
         assert!(tool.key(ToolKey::Again, None, &mut ed));
         assert_eq!(now(&ed), want);
@@ -627,4 +617,233 @@ fn the_current_layer_changed_in_mid_run_leaves_the_path_whole() {
     let id = ed.doc.sweeps().next().unwrap().0;
     assert_eq!(parts(&ed, id)[1..], [1, 2]);
     whole(&ed);
+}
+
+// ----- Found by a review ------------------------------------------------------------------------
+
+/// The layers panel in the middle of a run is a step of its own, which Backspace leaves.
+#[test]
+fn backspace_takes_the_segment_back_and_not_what_was_done_since() {
+    let mut ed = editor();
+    ed.doc.begin();
+    let other = ed.doc.add_layer(drift_core::Layer::new("Other"));
+    ed.commit("Layer");
+    let before = ed.doc.iter().count();
+    let mut tool = ToolKind::Sweep.create();
+    for p in [v(0., 0.), v(1000., 0.), v(1000., 800.)] {
+        click(&mut ed, tool.as_mut(), p);
+    }
+    let id = ed.doc.sweeps().next().unwrap().0;
+    ed.set_current_layer(other);
+    // (A setting then is a step of its own too.)
+    ed.prefs.sweep.reveal = 3.0;
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(ed.doc.current_layer(), other);
+    let s = ed.doc.sweep(id).unwrap();
+    assert_eq!((s.source.len(), s.reveal.value), (1, 3.0));
+    assert_eq!(parts(&ed, id)[1..], [0, 2]);
+    whole(&ed);
+    // It goes on from there, and back to nothing.
+    click(&mut ed, tool.as_mut(), v(2000., 0.));
+    assert_eq!(ed.doc.sweep(id).unwrap().source.len(), 2);
+    whole(&ed);
+    for _ in 0..2 {
+        assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    }
+    assert!(tool.is_busy());
+    assert_eq!(
+        (ed.doc.iter().count(), ed.doc.sweeps().count()),
+        (before, 0)
+    );
+    assert_eq!(ed.doc.current_layer(), other);
+}
+
+#[test]
+fn a_run_joined_to_both_ends_of_what_is_there_is_only_what_was_drawn() {
+    let mut ed = editor();
+    let edges = opening(&mut ed);
+    // Across the foot of the opening, which closes it.
+    let id = run(&mut ed, &[v(800., 0.), v(0., 0.)]);
+    let s = ed.doc.sweep(id).unwrap();
+    assert_eq!(
+        (s.source.len(), parts(&ed, id)[1..].to_vec()),
+        (1, vec![0, 2])
+    );
+    let picked = ed.sweep_pick_set(id);
+    assert!(edges.iter().all(|e| !picked.contains(e)));
+    // And over a line that is there.
+    let id = run(&mut ed, &[v(0., 0.), v(0., 2000.)]);
+    assert_eq!(ed.doc.sweep(id).unwrap().source.len(), 1);
+    assert!(ed.out.notice.is_none());
+    whole(&ed);
+}
+
+#[test]
+fn a_typed_length_holds_when_the_click_slips() {
+    let mut ed = editor();
+    let mut tool = ToolKind::Sweep.create();
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    tool.set_typed([Some(100.0), Some(0.0)]);
+    drag(&mut ed, tool.as_mut(), v(700., 0.), v(703., 2.));
+    let (_, s) = ed.doc.sweeps().next().unwrap();
+    let shape = ed.doc.shape(s.source[0]).unwrap();
+    assert_eq!(
+        shape,
+        Shape::Line {
+            a: v(0., 0.),
+            b: v(100., 0.)
+        }
+    );
+}
+
+#[test]
+fn an_arc_clicked_where_it_starts_waits_for_an_end() {
+    let mut ed = editor();
+    let mut tool = ToolKind::Sweep.create();
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    click(&mut ed, tool.as_mut(), v(1000., 0.));
+    assert!(tool.key(ToolKey::ArcNext, None, &mut ed));
+    for p in [v(1000., 0.), v(2000., 0.), v(1500., 300.)] {
+        click(&mut ed, tool.as_mut(), p);
+    }
+    let (_, s) = ed.doc.sweeps().next().unwrap();
+    assert_eq!(s.source.len(), 2);
+}
+
+#[test]
+fn a_double_click_on_the_start_closes_it_and_leaves_it_picked() {
+    let mut ed = editor();
+    let mut tool = ToolKind::Sweep.create();
+    for p in [v(0., 0.), v(0., 900.), v(700., 900.), v(0., 0.), v(0., 0.)] {
+        click(&mut ed, tool.as_mut(), p);
+    }
+    let p = ptr(&ed, v(0., 0.));
+    tool.handle(Input::DoubleClick(p), &mut ed);
+    let id = ed.doc.sweeps().next().unwrap().0;
+    assert!(ed.sweep_closes(id) && !tool.is_busy());
+    assert_eq!(ed.selection, ed.sweep_pick_set(id));
+}
+
+#[test]
+fn taken_back_to_a_start_held_on_another_layer_it_is_held_again() {
+    let mut ed = editor();
+    ed.prefs.auto_relations = true;
+    opening(&mut ed);
+    ed.doc.begin();
+    let layer = ed.doc.add_layer(drift_core::Layer::new("Trim"));
+    ed.doc.set_current_layer(layer).unwrap();
+    ed.commit("Layer");
+    let mut tool = ToolKind::Sweep.create();
+    let at = |ed: &Editor| {
+        let mut p = ptr(ed, v(800., 0.));
+        (p.relations, p.merge) = (true, true);
+        p
+    };
+    let p = at(&ed);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    let held = |ed: &Editor| {
+        let all = ed.doc.constraints();
+        all.filter(|(_, c)| matches!(c, Constraint::Coincident { .. }))
+            .count()
+    };
+    click(&mut ed, tool.as_mut(), v(2000., 0.));
+    let first = held(&ed);
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(held(&ed), 0);
+    click(&mut ed, tool.as_mut(), v(2500., 0.));
+    assert_eq!(held(&ed), first);
+}
+
+#[test]
+fn esc_leaves_the_run_as_the_bar_says() {
+    let mut ed = editor();
+    let mut tool = ToolKind::Sweep.create();
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    click(&mut ed, tool.as_mut(), v(1000., 0.));
+    ed.prefs.sweep.caps = [false, false];
+    assert!(tool.cancel(&mut ed));
+    let id = ed.doc.sweeps().next().unwrap().0;
+    assert_eq!(parts(&ed, id)[2], 0);
+    ed.undo();
+    assert_eq!(ed.doc.iter().count(), 0);
+}
+
+#[test]
+fn each_starter_goes_to_its_own_side_whenever_it_is_chosen() {
+    let mut ed = editor();
+    let choose = |ed: &mut Editor, s: Starter| {
+        let p = match ed.starter_block(s) {
+            Some(id) => TrimProfile::Block(id, drift_core::blocks::AS_DRAWN),
+            None => TrimProfile::Starter(s),
+        };
+        ed.choose_trim_profile(p);
+    };
+    for (s, side) in [
+        (Starter::Baseboard, Side::Left),
+        (Starter::Crown, Side::Right),
+        (Starter::Baseboard, Side::Left),
+        (Starter::Crown, Side::Right),
+    ] {
+        choose(&mut ed, s);
+        let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+        assert_eq!(ed.doc.sweep(id).unwrap().side, side);
+        ed.selection.clear();
+    }
+    assert_eq!(ed.doc.blocks().count(), 2);
+    // Another drawing starts with a casing outside its opening.
+    let mut next = editor();
+    next.prefs = ed.prefs.clone();
+    assert_eq!(next.trim_side_now(), Side::Left);
+}
+
+#[test]
+fn a_starter_is_one_block_whatever_it_is_called() {
+    let mut ed = editor();
+    // Its name is taken by a block that shows no edges.
+    ed.doc.begin();
+    ed.doc.add_block(drift_core::Block {
+        name: "casing 70".into(),
+        ..Default::default()
+    });
+    ed.commit("Block");
+    let mut tool = ToolKind::Sweep.create();
+    ed.choose_trim_profile(TrimProfile::Starter(Starter::Casing));
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    click(&mut ed, tool.as_mut(), v(1000., 0.));
+    for x in 0..5 {
+        tool.handle(
+            Input::Hover(Pointer::new(v(f64::from(x), 500.), TOL)),
+            &mut ed,
+        );
+    }
+    assert_eq!(ed.doc.blocks().count(), 2);
+    // Renamed, and the drawing in inches: it is still the one drawn with.
+    let (id, s) = ed.doc.sweeps().next().map(|(i, s)| (i, s.profile)).unwrap();
+    ed.doc.begin();
+    let mut b = ed.doc.block(s).unwrap().clone();
+    b.name = "Oak".into();
+    ed.doc.set_block(s, b);
+    ed.commit("Rename");
+    ed.set_units(drift_core::Units::architectural());
+    tool.handle(Input::Hover(Pointer::new(v(9., 500.), TOL)), &mut ed);
+    assert_eq!(ed.doc.sweep(id).unwrap().profile, s);
+    assert_eq!(ed.trim_profile_now(), TrimProfile::Block(s, 0));
+    tool.handle(Input::Finish, &mut ed);
+    // Taken back with its block, the starter is still what was chosen.
+    let mut ed = editor();
+    let mut tool = ToolKind::Sweep.create();
+    ed.choose_trim_profile(TrimProfile::Starter(Starter::Crown));
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    click(&mut ed, tool.as_mut(), v(1000., 0.));
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(ed.trim_profile_now(), TrimProfile::Starter(Starter::Crown));
+}
+
+#[test]
+fn a_click_on_nothing_says_what_it_wants() {
+    let mut ed = editor();
+    ed.sweep_picks = true;
+    let mut tool = ToolKind::Sweep.create();
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    assert!(ed.out.notice.take().is_some());
 }

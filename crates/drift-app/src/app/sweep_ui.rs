@@ -87,7 +87,7 @@ impl DriftApp {
             TrimProfile::Starter(s) => self.drawing.editor.starter_name(s),
             TrimProfile::Block(..) => block.as_ref().map(|b| b.name.clone()).unwrap_or_default(),
         };
-        let mut picked = None;
+        let (mut picked, mut set_picked) = (None, None);
         egui::ComboBox::from_id_salt("sweep_profile")
             .icon(crate::theme::combo_icon)
             .selected_text(shown)
@@ -95,7 +95,7 @@ impl DriftApp {
             .response
             .on_hover_text(
                 "The trim's section: a block ticked as a profile, or one to start with, which \
-                 becomes a block to edit",
+                 becomes a block of the drawing",
             );
         if let (TrimProfile::Block(id, set), Some(b)) = (now, &block)
             && !b.types().is_empty()
@@ -105,17 +105,16 @@ impl DriftApp {
                 .selected_text(type_shown(b, set))
                 .show_ui(ui, |ui| {
                     if let Some(set) = type_list(ui, b, Some(b.type_of(set).unwrap_or(set))) {
-                        picked = Some(TrimProfile::Block(id, set));
+                        set_picked = Some(TrimProfile::Block(id, set));
                     }
                 })
                 .response
                 .on_hover_text("The profile's type");
         }
         if let Some(p) = picked {
-            if let TrimProfile::Starter(s) = p {
-                self.drawing.editor.prefs.sweep.side = s.side();
-            }
-            self.drawing.editor.trim_profile = Some(p);
+            self.drawing.editor.choose_trim_profile(p);
+        } else if set_picked.is_some() {
+            self.drawing.editor.trim_profile = set_picked;
         }
         theme::group_divider(ui);
         let units = self.drawing.editor.doc.units();
@@ -136,14 +135,14 @@ impl DriftApp {
             self.drawing.editor.prefs.sweep.reveal = reveal * unit;
         }
         theme::group_divider(ui);
-        let set = &self.drawing.editor.prefs.sweep;
-        let way = match (set.pick, set.arc) {
+        let ed = &self.drawing.editor;
+        let way = match (ed.sweep_picks, ed.prefs.sweep.arc) {
             (true, _) => Way::Pick,
             (_, true) => Way::Arc,
             _ => Way::Straight,
         };
         match app::context_ui::choice(ui, way, &WAYS) {
-            Some(Way::Pick) => self.drawing.editor.prefs.sweep.pick = true,
+            Some(Way::Pick) => self.drawing.editor.sweep_picks = true,
             Some(Way::Arc) => {
                 self.tool_modal_key_at(ToolKey::ArcNext, None);
             }
@@ -154,15 +153,16 @@ impl DriftApp {
         }
         theme::bar_caption(ui, "Shift+W");
         theme::group_divider(ui);
-        let set = &mut self.drawing.editor.prefs.sweep;
         // (Along a path that is picked, the pointer says.)
-        if !set.pick {
-            if let Some(side) = app::context_ui::choice(ui, set.side, &SIDES) {
-                set.side = side;
+        let ed = &mut self.drawing.editor;
+        if !ed.sweep_picks {
+            if let Some(side) = app::context_ui::choice(ui, ed.trim_side_now(), &SIDES) {
+                ed.trim_side = Some(side);
             }
             theme::bar_caption(ui, "Space");
             theme::group_divider(ui);
         }
+        let set = &mut ed.prefs.sweep;
         theme::checkbox(ui, &mut set.flip, "Flip")
             .on_hover_text("Turn the profile round across its width");
         theme::checkbox(ui, &mut set.mitres, "Miters")
@@ -309,7 +309,7 @@ impl DriftApp {
                     None => {}
                 })
                 .response
-                .on_hover_text("The block whose section it is. Edit the block to change its lines");
+                .on_hover_text("The block whose section it is");
         });
         let mut set = None;
         if let (true, Some(b)) = (same, &block)

@@ -47,14 +47,16 @@ start again closes the trim, for a window or a panel.
 
 If the opening is already drawn, follow it instead: press **Shift+W** until the bar shows **Pick
 path**, click the opening's edge, then click the side the casing goes on. The trim follows the
-lines connected to the one you click, and moves when they do.
+lines connected to the one you click, and moves when they do. Press **Shift+W** again
+(**Straight**) to go back to drawing.
 
 **Reveal** in the top bar sets the trim back from its path: `5` leaves 5 mm of jamb showing.
 
 ## 3. A chair rail and a crown
 
 Draw the **Chair rail** along its height, and the **Crown** from left to right along the ceiling.
-Picking the crown puts the trim on the path's right, so that it hangs below it.
+Each starting profile picks its own side: a crown drawn left to right hangs below its path, the
+others stand on it.
 
 A path can turn as often as you like. Up a stair, the rail is mitered where the slope changes.
 
@@ -71,7 +73,7 @@ Trim that is too wide for a bend can't be made: Drift says so, and that segment 
 
 ## Change it
 
-Click any line of the trim: the **Inspector** shows the sweep.
+With **Select** (**S**), click a line of the trim: the **Inspector** shows the sweep.
 
 - **Profile** and **Type**: another section, or another size of a parametric block.
 - **Reveal**: a value, or an expression of variables.
@@ -79,7 +81,16 @@ Click any line of the trim: the **Inspector** shows the sweep.
 - **Other side** and **Flip profile**.
 - **Detach**: plain lines that no longer follow anything.
 
-Edit the profile's block (see [Blocks](07-blocks.md)) and every sweep of it changes.
+The line that lies on a path drawn for the trim picks that path, to drag it, dimension it or
+relate it: the trim follows. Click there again for the trim.
+
+To change the section itself, edit its block, and every sweep of it changes:
+
+1. In the **Blocks** panel, search for the profile's name (`Baseboard`). Under **This drawing**,
+   click it, then click beside the elevation to place a copy. Press **Esc**.
+2. Double-click the copy, and move or add lines (see [Blocks](07-blocks.md)). The base point is the
+   corner on the path.
+3. Finish editing. You can delete the copy: the sweeps keep the block.
 
 If a change leaves the path too tight for the trim, the trim stays as it was and Drift says why.
 It's drawn again once it fits.
@@ -89,7 +100,8 @@ It's drawn again once it fits.
 1. Draw the section: the wall side along the bottom, the face up, the edge that goes on the path
    at the left.
 2. Select it and choose **Make block**, with the base point at the bottom left.
-3. In the **Blocks** panel, right-click the block and tick **Blender profile**.
+3. With the block's copy picked, tick **Blender profile** in the **Inspector**. Or search for the
+   block in the **Blocks** panel, right-click it under **This drawing** and tick it there.
 
 It's now in the Sweep tool's list. Only solid lines count: use construction lines for guides. A
 smooth curve shows no line, unless it turns out of sight.

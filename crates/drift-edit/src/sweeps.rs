@@ -148,8 +148,10 @@ impl Editor {
         if sweeps.is_empty() {
             return false;
         }
-        self.doc.begin();
         let mut curves: BTreeSet<EntityId> = BTreeSet::new();
+        self.doc.begin();
+        let own: Vec<EntityId> = sweeps.iter().flat_map(|s| self.sweep_curves(*s)).collect();
+        self.keep_in_edit(&own);
         for s in sweeps {
             let own = self.sweep_curves(*s);
             let of: Vec<_> = own.iter().map(|e| ViewThing::Curve(*e)).collect();
@@ -164,6 +166,15 @@ impl Editor {
             self.selected_region = None;
         }
         ok
+    }
+
+    /// Made curves about to be plain ones stay in the group or block that is open: they were in
+    /// it by what made them. Call inside a transaction, before the records go.
+    pub(crate) fn keep_in_edit(&mut self, curves: &[EntityId]) {
+        if let (Some(group), Some(scope)) = (self.edit_group(), self.edit_scope()) {
+            let within = curves.iter().copied().filter(|c| scope.contains(c));
+            let _ = (self.doc).add_group_members(group, within.collect::<Vec<_>>());
+        }
     }
 
     // ----- Keeping sweeps made -----------------------------------------------------------

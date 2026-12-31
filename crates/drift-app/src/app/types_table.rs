@@ -92,6 +92,24 @@ fn copies(n: usize) -> String {
     }
 }
 
+/// What is drawn with a type: "2 copies", "1 sweep", "2 copies and 1 sweep".
+pub(super) fn uses(n: usize, sweeps: usize) -> String {
+    let sweeps_said = match sweeps {
+        1 => "1 sweep".to_owned(),
+        s => format!("{s} sweeps"),
+    };
+    match (n, sweeps) {
+        (_, 0) => copies(n),
+        (0, _) => sweeps_said,
+        _ => format!("{} and {sweeps_said}", copies(n)),
+    }
+}
+
+/// "becomes", or for several "become".
+pub(super) fn become_said(n: usize) -> &'static str {
+    if n == 1 { "becomes" } else { "become" }
+}
+
 /// "1 type", "3 types".
 fn types(n: usize) -> String {
     if n == 1 {
@@ -435,13 +453,14 @@ impl DriftApp {
                 match &mut t.ask {
                     Some(Ask::Delete { ty, replacement }) => {
                         let row = table.rows.iter().find(|r| r.id == *ty);
-                        let (name, used, kept) =
-                            row.map_or(("", 0, 0), |r| (r.name.as_str(), r.copies, r.own));
-                        let mut line = if used == 1 {
-                            format!("Delete {name}. Its copy becomes")
-                        } else {
-                            format!("Delete {name}. Its {used} copies become")
-                        };
+                        let (name, used, swept, kept) = row.map_or(("", 0, 0, 0), |r| {
+                            (r.name.as_str(), r.copies, r.sweeps, r.own)
+                        });
+                        let mut line = format!(
+                            "Delete {name}. Its {} {}",
+                            uses(used, swept),
+                            become_said(used + swept)
+                        );
                         if kept > 0 {
                             line.push_str(&format!(" ({kept} keep the values of their own)"));
                         }
@@ -466,12 +485,13 @@ impl DriftApp {
                     }
                     Some(Ask::Replace { from, to }) => {
                         let row = table.rows.iter().find(|r| r.id == *from);
-                        let (name, used, kept) =
-                            row.map_or(("", 0, 0), |r| (r.name.as_str(), r.copies, r.own));
-                        let mut line = if used == 1 {
-                            format!("The copy of {name} becomes")
-                        } else {
-                            format!("All {used} copies of {name} become")
+                        let (name, used, swept, kept) = row.map_or(("", 0, 0, 0), |r| {
+                            (r.name.as_str(), r.copies, r.sweeps, r.own)
+                        });
+                        let mut line = match used + swept {
+                            1 if used == 1 => format!("The copy of {name} becomes"),
+                            1 => format!("The sweep of {name} becomes"),
+                            _ => format!("All {} of {name} become", uses(used, swept)),
                         };
                         if kept > 0 {
                             line.push_str(&format!(" ({kept} keep the values of their own)"));
@@ -499,16 +519,16 @@ impl DriftApp {
                         // What an edit of the row with the keyboard applies to.
                         let line =
                             match focused.and_then(|ty| table.rows.iter().find(|r| r.id == ty)) {
-                                Some(r) if r.copies == 0 => {
+                                Some(r) if r.copies + r.sweeps == 0 => {
                                     format!("{}: no copy in the drawing is of it", r.name)
                                 }
                                 Some(r) if r.own == 0 => {
-                                    format!("{}: applies to {}", r.name, copies(r.copies))
+                                    format!("{}: applies to {}", r.name, uses(r.copies, r.sweeps))
                                 }
                                 Some(r) => format!(
                                     "{}: applies to {} · {} have their own values (kept)",
                                     r.name,
-                                    copies(r.copies),
+                                    uses(r.copies, r.sweeps),
                                     r.own
                                 ),
                                 None => "Type over a cell and press Enter. Every copy of the type \
@@ -651,13 +671,15 @@ impl DriftApp {
                     None
                 })
                 .map_err(|e| e.to_string()),
-            Act::Replace(from, to) => ed
-                .replace_type(block, Some(from), to)
-                .map(|changed| {
-                    t.ask = None;
-                    Some(format!("{} now {}", copies(changed), named(to)))
-                })
-                .map_err(|e| e.to_string()),
+            Act::Replace(from, to) => {
+                let swept = ed.sweeps_of_type(block, from);
+                ed.replace_type(block, Some(from), to)
+                    .map(|changed| {
+                        t.ask = None;
+                        Some(format!("{} now {}", uses(changed, swept), named(to)))
+                    })
+                    .map_err(|e| e.to_string())
+            }
         };
         match done {
             Ok(note) => {
@@ -960,4 +982,22 @@ fn check_results(ui: &mut egui::Ui, check: &TypeCheck, dark: bool) {
             }
         },
     );
+}
+
+#[cfg(test)]
+mod uses_tests {
+    use super::*;
+
+    #[test]
+    fn what_a_type_is_used_by_is_said_in_words() {
+        let said = [(1, 0), (2, 0), (0, 1), (0, 3), (1, 2)].map(|(c, s)| uses(c, s));
+        let want = [
+            "1 copy",
+            "2 copies",
+            "1 sweep",
+            "3 sweeps",
+            "1 copy and 2 sweeps",
+        ];
+        assert_eq!(said, want);
+    }
 }

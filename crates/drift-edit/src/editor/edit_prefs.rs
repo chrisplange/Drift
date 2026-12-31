@@ -66,7 +66,7 @@ pub struct EditPrefs {
     pub wall_lines: crate::walls_from_lines::UsedLines,
     /// The Opening tool bar's family, type, sizes and swing.
     pub opening: crate::openings::OpeningSettings,
-    /// The Sweep tool bar's side, reveal, flip, ends and way of drawing.
+    /// The Sweep tool bar's reveal, flip, ends and way of drawing.
     pub sweep: crate::trim_profiles::SweepSettings,
     /// Which lines of walls and openings temporary dimensions measure from.
     pub temp_dims: crate::temp_dims::TempDimPrefs,

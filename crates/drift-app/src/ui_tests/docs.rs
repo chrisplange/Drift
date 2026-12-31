@@ -1194,8 +1194,7 @@ fn trim() {
     let start = |h: &mut Harness<'_, DriftApp>, s: Starter| {
         h.state_mut().set_tool(ToolKind::Sweep);
         let ed = &mut h.state_mut().drawing.editor;
-        ed.trim_profile = Some(TrimProfile::Starter(s));
-        ed.prefs.sweep.side = s.side();
+        ed.choose_trim_profile(TrimProfile::Starter(s));
         h.run();
     };
     for (s, points) in runs {

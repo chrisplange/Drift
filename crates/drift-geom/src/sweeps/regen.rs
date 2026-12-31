@@ -121,15 +121,23 @@ fn add(doc: &mut Document, kind: EntityKind) -> Option<EntityId> {
 
 /// The path as it is now, in travel order, and whether it closes. While all its curves are
 /// there and still meet end to end it is those, whatever else has come to end at a corner (a
-/// line drawn from there: the chain through a curve stops where more than two meet). Else what
-/// an offset makes of its source ([`rechain`]).
+/// line drawn from there: the chain through a curve stops where more than two meet), or is
+/// joined to both its ends. Else what an offset makes of its source ([`rechain`]).
 fn path_now(doc: &Document, source: &[EntityId]) -> Option<(Vec<(EntityId, bool)>, bool)> {
     let ends: Option<Vec<[EntityId; 2]>> = source
         .iter()
         .map(|c| doc.get(*c).and_then(|e| e.kind.ends()))
         .collect();
-    // (Two that close can go either way round.)
-    let known = ends.filter(|e| e.len() > 2 || (e.len() == 2 && !same_ends(e[0], e[1])));
+    // One curve is all of its path, and two between the same points close: as the first is
+    // stored. (A circle has no ends.)
+    match (source, ends.as_deref()) {
+        ([one], Some(_)) => return Some((vec![(*one, true)], false)),
+        ([a, b], Some([e, f])) if same_ends(*e, *f) => {
+            return Some((vec![(*a, true), (*b, f[0] == e[1])], true));
+        }
+        _ => {}
+    }
+    let known = ends.filter(|e| e.len() > 1);
     let joined = known.and_then(|ends| {
         let meets = |e: [EntityId; 2], next: [EntityId; 2]| next.contains(&e[1]);
         let first = ends[0];

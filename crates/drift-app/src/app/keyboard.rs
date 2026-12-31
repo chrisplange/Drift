@@ -655,8 +655,8 @@ impl DriftApp {
             };
             if let Some(key) = key {
                 self.tool_modal_key(key);
-                let set = &self.drawing.editor.prefs.sweep;
-                let what = match (set.pick, set.arc) {
+                let ed = &self.drawing.editor;
+                let what = match (ed.sweep_picks, ed.prefs.sweep.arc) {
                     (true, _) => "Pick a path: click a line or curve that is there",
                     (_, true) => "Arcs: click the end, then a point the trim curves through",
                     _ => "Straight trim",
@@ -794,6 +794,10 @@ impl DriftApp {
             return;
         }
         let chain = self.tool.chain_end();
+        if self.tool.kind() != kind {
+            // (Taken up again, the Sweep tool draws.)
+            self.drawing.editor.sweep_picks = false;
+        }
         self.set_tool(kind);
         if let Some(point) = chain
             && matches!(kind, ToolKind::Line | ToolKind::TangentArc)

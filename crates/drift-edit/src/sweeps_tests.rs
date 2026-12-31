@@ -1434,3 +1434,42 @@ fn a_type_replaced_by_another_is_in_its_sweeps_too() {
     ed.undo();
     assert_eq!(ed.doc.sweep(id).unwrap().set, 1);
 }
+
+/// Drawn in a block that is open and detached there, its lines are the block's still.
+#[test]
+fn detached_in_a_block_edited_in_place_it_stays_in_the_block() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let host = ed.doc.add_block(Block {
+        name: "Host".into(),
+        items: vec![casing(500.0).items[0]],
+        ..Block::default()
+    });
+    let at = drift_core::Instance::new(host, v(9000.0, 0.0));
+    let copy = ed.doc.add_instance(at).unwrap();
+    ed.commit("Place");
+    ed.edit_block(copy);
+    let line = (ed.doc.iter()).find(|(_, e)| !e.kind.is_point()).unwrap().0;
+    ed.doc.begin();
+    let profile = ed.doc.add_block(casing(60.0));
+    let own = Sweep::new(vec![line], Side::Left, profile);
+    let own = ed.doc.add_sweep(own).unwrap();
+    assert!(ed.commit("Sweep"));
+    let trim = ed.sweep_curves(own);
+    assert!(ed.detach_sweeps(&[own]));
+    assert!(trim.iter().all(|c| ed.in_scope(*c)));
+    // An offset likewise.
+    ed.offset(line, 200.0, v(9250.0, -900.0)).unwrap();
+    let x = ed.doc.offsets().next().unwrap().0;
+    let pieces = ed.offset_curves(x);
+    assert!(ed.detach_offsets(&[x]));
+    assert!(pieces.iter().all(|c| ed.in_scope(*c)));
+    ed.finish_block_edit();
+    let items = ed.doc.block(host).unwrap().items.len();
+    assert_eq!(items, 1 + trim.len() + pieces.len());
+    assert_eq!(
+        ed.doc.iter().count(),
+        0,
+        "nothing left behind in the drawing"
+    );
+}

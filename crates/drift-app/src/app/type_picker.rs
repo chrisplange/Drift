@@ -638,13 +638,14 @@ impl DriftApp {
                             }
                             Mode::Deleting { ty, replacement } => {
                                 let row = rows.iter().find(|r| r.id == Some(*ty));
-                                let (name, used, kept) =
-                                    row.map_or(("", 0, 0), |r| (r.name.as_str(), r.copies, r.own));
-                                let mut line = if used == 1 {
-                                    format!("Delete {name}. Its copy becomes")
-                                } else {
-                                    format!("Delete {name}. Its {used} copies become")
-                                };
+                                let (name, used, swept, kept) = row.map_or(("", 0, 0, 0), |r| {
+                                    (r.name.as_str(), r.copies, r.sweeps, r.own)
+                                });
+                                let mut line = format!(
+                                    "Delete {name}. Its {} {}",
+                                    super::types_table::uses(used, swept),
+                                    super::types_table::become_said(used + swept)
+                                );
                                 if kept > 0 {
                                     line.push_str(&format!(
                                         " ({kept} keep the values of their own)"

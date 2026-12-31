@@ -419,6 +419,13 @@ pub struct Editor {
     pub place_set: u32,
     /// The profile chosen for the Sweep tool (see [`trim_profile_now`](Self::trim_profile_now)).
     pub trim_profile: Option<crate::trim_profiles::TrimProfile>,
+    /// The side the Sweep tool draws on, if not its profile's own (see
+    /// [`trim_side_now`](Self::trim_side_now)).
+    pub trim_side: Option<drift_core::Side>,
+    /// The Sweep tool follows a path that is there, instead of one being drawn.
+    pub sweep_picks: bool,
+    /// The blocks made of the profiles to start with.
+    pub(crate) starter_blocks: Vec<(crate::trim_profiles::Starter, drift_core::BlockId)>,
     pub(crate) fill_shapes: Option<crate::fills::FillShapesCache>,
     /// The fills' shapes as the open transaction found them (its serial, the shapes): what
     /// a drag moving a fill and all round it as one moves along (see `moved_fill_shapes`).

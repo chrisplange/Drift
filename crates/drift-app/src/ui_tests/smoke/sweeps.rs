@@ -159,7 +159,7 @@ fn smoke_sweeps_picks_a_path_that_is_there() {
         h.key_press_modifiers(EguiModifiers::SHIFT, Key::W);
         h.run();
     }
-    assert!(h.state().drawing.editor.prefs.sweep.pick);
+    assert!(h.state().drawing.editor.sweep_picks);
     click_world(&mut h, DVec2::new(0.0, 900.0));
     h.hover_at(screen(&h, DVec2::new(-300.0, 900.0)));
     h.run();
@@ -170,4 +170,10 @@ fn smoke_sweeps_picks_a_path_that_is_there() {
     let s = ed.doc.sweep(id).unwrap();
     assert_eq!((s.source.len(), s.own_path), (3, false));
     assert_eq!(ed.selected_sweeps(), [id].into());
+    // Put down and taken up again, it draws.
+    h.key_press(Key::S);
+    h.run();
+    h.key_press_modifiers(EguiModifiers::SHIFT, Key::W);
+    h.run();
+    assert!(!h.state().drawing.editor.sweep_picks);
 }

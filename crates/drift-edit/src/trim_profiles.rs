@@ -12,8 +12,6 @@ use crate::library::INCH;
 /// The Sweep tool bar's settings, kept for the next drawing too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SweepSettings {
-    /// The side of a drawn path the trim lies on, as it is drawn (Space changes it).
-    pub side: Side,
     /// How far from the path the trim starts (mm).
     pub reveal: f64,
     /// The profile turned round across its width.
@@ -22,20 +20,16 @@ pub struct SweepSettings {
     pub mitres: bool,
     /// Whether the next segment drawn is an arc.
     pub arc: bool,
-    /// A path that is there is clicked, instead of one being drawn.
-    pub pick: bool,
 }
 
 impl Default for SweepSettings {
     fn default() -> Self {
         Self {
-            side: Side::Left,
             reveal: 0.0,
             flip: false,
             caps: [true, true],
             mitres: true,
             arc: false,
-            pick: false,
         }
     }
 }
@@ -186,8 +180,13 @@ impl Editor {
         }
     }
 
-    /// The drawing's block of a starter, once it has been used.
+    /// The drawing's block of a starter, once it has been used: whatever it is called now, or
+    /// the one of its name.
     pub fn starter_block(&self, s: Starter) -> Option<BlockId> {
+        let known = self.starter_blocks.iter().rev().find(|(of, _)| *of == s);
+        if let Some((_, id)) = known.filter(|(_, id)| self.doc.block(*id).is_some()) {
+            return Some(*id);
+        }
         let id = self.doc.block_named(&self.starter_name(s))?;
         let lines = drift_geom::sweeps::block_lines(&self.doc.block(id)?.items);
         (lines.len() > 1).then_some(id)
@@ -213,12 +212,52 @@ impl Editor {
     pub(crate) fn trim_block(&mut self) -> (BlockId, u32) {
         match self.trim_profile_now() {
             TrimProfile::Block(id, set) => (id, set),
-            TrimProfile::Starter(s) => {
-                let mut block = s.block(self.doc.units().length.is_metric());
-                block.name = self.free_block_name(&block.name);
-                (self.doc.add_block(block), AS_DRAWN)
+            TrimProfile::Starter(s) => (self.add_starter(s), AS_DRAWN),
+        }
+    }
+
+    /// A starter as a new block of the drawing. Call inside a transaction.
+    fn add_starter(&mut self, s: Starter) -> BlockId {
+        let mut block = s.block(self.doc.units().length.is_metric());
+        block.name = self.free_block_name(&block.name);
+        let id = self.doc.add_block(block);
+        // (Rolled back or undone, it isn't there, and doesn't count.)
+        self.starter_blocks.push((s, id));
+        id
+    }
+
+    /// Choose what the Sweep tool draws with. One of the starters goes to the side of its path
+    /// it is meant for; another profile stays on the side there is.
+    pub fn choose_trim_profile(&mut self, p: TrimProfile) {
+        self.trim_side = match self.starter_of(p) {
+            Some(_) => None,
+            None => Some(self.trim_side_now()),
+        };
+        self.trim_profile = Some(p);
+    }
+
+    /// The starter a profile is, or came from.
+    fn starter_of(&self, p: TrimProfile) -> Option<Starter> {
+        match p {
+            TrimProfile::Starter(s) => Some(s),
+            TrimProfile::Block(id, _) => {
+                let known = self.starter_blocks.iter().find(|(_, b)| *b == id);
+                known.map(|(s, _)| *s).or_else(|| {
+                    let name = &self.doc.block(id)?.name;
+                    let named = |s: &Starter| [true, false].iter().any(|m| s.size(*m).0 == name);
+                    Starter::ALL.into_iter().find(named)
+                })
             }
         }
+    }
+
+    /// The side of a drawn path the trim lies on, as it is drawn: the one chosen (Space), else
+    /// the one its profile is meant for.
+    pub fn trim_side_now(&self) -> Side {
+        self.trim_side.unwrap_or_else(|| {
+            let of = self.starter_of(self.trim_profile_now());
+            of.map_or(Side::Left, Starter::side)
+        })
     }
 
     /// Draw sweeps with a starter, made a block of the drawing if it isn't one yet (one undo
@@ -228,19 +267,17 @@ impl Editor {
             return self.set_sweep_profile(sweeps, id);
         }
         self.doc.begin();
-        let mut block = s.block(self.doc.units().length.is_metric());
-        block.name = self.free_block_name(&block.name);
-        let id = self.doc.add_block(block);
+        let id = self.add_starter(s);
         if !self.commit("Profile") {
             return Ok(());
         }
         let done = self.set_sweep_profile(sweeps, id);
-        match done {
-            Ok(()) => self.history.squash_last(2, "Profile"),
-            Err(_) => {
-                self.history.discard_last(1, &mut self.doc);
-                self.sync();
-            }
+        // (Unless they are drawn with it, it isn't wanted.)
+        if (self.doc.sweeps()).any(|(_, s)| s.profile == id) {
+            self.history.squash_last(2, "Profile");
+        } else {
+            self.history.discard_last(1, &mut self.doc);
+            self.sync();
         }
         done
     }

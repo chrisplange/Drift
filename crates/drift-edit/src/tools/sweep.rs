@@ -234,7 +234,9 @@ impl SweepTool {
                     let end = self.onto(p.anchor(), p);
                     // (Not where it starts.)
                     let away = |at: DVec2| at.distance(end.pos) > drift_core::tolerance::NEAR;
-                    self.arc_end = Some(end).filter(|_| self.last().is_some_and(away));
+                    if self.last().is_some_and(away) {
+                        self.arc_end = Some(end);
+                    }
                 }
                 Some(end) => match self.seg_to(end.pos, Some(p.pos()), None) {
                     Some(seg) => self.place(ed, end, seg, None),

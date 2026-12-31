@@ -6,11 +6,12 @@
 //! [`write`] makes one from a [`Drawing`]: a layer for each of the drawing's layers, bottom
 //! first, curves that meet joined into one path, arcs and circles as Bézier curves (an eighth
 //! of a turn a piece at most, so they are true to within a few millionths of their radius and
-//! come back into Drift as arcs), fills as compound paths, a layer's hatching on a layer of its
+//! come back into Drift as arcs), a fill and its outline as one filled and stroked path (a
+//! compound path where it has holes), a layer's hatching on a layer of its
 //! own under it (`Walls - HATCH` under `Walls`), a hatch as one path filled with a pattern
 //! swatch where its page has it whole ([`crate::ai_swatches`]), copies of blocks and the
-//! drawing's groups as groups under their names ([`crate::ai_groups`]), a sheet's views inside
-//! clipping masks, and text as point text. Lengths are true: a millimetre on the page is a
+//! drawing's groups as groups under their names ([`crate::ai_groups`]), a sheet's views cut to
+//! their frames (masked only where something still reaches past one), and text as point text. Lengths are true: a millimetre on the page is a
 //! millimetre in Illustrator (what is larger than an artboard is on its large canvas).
 //!
 //! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
@@ -417,6 +418,190 @@ struct Writer<'a> {
     swatches: Swatches,
     /// The view's frame what is written now is masked by.
     window: Option<Bounds>,
+    /// The mask every item of the group being written has, whatever its own would be.
+    group_mask: Option<Option<Bounds>>,
+}
+
+/// How far past its view's frame something may reach and still need no mask (page mm): a
+/// sheet's items are cut to their frames to within the output's tolerance.
+const IN_FRAME: f64 = 4.0 * drift_draft::crop::EDGE;
+
+/// How far a fill's edge and its outline may lie apart and be one shape's (page mm): a fill's
+/// edge is its outline's curves flattened.
+const SAME_EDGE: f64 = 0.02;
+
+/// The most point-to-edge comparisons made to tell whether an outline is a fill's.
+const EDGE_WORK: usize = 8_000_000;
+
+/// The frame `item` has to be masked by: none where it lies within it already, as what a
+/// sheet's views show does once it is cut to them. Illustrator then has plain paths, not a
+/// clipping group for every view on every layer.
+fn mask_of(item: &Item) -> Option<Bounds> {
+    let clip = item.clip?;
+    let b = item.bounds();
+    let within = b.is_empty()
+        || (b.min.x >= clip.min.x - IN_FRAME
+            && b.min.y >= clip.min.y - IN_FRAME
+            && b.max.x <= clip.max.x + IN_FRAME
+            && b.max.y <= clip.max.y + IN_FRAME);
+    (!within).then_some(clip)
+}
+
+/// Where a step ends.
+fn end_of(step: &Step) -> DVec2 {
+    match *step {
+        Step::Line(p) | Step::Cubic(_, _, p) => p,
+    }
+}
+
+/// A path as points along it, each curve in as many pieces as keep them within a quarter of
+/// [`SAME_EDGE`] of it.
+fn flattened(start: DVec2, steps: &[Step]) -> Vec<DVec2> {
+    let mut out = vec![start];
+    let mut from = start;
+    for step in steps {
+        match *step {
+            Step::Line(p) => out.push(p),
+            Step::Cubic(a, b, p) => {
+                // How far the handles stand off the chord bounds how far the curve does.
+                let chord = p - from;
+                let len = chord.length();
+                let off = |q: DVec2| {
+                    if len > 0.0 {
+                        (q - from).perp_dot(chord).abs() / len
+                    } else {
+                        q.distance(from)
+                    }
+                };
+                let pieces = (3.0 * off(a).max(off(b)) / SAME_EDGE).sqrt().ceil();
+                let n = if pieces.is_finite() {
+                    pieces.clamp(1.0, 256.0) as u32
+                } else {
+                    1
+                };
+                for k in 1..=n {
+                    let t = f64::from(k) / f64::from(n);
+                    let u = 1.0 - t;
+                    out.push(
+                        from * (u * u * u)
+                            + a * (3.0 * u * u * t)
+                            + b * (3.0 * u * t * t)
+                            + p * (t * t * t),
+                    );
+                }
+            }
+        }
+        from = end_of(step);
+    }
+    out
+}
+
+/// A path run the other way.
+fn reversed_steps(start: DVec2, steps: &[Step]) -> (DVec2, Vec<Step>) {
+    let mut from = Vec::with_capacity(steps.len());
+    let mut at = start;
+    for step in steps {
+        from.push(at);
+        at = end_of(step);
+    }
+    let back = steps
+        .iter()
+        .zip(&from)
+        .rev()
+        .map(|(step, to)| match *step {
+            Step::Line(_) => Step::Line(*to),
+            Step::Cubic(a, b, _) => Step::Cubic(b, a, *to),
+        })
+        .collect();
+    (at, back)
+}
+
+/// Whether every one of `points` is within [`SAME_EDGE`] of the closed line through `line`.
+fn all_on(points: &[DVec2], line: &[DVec2]) -> bool {
+    let near_line = |p: DVec2| {
+        let mut prev = match line.last() {
+            Some(q) => *q,
+            None => return false,
+        };
+        for &q in line {
+            let d = q - prev;
+            let len2 = d.length_squared();
+            let t = if len2 > 0.0 {
+                ((p - prev).dot(d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if (prev + d * t).distance(p) <= SAME_EDGE {
+                return true;
+            }
+            prev = q;
+        }
+        false
+    };
+    points.iter().all(|p| near_line(*p))
+}
+
+fn bounds_of(points: &[DVec2]) -> Bounds {
+    let mut b = Bounds::EMPTY;
+    points.iter().for_each(|p| b.include(*p));
+    b
+}
+
+fn overlap(a: &Bounds, b: &Bounds) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && a.min.x < b.max.x
+        && a.max.x > b.min.x
+        && a.min.y < b.max.y
+        && a.max.y > b.min.y
+}
+
+/// A circle, a whole ellipse or a closed polyline as a closed path.
+fn whole_shape(prim: &Prim) -> Option<(DVec2, Vec<Step>)> {
+    match prim {
+        Prim::Polyline {
+            points,
+            closed: true,
+        } => {
+            let (first, rest) = points.split_first()?;
+            let mut steps: Vec<Step> = rest.iter().map(|p| Step::Line(*p)).collect();
+            steps.push(Step::Line(*first));
+            Some((*first, steps))
+        }
+        Prim::Circle { center, radius } | Prim::Arc { center, radius, .. } => {
+            Some(round(*center, DVec2::X * *radius, DVec2::Y * *radius, 0.0))
+        }
+        Prim::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            ..
+        } => {
+            let len = major.length();
+            (len >= 1e-12).then(|| {
+                let v = DVec2::new(-major.y, major.x) / len * *minor;
+                round(*center, *major, v, *start)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// What [`Writer::items`] writes, in order: a stroked path (joined from the curves that
+/// meet), or an item as it is.
+enum Op<'a> {
+    Path {
+        start: DVec2,
+        steps: Vec<Step>,
+        pen: Pen,
+        mask: Option<Bounds>,
+        /// Points along it, and their box, where it is closed: what a fill is matched by.
+        closed: Option<(Vec<DVec2>, Bounds)>,
+        /// Written already, as its fill's outline.
+        taken: bool,
+    },
+    Item(&'a Item, Option<Bounds>),
 }
 
 impl Writer<'_> {
@@ -743,54 +928,238 @@ impl Writer<'_> {
         self.window = window;
     }
 
-    /// Strokes of one pen, those that meet joined.
-    fn chained(&mut self, run: &mut Vec<(DVec2, Vec<Piece>)>, pen: &Pen) {
+    /// The frame `item` is masked by here.
+    fn mask(&self, item: &Item) -> Option<Bounds> {
+        self.group_mask.unwrap_or_else(|| mask_of(item))
+    }
+
+    /// Strokes of one pen, those that meet joined, as paths to write.
+    fn chained<'a>(
+        run: &mut Vec<(DVec2, Vec<Piece>)>,
+        pen: &Pen,
+        mask: Option<Bounds>,
+        ops: &mut Vec<Op<'a>>,
+    ) {
         for (start, path) in chains(&std::mem::take(run)) {
-            self.stroked(start, &steps(start, &path), pen);
+            let steps = steps(start, &path);
+            let end = steps.last().map_or(start, end_of);
+            let closed = (steps.len() > 1 && end.distance(start) < 1e-4).then(|| {
+                let points = flattened(start, &steps);
+                let bounds = bounds_of(&points);
+                (points, bounds)
+            });
+            ops.push(Op::Path {
+                start,
+                steps,
+                pen: *pen,
+                mask,
+                closed,
+                taken: false,
+            });
         }
     }
 
-    /// Items one after the other.
+    /// Items one after the other: curves that meet joined into paths, and a fill written
+    /// with its outline as one filled and stroked path where it has one, as a shape drawn in
+    /// Illustrator is.
     fn items(&mut self, items: &[&Item]) {
+        let mut ops: Vec<Op> = Vec::new();
         let mut run: Vec<(DVec2, Vec<Piece>)> = Vec::new();
-        let mut run_pen: Option<Pen> = None;
+        let mut run_of: Option<(Pen, Option<Bounds>)> = None;
         for item in items {
             let piece = open_pieces(&item.prim);
-            if let Some(pen) = run_pen
-                && (pen != item.pen || item.clip != self.window || piece.is_none())
+            let mask = self.mask(item);
+            if let Some((pen, m)) = run_of
+                && (pen != item.pen || mask != m || piece.is_none())
             {
-                run_pen = None;
-                self.chained(&mut run, &pen);
+                run_of = None;
+                Self::chained(&mut run, &pen, m, &mut ops);
             }
-            self.window(item.clip);
             match piece {
                 // A dashed stroke is a path of its own, starting its dashes afresh (#346).
-                Some((start, path)) if dashed(&item.pen) => {
-                    self.stroked(start, &steps(start, &path), &item.pen);
-                }
+                Some((start, path)) if dashed(&item.pen) => ops.push(Op::Path {
+                    start,
+                    steps: steps(start, &path),
+                    pen: item.pen,
+                    mask,
+                    closed: None,
+                    taken: false,
+                }),
                 // (One that can't be drawn doesn't take those it meets with it.)
                 Some((start, path)) => {
                     if self.can_draw_path(start, &steps(start, &path)) {
                         run.push((start, path));
-                        run_pen = Some(item.pen);
+                        run_of = Some((item.pen, mask));
                     }
                 }
-                None => self.item(item),
+                None => match whole_shape(&item.prim) {
+                    // A circle, an ellipse or a closed polyline: a closed path a fill may
+                    // be the inside of.
+                    Some((start, steps)) => {
+                        let points = flattened(start, &steps);
+                        let bounds = bounds_of(&points);
+                        ops.push(Op::Path {
+                            start,
+                            steps,
+                            pen: item.pen,
+                            mask,
+                            closed: (!dashed(&item.pen)).then_some((points, bounds)),
+                            taken: false,
+                        });
+                    }
+                    None => ops.push(Op::Item(item, mask)),
+                },
             }
         }
-        if let Some(pen) = run_pen {
-            self.chained(&mut run, &pen);
+        if let Some((pen, m)) = run_of {
+            Self::chained(&mut run, &pen, m, &mut ops);
+        }
+        for k in 0..ops.len() {
+            let (item, mask) = match ops.get(k) {
+                Some(Op::Path {
+                    start,
+                    steps,
+                    pen,
+                    mask,
+                    taken: false,
+                    ..
+                }) => {
+                    let (start, steps, pen, mask) = (*start, steps.clone(), *pen, *mask);
+                    self.window(mask);
+                    self.stroked(start, &steps, &pen);
+                    continue;
+                }
+                Some(Op::Item(item, mask)) => (*item, *mask),
+                _ => continue,
+            };
+            self.window(mask);
+            if let Prim::Fill {
+                rings, mask: false, ..
+            } = &item.prim
+                && let Some(outlines) = Self::outlines_of(rings, mask, k, &ops)
+            {
+                self.shape(&outlines, &mut ops, item.pen.color);
+                continue;
+            }
+            self.item(item);
+        }
+    }
+
+    /// The outlines of a fill among what is written after it: for each of its `rings`, the
+    /// closed path along it and whether that runs the ring's way round. `None` where a ring
+    /// has no outline, the outlines are of different pens, or another fill between the fill
+    /// and an outline lies over it (the two are then apart in the drawing's order).
+    fn outlines_of(
+        rings: &[Vec<DVec2>],
+        mask: Option<Bounds>,
+        at: usize,
+        ops: &[Op],
+    ) -> Option<Vec<(usize, bool)>> {
+        let rings = oriented(rings);
+        if rings.is_empty() {
+            return None;
+        }
+        let area = bounds_of(&rings.concat());
+        let mut found: Vec<(usize, bool)> = Vec::new();
+        let mut work = 0;
+        let mut the_pen: Option<Pen> = None;
+        for ring in &rings {
+            let ring_box = bounds_of(ring);
+            let mut hit = None;
+            for (k, op) in ops.iter().enumerate().skip(at + 1) {
+                match op {
+                    // A fill over this one, before the outline: they aren't one shape.
+                    Op::Item(other, _)
+                        if matches!(other.prim, Prim::Fill { .. } | Prim::Hatch(_))
+                            && overlap(&other.bounds(), &area) =>
+                    {
+                        break;
+                    }
+                    Op::Path {
+                        pen,
+                        mask: m,
+                        closed: Some((points, bounds)),
+                        taken: false,
+                        ..
+                    } if *m == mask
+                        && !found.iter().any(|(j, _)| *j == k)
+                        && (bounds.min - ring_box.min).abs().max_element() <= SAME_EDGE
+                        && (bounds.max - ring_box.max).abs().max_element() <= SAME_EDGE =>
+                    {
+                        work += 2 * points.len() * ring.len();
+                        if work > EDGE_WORK {
+                            return None;
+                        }
+                        if all_on(ring, points) && all_on(points, ring) {
+                            if the_pen.is_some_and(|p| p != *pen) {
+                                return None;
+                            }
+                            the_pen = Some(*pen);
+                            hit = Some((k, (area2(points) > 0.0) == (area2(ring) > 0.0)));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            found.push(hit?);
+        }
+        Some(found)
+    }
+
+    /// A fill and its outlines as one path, filled and stroked: a compound path where the
+    /// fill has holes, each running against what it is cut from.
+    fn shape(&mut self, outlines: &[(usize, bool)], ops: &mut [Op], color: Rgb) {
+        let mut paths = Vec::new();
+        let mut stroke = None;
+        for (k, same_way) in outlines {
+            if let Some(Op::Path {
+                start,
+                steps,
+                pen,
+                taken,
+                ..
+            }) = ops.get_mut(*k)
+            {
+                *taken = true;
+                stroke = Some(*pen);
+                paths.push(if *same_way {
+                    (*start, steps.clone())
+                } else {
+                    reversed_steps(*start, steps)
+                });
+            }
+        }
+        let Some(pen) = stroke else {
+            return;
+        };
+        self.set_fill(color);
+        self.set_stroke(&pen);
+        let compound = paths.len() > 1;
+        if compound {
+            self.out.push_str("*u\n");
+        }
+        for (start, steps) in &paths {
+            self.outline(*start, steps);
+            self.out.push_str("b\n");
+        }
+        if compound {
+            self.out.push_str("*U\n");
         }
     }
 
     /// The items of a block copy or a group (all seen through one window) as a group.
     fn group(&mut self, group: &Group, items: &[&Item]) {
-        self.window(items.first().and_then(|i| i.clip));
+        // (Masked as one, if anything in it reaches past the frame.)
+        let mask = items.iter().find_map(|i| mask_of(i));
+        self.window(mask);
         let before = self.out.len();
         self.out.push_str("u\n");
         self.forget();
         let empty = self.out.len();
+        self.group_mask = Some(mask);
         self.items(items);
+        self.group_mask = None;
         self.forget();
         if self.out.len() == empty {
             // (Only what an Illustrator file leaves out.)
@@ -931,6 +1300,7 @@ pub fn write(d: &Drawing) -> Result<(Vec<u8>, Option<String>), String> {
         fonts: Vec::new(),
         swatches: Swatches::default(),
         window: None,
+        group_mask: None,
     };
     // A layer's hatching goes on a layer of its own just under it, so linework and hatches
     // are shown, locked and picked apart in Illustrator.
@@ -2911,8 +3281,131 @@ mod tests {
         assert!(text(&write(&d)).contains("%AI5_NumLayers: 3\r\n"));
     }
 
-    /// A copy of a block, or a group, is an Illustrator group under its name, in its layer
-    /// and in its view's mask; what is loose is joined as ever.
+    /// A rectangle and its fill are one path, filled and stroked, as a shape drawn in
+    /// Illustrator is; a fill with a hole and its two outlines are one compound path. A fill
+    /// with no outline, and an outline with no fill, are as they were.
+    #[test]
+    fn a_fill_and_its_outline_are_one_shape() {
+        let v = DVec2::new;
+        let square = |lo: f64, hi: f64| vec![v(lo, lo), v(hi, lo), v(hi, hi), v(lo, hi)];
+        let outline = |d: &mut Drawing, pen: Pen, c: &[DVec2]| {
+            for k in 0..c.len() {
+                d.line("Walls", pen, c[k], c[(k + 1) % c.len()]);
+            }
+        };
+        let fill = |rings: Vec<Vec<DVec2>>| Prim::Fill {
+            rings,
+            triangles: Vec::new(),
+            mask: false,
+        };
+        let mut d = Drawing::new(v(200.0, 100.0));
+        let pen = Pen::new(0.35).with_color(Rgb([255, 0, 0]));
+        let grey = Pen::new(0.0).with_color(Rgb([200, 200, 200]));
+        // A filled square; a filled square with a hole; a fill alone; a square alone.
+        d.push("Walls", grey, fill(vec![square(10.0, 30.0)]));
+        d.push(
+            "Walls",
+            grey,
+            fill(vec![square(40.0, 80.0), square(50.0, 70.0)]),
+        );
+        d.push("Walls", grey, fill(vec![square(90.0, 95.0)]));
+        outline(&mut d, pen, &square(10.0, 30.0));
+        outline(&mut d, pen, &square(40.0, 80.0));
+        outline(&mut d, pen, &square(50.0, 70.0));
+        outline(&mut d, pen, &square(100.0, 120.0));
+        // A circle and its fill, whose edge is the circle flattened.
+        let round: Vec<DVec2> = (0..96)
+            .map(|k| v(150.0, 50.0) + DVec2::from_angle(f64::from(k) * TAU / 96.0) * 20.0)
+            .collect();
+        d.push("Walls", grey, fill(vec![round]));
+        d.push(
+            "Walls",
+            pen,
+            Prim::Circle {
+                center: v(150.0, 50.0),
+                radius: 20.0,
+            },
+        );
+        let ai = text(&write(&d));
+        // Three shapes filled and stroked (one of them of two paths), one fill, one outline.
+        assert_eq!(ai.matches("\r\nb\r\n").count(), 4, "{ai}");
+        assert_eq!(ai.matches("\r\n*u\r\n").count(), 1, "{ai}");
+        assert_eq!(ai.matches("\r\nf\r\n").count(), 1, "{ai}");
+        assert_eq!(ai.matches("\r\ns\r\n").count(), 1, "{ai}");
+        let art = read(&write(&d), "loose").unwrap();
+        let both = |p: &&Painted| p.fill.is_some() && p.stroke.is_some();
+        let shapes: Vec<&Painted> = art.paths.iter().filter(both).collect();
+        assert_eq!(shapes.len(), 3, "{:#?}", art.paths);
+        assert_eq!(art.paths.len(), 5);
+        // The one with a hole is one path of two; its stroke and fill as drawn.
+        let holed = shapes.iter().find(|p| p.subpaths.len() == 2).unwrap();
+        assert_eq!(holed.fill, Some(Rgb([200, 200, 200])));
+        assert_eq!(holed.stroke.as_ref().unwrap().color, Rgb([255, 0, 0]));
+        // The circle is still a circle, not its fill's polygon.
+        let circle = shapes.iter().find(|p| {
+            matches!(
+                crate::vector::shapes_of(&p.subpaths[0])[..],
+                [drift_core::Shape::Circle { .. }]
+            )
+        });
+        assert!(circle.is_some());
+    }
+
+    /// A fill under another fill that lies between it and its outline isn't joined to the
+    /// outline: the outline would go under what is over the fill.
+    #[test]
+    fn a_fill_apart_from_its_outline_in_the_order_stays_apart() {
+        let v = DVec2::new;
+        let square = |lo: f64, hi: f64| vec![v(lo, lo), v(hi, lo), v(hi, hi), v(lo, hi)];
+        let fill = |rings: Vec<Vec<DVec2>>| Prim::Fill {
+            rings,
+            triangles: Vec::new(),
+            mask: false,
+        };
+        let mut d = Drawing::new(v(100.0, 100.0));
+        let pen = Pen::new(0.35);
+        d.push("Walls", pen, fill(vec![square(10.0, 30.0)]));
+        d.push("Walls", pen, fill(vec![square(20.0, 40.0)]));
+        let c = square(10.0, 30.0);
+        for k in 0..4 {
+            d.line("Walls", pen, c[k], c[(k + 1) % 4]);
+        }
+        let ai = text(&write(&d));
+        assert_eq!(ai.matches("\r\nb\r\n").count(), 0, "{ai}");
+        assert_eq!(ai.matches("\r\nf\r\n").count(), 2, "{ai}");
+    }
+
+    /// What a view shows is masked by the view's frame only where it reaches past it.
+    #[test]
+    fn only_what_reaches_past_its_frame_is_masked() {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(100.0, 100.0));
+        let pen = Pen::new(0.25);
+        let window = Some(Bounds {
+            min: v(10.0, 10.0),
+            max: v(60.0, 60.0),
+        });
+        d.line("Walls", pen, v(20.0, 20.0), v(50.0, 20.0));
+        d.line("Walls", pen, v(10.0, 30.0), v(60.0, 30.0));
+        d.items.iter_mut().for_each(|i| i.clip = window);
+        assert_eq!(text(&write(&d)).matches("\r\nq\r\n").count(), 0);
+        // Text isn't cut to the frame: one that runs past it is masked.
+        d.text(
+            "Walls",
+            pen,
+            v(55.0, 40.0),
+            3.5,
+            Align::Left,
+            "RUNS PAST THE FRAME",
+        );
+        d.items.iter_mut().for_each(|i| i.clip = window);
+        let ai = text(&write(&d));
+        assert_eq!(ai.matches("\r\nq\r\n").count(), 1, "{ai}");
+        assert_eq!(ai.matches("\r\nQ\r\n").count(), 1, "{ai}");
+    }
+
+    /// A copy of a block, or a group, is an Illustrator group under its name, in its layer;
+    /// what is loose is joined as ever. What lies within its view's frame has no mask.
     #[test]
     fn what_belongs_together_is_a_group_under_its_name() {
         let v = DVec2::new;
@@ -2944,7 +3437,7 @@ mod tests {
             i.clip = Some(window);
         }
         let ai = text(&write(&d));
-        assert_eq!(ai.matches("\r\nq\r\n").count(), 1, "{ai}");
+        assert_eq!(ai.matches("\r\nq\r\n").count(), 0, "{ai}");
         assert_eq!(ai.matches("\r\nu\r\n").count(), 1, "{ai}");
         let body = ai.split("\r\nu\r\n").nth(1).unwrap();
         let (group, after) = body.split_once("\r\nU\r\n").unwrap();
@@ -2957,8 +3450,8 @@ mod tests {
             ),
             "{after}"
         );
-        // The loose lines after it, one path too, in the view's mask still.
-        let (loose, _) = after.split_once("\r\nQ\r\n").unwrap();
+        // The loose lines after it, one path too.
+        let (loose, _) = after.split_once("\r\nLB\r\n").unwrap();
         assert_eq!(loose.matches("\r\nS").count(), 1, "{loose}");
         let art = read(&write(&d), "loose").unwrap();
         assert_eq!((art.layers.len(), art.paths.len()), (1, 3));

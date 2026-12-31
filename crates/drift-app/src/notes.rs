@@ -190,7 +190,7 @@ impl NotePiece {
 pub const UNDERLINE: f32 = 0.12;
 
 /// Room round a text's own box in its bounds: beside it, and over and under it.
-const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
+pub(crate) const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
 /// Room between a text's bounds and its frame.
 pub(crate) const FRAME_ROOM: f32 = 2.0;
 

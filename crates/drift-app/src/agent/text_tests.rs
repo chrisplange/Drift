@@ -257,7 +257,7 @@ fn texts_change_layer_and_layers_change_order() {
     let made = ok(
         &mut s,
         "layers",
-        json!({ "create": [{ "name": "Lettering" }, { "name": "Lightbox" }] }),
+        json!({ "create": [{ "name": "Lettering" }, { "name": "Lightbox" }], "all": true }),
     );
     let names = |v: &Value| -> Vec<String> {
         (v["layers"].as_array().into_iter().flatten())

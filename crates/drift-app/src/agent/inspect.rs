@@ -231,6 +231,67 @@ pub(super) fn type_name(c: &Constraint) -> &'static str {
     }
 }
 
+/// Every name [`type_name`] gives.
+const TYPE_NAMES: [&str; 25] = [
+    "coincident",
+    "horizontal",
+    "vertical",
+    "parallel",
+    "perpendicular",
+    "equal",
+    "tangent",
+    "concentric",
+    "coradial",
+    "collinear",
+    "on_curve",
+    "symmetric",
+    "smooth",
+    "midpoint",
+    "midpoint_of",
+    "equal_distance",
+    "corner",
+    "fix",
+    "distance",
+    "horizontal_distance",
+    "vertical_distance",
+    "point_line",
+    "radius",
+    "diameter",
+    "radial_gap",
+];
+
+/// The constraints `list_constraints` means by `type`: one type, or a group of them.
+fn of_type(wanted: &str) -> Result<impl Fn(&Constraint) -> bool, String> {
+    let group: &[&str] = match wanted {
+        // (Whichever way it is measured: a size is stored as level or plumb where it is one.)
+        "distance" | "length" => &[
+            "distance",
+            "horizontal_distance",
+            "vertical_distance",
+            "point_line",
+        ],
+        "dimension" | "relation" | "angle" => &[],
+        t => match TYPE_NAMES.iter().position(|n| *n == t) {
+            Some(k) => &TYPE_NAMES[k..=k],
+            None => {
+                return Err(format!(
+                    "unknown type `{t}`: it is one of {}, angle; or a group: distance (every \
+                     straight size: distance, horizontal_distance, vertical_distance, \
+                     point_line), dimension (every dimension) or relation (every relation)",
+                    TYPE_NAMES.join(", ")
+                ));
+            }
+        },
+    };
+    let wanted = wanted.to_owned();
+    Ok(move |c: &Constraint| match wanted.as_str() {
+        "dimension" => c.is_dimension(),
+        "relation" => !c.is_dimension(),
+        "angle" => type_name(c) == "angle",
+        _ => group.contains(&type_name(c)),
+    })
+}
+
 pub(super) fn info(s: &mut Session) -> Res {
     let doc = &s.editor.doc;
     let units = doc.units();
@@ -302,6 +363,11 @@ pub(super) fn info(s: &mut Session) -> Res {
         "fills": doc.fills().count(),
         "rules": super::edit::rules_json(doc.rules()),
         "texts": doc.texts().count(),
+        "notes": {
+            "in_model": doc.annotations().filter(|(_, a)| matches!(a, drift_core::Annotation::Note { .. })).count(),
+            "on_sheets": super::notes::on_sheets(doc),
+        },
+        "annotations": doc.annotations().filter(|(_, a)| !matches!(a, drift_core::Annotation::Note { .. })).count(),
         "blocks": blocks,
         "block_copies": doc.instances().count(),
         "groups": groups,
@@ -426,11 +492,14 @@ pub(super) fn list_constraints(s: &mut Session, a: &Value) -> Res {
         }
         _ => doc.constraints().map(|(id, _)| id).collect(),
     };
-    let only = args::opt_str(a, "type")?;
+    let only = args::opt_str(a, "type")?.map(of_type).transpose()?;
     let analysis = s.editor.analysis();
     let list: Vec<Value> = ids
         .into_iter()
-        .filter(|id| only.is_none_or(|t| doc.constraint(*id).is_some_and(|c| type_name(c) == t)))
+        .filter(|id| {
+            let of = |only: &_| doc.constraint(*id).is_some_and(only);
+            only.as_ref().is_none_or(of)
+        })
         .map(|id| {
             let mut v = describe_constraint(doc, id);
             if analysis.conflicts.contains(&id) {

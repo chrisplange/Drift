@@ -85,6 +85,16 @@ pub(super) fn sized_for(own: f64, scale: f64) -> f64 {
     own.clamp(scale * LEAST_TEXT, scale * MOST_TEXT)
 }
 
+/// The dashes (pixels) a curve's own or its layer's line type is drawn in; `None` for an
+/// unbroken line. The colour over a curve is broken where the curve under it is.
+fn dashes(doc: &drift_core::Document, id: EntityId) -> Option<Vec<f32>> {
+    let e = doc.get(id)?;
+    let own = e.appearance.line_type;
+    let line_type = own.or_else(|| Some(doc.layer(e.layer)?.line_type))?;
+    let pattern = drift_draft::page::dash_pattern(line_type);
+    (!pattern.is_empty()).then(|| pattern.iter().map(|d| (d * PX_PER_MM) as f32).collect())
+}
+
 /// What the picture should show by default: the drawing and its dimension labels, with air
 /// around it.
 fn extent(s: &mut Session) -> Bounds {
@@ -320,7 +330,7 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
     if show_dof {
         for (id, _, style, pts) in &curves {
             let (c, dash) = if *style == LineKind::Solid {
-                (state(*id), None)
+                (state(*id), dashes(doc, *id))
             } else {
                 (CONSTRUCTION, Some(vec![6.0, 4.0]))
             };

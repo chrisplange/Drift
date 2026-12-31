@@ -1939,14 +1939,13 @@ impl DriftApp {
                     ui.vertical(|ui| {
                         ui.set_width(CHOICES);
                         ui.set_max_width(CHOICES);
-                        egui::ScrollArea::vertical()
+                        let area = egui::ScrollArea::vertical()
                             .id_salt("png_choices")
-                            .max_height(high)
-                            .show(ui, |ui| {
-                                ui.set_width(CHOICES - 20.0);
-                                ui.set_max_width(CHOICES - 20.0);
-                                self.png_choices(ui, &mut prompt, plan);
-                            });
+                            .max_height(high);
+                        theme::scroll(ui, area, |ui| {
+                            ui.set_max_width(CHOICES - 20.0);
+                            self.png_choices(ui, &mut prompt, plan);
+                        });
                     });
                 });
             } else {

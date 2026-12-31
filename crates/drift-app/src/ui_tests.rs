@@ -21,6 +21,8 @@ mod audit_sheets;
 /// Back to sheet, after Zoom to view on a sheet.
 mod back_to_sheet;
 mod block_files;
+/// The drawing's categories: the window that lists them, and a copy's row (#1020).
+mod categories;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.

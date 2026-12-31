@@ -22,11 +22,11 @@ struct Points {
 impl Points {
     fn new(doc: &Document, join: bool) -> Self {
         let build: HashSet<EntityId> = if doc.has_made() {
-            let owners = doc.wall_owners();
+            let (owners, made) = (doc.wall_owners(), doc.generated());
             let points = doc.iter().filter(|(_, e)| e.kind.is_point());
             points
                 .map(|(id, _)| id)
-                .filter(|id| owners.build(*id) || owners.generated(*id))
+                .filter(|id| owners.build(*id) || made.contains(id))
                 .collect()
         } else {
             HashSet::new()

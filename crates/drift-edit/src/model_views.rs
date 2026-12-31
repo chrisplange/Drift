@@ -52,6 +52,14 @@ pub struct ModelReport {
 }
 
 impl ModelReport {
+    /// Add what another update did, to be said with this one's. (Not how many curves it drew.)
+    pub fn take(&mut self, other: ModelReport) {
+        self.lost.extend(other.lost);
+        self.reads.extend(other.reads);
+        self.released.extend(other.released);
+        self.overwritten.extend(other.overwritten);
+    }
+
     /// Whether the views are already as the file has them.
     pub fn is_nothing(&self) -> bool {
         self.changed + self.added + self.gone == 0

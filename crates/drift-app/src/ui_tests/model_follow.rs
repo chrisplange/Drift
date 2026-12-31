@@ -767,3 +767,322 @@ fn a_view_moves_with_its_camera_as_one_step() {
     assert_eq!(wide(&h), 5250.0);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// Where cameras stand while they are moved, each a name, where it is and how wide its frame is.
+fn stand(h: &mut Harness<'_, DriftApp>, model: &Path, cameras: &[(&str, f64, f64)], later: u64) {
+    let sent = furnished(1.0);
+    let line = sent.lines().find(|l| l.starts_with("# camera")).unwrap();
+    let mut text = "# Drift cameras 1\n".to_owned();
+    for (name, x, wide) in cameras {
+        let line = line.replace("[2.5, -9, 1.2]", &format!("[{x}, -9, 1.2]"));
+        let line = line.replace("\"width\": 12", &format!("\"width\": {wide}"));
+        text.push_str(&line.replace("\"South\"", &format!("{name:?}")));
+        text.push('\n');
+    }
+    let path = model.with_file_name("House.drift-cameras");
+    std::fs::write(&path, text).unwrap();
+    let f = std::fs::File::options().write(true).open(&path).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(later))
+        .unwrap();
+    h.state_mut().status = None;
+    look_again(h);
+}
+
+fn look_again(h: &mut Harness<'_, DriftApp>) {
+    h.state_mut().look_at_model_now();
+    h.run_steps(4);
+}
+
+/// How wide what a camera sees is, if it is drawn.
+fn seen_by(h: &Harness<'_, DriftApp>, camera: &str) -> Option<f64> {
+    let doc = &h.state().drawing.editor.doc;
+    let (_, m) = doc
+        .models()
+        .find(|(id, m)| m.camera == camera && doc.model_is_drawn(*id))?;
+    let mut drawn = drift_core::Bounds::EMPTY;
+    for b in m.views[0].curves.iter().map(|c| c.shape.bounds()) {
+        drawn.include(b.min);
+        drawn.include(b.max);
+    }
+    Some(drawn.size().x.round())
+}
+
+/// Where the table is over the plan.
+fn table(h: &Harness<'_, DriftApp>) -> Option<f64> {
+    let doc = &h.state().drawing.editor.doc;
+    let (_, m) = doc.models().find(|(_, m)| m.in_place)?;
+    let v = &m.views[0];
+    let left = v
+        .curves
+        .iter()
+        .map(|c| c.shape.bounds().min.x)
+        .fold(f64::INFINITY, f64::min);
+    Some((left + v.at.x).round())
+}
+
+/// The same with no mark in the drawing, and views updated by themselves.
+fn by_itself(test: &str) -> Option<(Harness<'static, DriftApp>, PathBuf)> {
+    let (mut h, path, mark) = harness(test)?;
+    h.state_mut().model_by_itself = true;
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    ed.commit("No mark");
+    Some((h, path))
+}
+
+fn point(h: &mut Harness<'_, DriftApp>) {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(DVec2::new(-50.0, -50.0));
+    ed.commit("Point");
+}
+
+/// A mark with nothing of the model at it is no reason for a camera to have no view.
+#[test]
+fn a_mark_that_sees_nothing_holds_up_no_camera() {
+    let Some((mut h, path, mark)) = harness("follow-misses") else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, section(9000.0)).unwrap();
+    ed.commit("Mark away");
+    h.state_mut().model_by_itself = true;
+    comes(&mut h, &path, &furnished(1.0), 1);
+    assert_eq!(seen_by(&h, "South"), Some(5250.0));
+    for (k, x) in [2.1, 2.2].into_iter().enumerate() {
+        stand(&mut h, &path, &[("South", x, 6.0)], 2 + k as u64);
+        assert_eq!(seen_by(&h, "South"), Some(((3.0 + x) * 1000.0).round()));
+        assert!(h.state().status.as_ref().is_none_or(|s| !s.error));
+        assert!(!offered(&h));
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// What is dimensioned on a camera's view never comes to say something else unasked, and what was
+/// changed there by hand stays; the other cameras' views move all the same.
+#[test]
+fn a_view_with_something_on_it_that_would_change_waits_to_be_asked_for() {
+    for by_hand in [false, true] {
+        let name = format!("follow-holds-{by_hand}");
+        let Some((mut h, path)) = by_itself(&name) else {
+            return;
+        };
+        comes(&mut h, &path, &furnished(1.0), 1);
+        stand(
+            &mut h,
+            &path,
+            &[("East", 2.5, 12.0), ("South", 2.5, 12.0)],
+            2,
+        );
+        assert_eq!(seen_by(&h, "East"), Some(5250.0), "sent as a view since");
+        // The table's top, 1.5 m wide from 1 m.
+        let ed = &mut h.state_mut().drawing.editor;
+        let (_, m) = ed.doc.models().find(|(_, m)| m.camera == "South").unwrap();
+        let top = m.views[0].curves.iter().find(|c| {
+            let size = c.shape.bounds().size();
+            size.y < 1e-6 && (size.x - 1500.0).abs() < 1.0
+        });
+        let line = top.unwrap().id.unwrap();
+        let ends: Vec<_> = ed.doc.get(line).unwrap().kind.points().collect();
+        ed.doc.begin();
+        let mut dimension = None;
+        if by_hand {
+            let at = ed.doc.point(ends[0]).unwrap();
+            ed.doc
+                .set_point(ends[0], at + DVec2::new(0.0, 300.0))
+                .unwrap();
+        } else {
+            let c = Constraint::Distance {
+                a: ends[0],
+                b: ends[1],
+                value: 1.0,
+            };
+            let id = ed.doc.add_constraint(c).unwrap();
+            ed.doc.set_driven(id, true).unwrap();
+            dimension = Some(id);
+        }
+        ed.commit("On it");
+        let was = seen_by(&h, "South");
+        let kept = h.state().drawing.editor.doc.point(ends[0]);
+        // Its frame cuts the table off now.
+        for (k, x) in [4.9, 5.1].into_iter().enumerate() {
+            let both = [("East", 2.1 + 0.1 * k as f64, 6.0), ("South", x, 6.0)];
+            stand(&mut h, &path, &both, 3 + k as u64);
+            assert_eq!(seen_by(&h, "South"), was);
+            assert_eq!(h.state().drawing.editor.doc.point(ends[0]), kept);
+            assert_eq!(
+                seen_by(&h, "East"),
+                Some(((3.0 + both[0].1) * 1000.0).round())
+            );
+            if let Some(id) = dimension {
+                assert_eq!(read(&h, id), 1500);
+            }
+            // Said once, and there to be asked for.
+            assert_eq!(h.state().status.is_some(), k == 0);
+            assert!(h.state_mut().model_waits());
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+        h.run_steps(4);
+        assert_ne!(seen_by(&h, "South"), was);
+        assert!(!h.state_mut().model_waits());
+        if let Some(id) = dimension {
+            assert_eq!(read(&h, id), 400);
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+/// A camera that moves is no answer to what was asked of the model, nor asks it again.
+#[test]
+fn a_moved_camera_leaves_what_was_answered_of_the_model() {
+    let Some((mut h, path)) = by_itself("follow-undone-model") else {
+        return;
+    };
+    comes(&mut h, &path, &furnished(1.0), 1);
+    comes(&mut h, &path, &furnished(3.0), 2);
+    assert_eq!(table(&h), Some(3000.0));
+    assert!(h.state_mut().drawing.editor.undo());
+    look_again(&mut h);
+    assert_eq!(table(&h), Some(1000.0));
+    point(&mut h);
+    look_again(&mut h);
+    stand(&mut h, &path, &[("South", 2.1, 6.0)], 3);
+    stand(&mut h, &path, &[("South", 2.2, 6.0)], 4);
+    assert_eq!(table(&h), Some(1000.0), "undone, it stays so");
+    assert_eq!(seen_by(&h, "South"), Some(5200.0));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    // Not now, for a model that would lose a dimension.
+    let Some((mut h, path, _)) = harness("follow-not-now-then-move") else {
+        return;
+    };
+    h.state_mut().model_by_itself = true;
+    comes(&mut h, &path, &furnished(1.0), 1);
+    dimensioned(&mut h);
+    // (The right wall is gone.)
+    let sent = furnished(1.0);
+    let head: String = (sent.lines().take_while(|l| l.starts_with('#')))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let v = drift_core::DVec3::new;
+    let left = boxed(v(0.0, 0.0, 0.0), v(0.25, 4.0, 2.5));
+    let table = boxed(v(1.0, 1.0, 0.0), v(2.5, 1.8, 0.75));
+    let parts = [("Left", "Brick", left), ("Table", "Oak", table)];
+    comes(&mut h, &path, &format!("{head}{}", obj_text(&parts)), 2);
+    assert!(offered(&h));
+    h.get_by_label("Not now").click();
+    h.run_steps(4);
+    for (k, x) in [-1.0, -0.9].into_iter().enumerate() {
+        stand(&mut h, &path, &[("South", x, 6.0)], 3 + k as u64);
+        assert!(!offered(&h), "asked again as a camera moved");
+        assert_eq!(seen_by(&h, "South"), Some(((3.0 + x) * 1000.0).round()));
+    }
+    // Done after all, what it did is there to be read, however a camera moves.
+    h.state_mut().update_at_marks_now();
+    h.run_steps(4);
+    assert!(h.query_by_label("Close").is_some());
+    stand(&mut h, &path, &[("South", -0.95, 6.0)], 6);
+    assert!(h.query_by_label("Close").is_some());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Only moves of cameras are one step with each other: not the first views, nor another model.
+#[test]
+fn taking_back_a_move_takes_back_nothing_else() {
+    let Some((mut h, path)) = by_itself("follow-one-step") else {
+        return;
+    };
+    comes(&mut h, &path, &furnished(1.0), 1);
+    stand(&mut h, &path, &[("South", 2.1, 6.0)], 2);
+    comes(&mut h, &path, &furnished(3.0), 3);
+    let sent = seen_by(&h, "South");
+    stand(&mut h, &path, &[("South", 2.2, 6.0)], 4);
+    stand(&mut h, &path, &[("South", 2.05, 6.0)], 5);
+    assert!(h.state_mut().drawing.editor.undo());
+    assert_eq!((seen_by(&h, "South"), table(&h)), (sent, Some(3000.0)));
+    // It isn't done again there, also once there is nothing to redo; it is where the camera goes next.
+    look_again(&mut h);
+    point(&mut h);
+    look_again(&mut h);
+    assert_eq!(seen_by(&h, "South"), sent);
+    stand(&mut h, &path, &[("South", 2.15, 6.0)], 6);
+    assert_eq!(seen_by(&h, "South"), Some(5150.0));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Not by itself any more, or the drawing opened again so: a view that followed its camera is right.
+#[test]
+fn a_view_that_followed_its_camera_is_not_taken_for_an_old_one() {
+    let Some((mut h, path)) = by_itself("follow-then-not") else {
+        return;
+    };
+    comes(&mut h, &path, &furnished(1.0), 1);
+    stand(&mut h, &path, &[("South", 2.1, 6.0)], 2);
+    h.state_mut().model_by_itself = false;
+    look_again(&mut h);
+    assert!(!offered(&h) && !h.state_mut().model_waits());
+    h.state_mut().drawing.model_follow = Default::default();
+    look_again(&mut h);
+    assert!(!offered(&h) && !h.state_mut().model_waits());
+    // Moved on, it isn't asked about, but it can be asked for.
+    stand(&mut h, &path, &[("South", 2.2, 6.0)], 3);
+    assert!(!offered(&h) && h.state_mut().model_waits());
+    assert_eq!(seen_by(&h, "South"), Some(5100.0));
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run_steps(4);
+    assert_eq!(seen_by(&h, "South"), Some(5200.0));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A camera that sees nothing is said once, however the others move.
+#[test]
+fn a_camera_with_nothing_in_sight_is_said_once() {
+    let Some((mut h, path)) = by_itself("follow-away") else {
+        return;
+    };
+    comes(&mut h, &path, &furnished(1.0), 1);
+    for (k, x) in [2.1, 2.2, 2.05].into_iter().enumerate() {
+        let both = [("Away", 90.0, 6.0), ("South", x, 6.0)];
+        stand(&mut h, &path, &both, 2 + k as u64);
+        assert_eq!(seen_by(&h, "South"), Some(((3.0 + x) * 1000.0).round()));
+        let said = h.state().status.as_ref().map(|s| s.text.clone());
+        assert_eq!(said.is_some_and(|s| s.contains("Away")), k == 0, "at {x}");
+        assert!(!h.state_mut().model_waits());
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Drawn on a thread of its own, a view gets to where its camera is, and the drawing can be worked on
+/// meanwhile.
+#[test]
+fn views_are_drawn_beside_the_work() {
+    let Some((mut h, path)) = by_itself("follow-thread") else {
+        return;
+    };
+    comes(&mut h, &path, &furnished(1.0), 1);
+    h.state_mut().drawing.model_follow.on_a_thread = true;
+    let settles = |h: &mut Harness<'_, DriftApp>, wide: f64| {
+        for _ in 0..400 {
+            look_again(h);
+            if seen_by(h, "South") == Some(wide) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never {wide}: {:?}", seen_by(h, "South"));
+    };
+    stand(&mut h, &path, &[("South", 2.1, 6.0)], 2);
+    settles(&mut h, 5100.0);
+    // Drawn on in between: what was being drawn still fits. Its view changed: it is drawn again.
+    stand(&mut h, &path, &[("South", 2.2, 6.0)], 3);
+    point(&mut h);
+    settles(&mut h, 5200.0);
+    stand(&mut h, &path, &[("South", 2.05, 6.0)], 4);
+    stand(&mut h, &path, &[("South", 2.15, 6.0)], 5);
+    settles(&mut h, 5150.0);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

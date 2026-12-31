@@ -26,7 +26,7 @@
 //! frame's own and `toward` points from what is seen to the looker, each 1 long; `width`,
 //! `height`, `near` and `far` are its frame and how far it sees, in the file's unit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use drift_core::{BlockLink, DVec3};
@@ -138,6 +138,16 @@ impl FileCamera {
         Turn::from_axes([self.right, -self.toward, self.up])
     }
 
+    /// A sum of where it stands and what it frames. It is kept in drawings.
+    fn sum(&self) -> u64 {
+        let ways = [self.at, self.right, self.up, self.toward];
+        let sizes = [self.width, self.height, self.near, self.far];
+        let all = ways.iter().flat_map(|v| v.to_array()).chain(sizes);
+        // (Never -0, which would be another sum than 0.)
+        let bytes: Vec<u8> = all.flat_map(|n| (n + 0.0).to_le_bytes()).collect();
+        BlockLink::sum_of(&bytes)
+    }
+
     fn read(line: &str) -> Option<FileCamera> {
         let said: serde_json::Value = serde_json::from_str(line).ok()?;
         let number = |key: &str| said.get(key)?.as_f64().filter(|n| n.is_finite());
@@ -184,6 +194,8 @@ pub struct Extras {
     /// The cameras that stand otherwise than the model's file has them, by name, each with a sum
     /// of how it does ([`Extras::with_moved`]).
     pub moved: BTreeMap<String, u64>,
+    /// Those of them that the model's file doesn't have at all: sent as views since.
+    pub added: BTreeSet<String>,
 }
 
 impl Extras {
@@ -246,11 +258,10 @@ impl Extras {
             }
         }
         let moved = now.cameras.iter().filter(|c| !self.cameras.contains(c));
-        now.moved = moved
-            .map(|c| {
-                let sum = BlockLink::sum_of(format!("{c:?}").as_bytes());
-                (c.name.clone(), sum)
-            })
+        now.moved = moved.map(|c| (c.name.clone(), c.sum())).collect();
+        let new = |c: &&FileCamera| self.cameras.iter().all(|o| o.name != c.name);
+        now.added = (now.cameras.iter().filter(new))
+            .map(|c| c.name.clone())
             .collect();
         Some(now)
     }

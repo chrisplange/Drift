@@ -177,6 +177,7 @@ impl Editor {
         dark: bool,
     ) -> Vec<crate::editor::TaggedItem> {
         let mut items = Vec::new();
+        let on_fill = self.on_fill(dark);
         for (id, t) in self.doc.texts() {
             let Some(layer) = self.doc.layer(t.layer) else {
                 continue;
@@ -195,6 +196,13 @@ impl Editor {
                     .or(layer.color)
                     .and_then(|c| crate::editor::contrast(c.0, dark))
             };
+            // Lettering on a fill the theme's line colour doesn't show against.
+            let color = color.or_else(|| {
+                on_fill
+                    .texts
+                    .contains(&id)
+                    .then(|| crate::on_fill::ink(dark))
+            });
             let emphasis = if self.selected_texts.contains(&id) {
                 Emphasis::Selected
             } else if self.hovered_text == Some(id) {

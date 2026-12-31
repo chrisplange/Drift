@@ -70,6 +70,7 @@ impl Editor {
         ItemLook {
             status_colors,
             dark,
+            on_fill: self.on_fill(dark),
             rest,
             muted: self.muted_points(),
             hidden,
@@ -335,6 +336,19 @@ impl Editor {
                 look_of.weight.unwrap_or(layer.weight).0,
                 look_of.line_type.unwrap_or(layer.line_type),
             );
+        // On a fill the theme's line colour doesn't show against, the other theme's ink (a
+        // curve still to be defined keeps its status colour, which shows).
+        if item.color.is_none()
+            && entity.style == drift_core::LineKind::Solid
+            && !entity.kind.is_point()
+            && !matches!(
+                item.dof,
+                drift_core::DofState::Under | drift_core::DofState::Over
+            )
+            && look.on_fill.curves.contains(&id)
+        {
+            item.color = Some(crate::on_fill::ink(look.dark));
+        }
         // End and centre points are small markers; handles and lone points full size.
         if role.is_some_and(|r| r != PointRole::Standalone && r != PointRole::Handle) {
             item = item.as_vertex();
@@ -467,6 +481,9 @@ impl Editor {
 
 /// What decides how the sketch's items look (see [`Editor::item_look`]).
 pub(crate) struct ItemLook {
+    /// What is drawn in the other theme's ink: it lies on a fill the theme's own line
+    /// colour doesn't show against.
+    pub(crate) on_fill: std::rc::Rc<crate::on_fill::OnFill>,
     status_colors: bool,
     dark: bool,
     rest: bool,

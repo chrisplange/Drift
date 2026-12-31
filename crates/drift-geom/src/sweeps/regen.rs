@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::{
-    DVec2, Document, EntityId, EntityKind, LineKind, Shape, Sweep, SweepId, SweepMade, SweepPart,
-    SweepPoint, tolerance,
+    DVec2, Document, EntityId, EntityKind, LineKind, Shape, Side, Sweep, SweepId, SweepMade,
+    SweepPart, SweepPoint, tolerance,
 };
 
 use super::{Part, Settings, SweepError, block_lines, sweep};
@@ -40,15 +40,19 @@ pub fn can_be_made(doc: &Document, s: &Sweep) -> bool {
 
 /// Why `s` can't be made as its path and profile are now, if it can't.
 pub fn check(doc: &Document, s: &Sweep) -> Result<(), SweepError> {
-    let (chain, closed) = path_now(doc, &s.source).ok_or(SweepError::NoPath)?;
+    let (chain, closed) = path_of(doc, s).ok_or(SweepError::NoPath)?;
     let block = doc.block(s.profile).ok_or(SweepError::NoWidth)?;
     let lines = block_lines(block.drawn(s.set).0);
-    sweep(doc, &chain, closed, &lines, &settings(s)).map(|_| ())
+    let settings = Settings {
+        side: side_now(doc, s),
+        ..settings(s)
+    };
+    sweep(doc, &chain, closed, &lines, &settings).map(|_| ())
 }
 
 /// Whether the path of `s` closes.
 pub fn path_closes(doc: &Document, s: &Sweep) -> bool {
-    path_now(doc, &s.source).is_some_and(|(_, closed)| closed)
+    path_of(doc, s).is_some_and(|(_, closed)| closed)
 }
 
 fn settings(s: &Sweep) -> Settings {
@@ -119,6 +123,53 @@ fn add(doc: &mut Document, kind: EntityKind) -> Option<EntityId> {
     .ok()
 }
 
+/// The path of `s` as it is now. One that closed and is broken where it starts (that corner
+/// rounded, its last curve or a whole circle split) still closes, by what has come in there.
+fn path_of(doc: &Document, s: &Sweep) -> Option<(Vec<(EntityId, bool)>, bool)> {
+    let now = path_now(doc, &s.source);
+    if !matches!(now, Some((_, false))) || !closed_before(doc, s) {
+        return now;
+    }
+    rechain(doc, &s.source)
+        .filter(|(_, closed)| *closed)
+        .or(now)
+}
+
+/// The side of its path `s` lies on now. A whole circle's or ellipse's left is outward, and that
+/// of the arcs it is split or trimmed into, which run counter-clockwise, is inward.
+fn side_now(doc: &Document, s: &Sweep) -> Side {
+    let ends = |c: &EntityId| doc.get(*c).is_some_and(|e| e.kind.ends().is_some());
+    let was_whole = matches!(s.source.as_slice(), [one] if ends(one)) && closed_before(doc, s);
+    if was_whole { s.side.flipped() } else { s.side }
+}
+
+/// Whether the path of `s` closed when it was last made: one of its lines, round the corners
+/// too, has no end.
+fn closed_before(doc: &Document, s: &Sweep) -> bool {
+    let line_of = |p: &SweepPart| match *p {
+        SweepPart::Along { line, .. } | SweepPart::CarriedOn { line, .. } => Some(line),
+        SweepPart::Mitre { .. } | SweepPart::Cap { .. } => None,
+    };
+    let Some(line) = s.made.curves.keys().find_map(line_of) else {
+        return false;
+    };
+    let mut met: HashMap<EntityId, u32> = HashMap::new();
+    for (_, c) in s
+        .made
+        .curves
+        .iter()
+        .filter(|(p, _)| line_of(p) == Some(line))
+    {
+        let Some(e) = doc.get(*c) else {
+            return false;
+        };
+        for p in e.kind.ends().into_iter().flatten() {
+            *met.entry(p).or_default() += 1;
+        }
+    }
+    met.values().all(|n| *n == 2)
+}
+
 /// The path as it is now, in travel order, and whether it closes. While all its curves are
 /// there and still meet end to end it is those, whatever else has come to end at a corner (a
 /// line drawn from there: the chain through a curve stops where more than two meet), or is
@@ -174,13 +225,14 @@ struct Plan {
 
 fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Report) {
     // 1. The path and the profile as they are now (nothing left: the prune step takes it).
-    let Some((chain, closed)) = path_now(doc, &s.source) else {
+    let Some((chain, closed)) = path_of(doc, &s) else {
         return;
     };
     let Some(block) = doc.block(s.profile) else {
         return;
     };
     let was = s.clone();
+    s.side = side_now(doc, &s);
     s.source = chain.iter().map(|(c, _)| *c).collect();
     let lines = block_lines(block.drawn(s.set).0);
     // 2. The curves; a sweep that can't be made keeps what it had when the edit began.
@@ -190,6 +242,10 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
             report
                 .notices
                 .push(format!("Sweep {id} can't be made: {e}"));
+            // (Its side is told by its path as it was: they change together.)
+            if s.side != was.side {
+                s = was;
+            }
             let revision = doc.revision();
             let _ = doc.set_sweep(id, s);
             doc.put_back_sweep(id);

@@ -685,15 +685,16 @@ impl DriftApp {
                             }
                             Mode::Updating => {
                                 let row = of.and_then(|t| rows.iter().find(|r| r.id == Some(t)));
-                                let (name, used, kept) =
-                                    row.map_or(("", 0, 0), |r| (r.name.as_str(), r.copies, r.own));
+                                let (name, used, swept, kept) = row.map_or(("", 0, 0, 0), |r| {
+                                    (r.name.as_str(), r.copies, r.sweeps, r.own)
+                                });
                                 // (The picked copies' own values are what the type takes:
                                 // the others' are kept.)
                                 let picked = self.drawing.editor.selected_instances.len();
                                 let others = kept.saturating_sub(picked);
                                 let mut line = format!(
                                     "Update {name} to this copy's values. Applies to {}",
-                                    copies(used)
+                                    super::types_table::uses(used, swept)
                                 );
                                 if others > 0 {
                                     line.push_str(&format!(

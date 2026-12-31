@@ -847,3 +847,85 @@ fn a_click_on_nothing_says_what_it_wants() {
     click(&mut ed, tool.as_mut(), v(0., 0.));
     assert!(ed.out.notice.take().is_some());
 }
+
+/// Closed trim stays closed as any of its corners is rounded, the one it starts at too, or any of
+/// its sides is split.
+#[test]
+fn a_closed_run_stays_closed_wherever_it_is_broken() {
+    let at = [v(0., 0.), v(0., 900.), v(700., 900.), v(700., 0.)];
+    for k in 0..4 {
+        let mut ed = editor();
+        let id = run(&mut ed, &[at[0], at[1], at[2], at[3], at[0]]);
+        let side = ed.doc.sweep(id).unwrap().source[k];
+        let corner = ed.doc.get(side).unwrap().kind.ends().unwrap()[0];
+        let was = ed.doc.clone();
+        ed.fillet(corner, 100.0).unwrap();
+        assert!(ed.sweep_closes(id), "corner {k}");
+        assert_eq!(ed.doc.sweep(id).unwrap().source.len(), 5);
+        assert_eq!(parts(&ed, id)[1..], [3, 0]);
+        whole(&ed);
+        ed.undo();
+        assert!(ed.doc == was);
+        ed.split_at(side, (at[k] + at[(k + 1) % 4]) * 0.5).unwrap();
+        assert!(ed.sweep_closes(id), "side {k}");
+        assert_eq!(ed.doc.sweep(id).unwrap().source.len(), 5);
+        assert_eq!(parts(&ed, id)[1..], [4, 0]);
+        whole(&ed);
+    }
+}
+
+#[test]
+fn a_round_casing_goes_all_round_when_its_circle_or_ellipse_is_split() {
+    for (ellipse, outside) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut ed = editor();
+        ed.doc.begin();
+        let c = ed.doc.add_point(v(0., 0.));
+        let ring = if ellipse {
+            let m = ed.doc.add_point(v(800., 0.));
+            let n = ed.doc.add_point(v(0., 500.));
+            ed.doc.add_ellipse(c, m, n).unwrap()
+        } else {
+            ed.doc.add_circle(c, 500.0).unwrap()
+        };
+        ed.commit("Ring");
+        ed.sweep_picks = true;
+        let mut tool = ToolKind::Sweep.create();
+        click(&mut ed, tool.as_mut(), v(0., 500.));
+        click(
+            &mut ed,
+            tool.as_mut(),
+            v(0., if outside { 700. } else { 300. }),
+        );
+        let id = ed.doc.sweeps().next().unwrap().0;
+        let was = bounds(&ed, id);
+        assert_eq!(was.max.y > 501.0, outside);
+        let same = |ed: &Editor| {
+            let b = bounds(ed, id);
+            assert!(
+                b.min.distance(was.min) < 0.1 && b.max.distance(was.max) < 0.1,
+                "{b:?}"
+            );
+        };
+        ed.split_at(ring, v(0., -500.)).unwrap();
+        assert!(ed.sweep_closes(id));
+        same(&ed);
+        whole(&ed);
+        ed.undo();
+        same(&ed);
+        ed.redo();
+        same(&ed);
+        // With half of the ring deleted, half of the trim is left, ended, on its side.
+        let half = ed.doc.sweep(id).unwrap().source[1];
+        ed.selection = [half].into();
+        ed.delete_selection();
+        assert!(!ed.sweep_closes(id));
+        assert_eq!(parts(&ed, id)[2], 2);
+        let out = ed.sweep_curves(id).into_iter().any(|c| {
+            let at =
+                along(&ed.doc.shape(c).unwrap(), 0.5) / v(if ellipse { 800. } else { 500. }, 500.);
+            at.length() > 1.01
+        });
+        assert_eq!(out, outside);
+        whole(&ed);
+    }
+}

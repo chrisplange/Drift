@@ -346,3 +346,42 @@ fn a_path_of_one_curve_takes_in_nothing_it_is_joined_to() {
         Some((vec![(arc, true), (u[0], false)], true))
     );
 }
+
+/// A ring trimmed to an arc while its trim doesn't fit is on its side still once it does.
+#[test]
+fn a_ring_made_an_arc_keeps_its_side_through_a_time_it_cannot_be_made() {
+    let mut doc = Document::new();
+    let slim = doc.add_block(profile(&[0.0, 60.0]));
+    let c = doc.add_point((0.0, 0.0).into());
+    let ring = doc.add_circle(c, 500.0).unwrap();
+    // Inside it.
+    let id = doc
+        .add_sweep(Sweep::new(vec![ring], Side::Right, slim))
+        .unwrap();
+    regenerate(&mut doc);
+    let far = |doc: &Document| {
+        let curves = doc.sweep(id).unwrap().made.curves.values();
+        let shapes = curves.filter_map(|c| doc.shape(*c));
+        shapes.map(|s| s.bounds().max.y).fold(0.0, f64::max)
+    };
+    assert!((far(&doc) - 500.0).abs() < 1e-9);
+    let ends = [(500.0, 0.0), (-500.0, 0.0)].map(|p| doc.add_point(p.into()));
+    let arc = EntityKind::Arc {
+        center: c,
+        start: ends[0],
+        end: ends[1],
+    };
+    doc.set_entity_kind(ring, arc).unwrap();
+    let mut s = doc.sweep(id).unwrap().clone();
+    s.reveal = drift_core::Amount::new(600.0);
+    doc.set_sweep(id, s).unwrap();
+    for _ in 0..3 {
+        assert_eq!(regenerate(&mut doc).notices.len(), 1);
+    }
+    let mut s = doc.sweep(id).unwrap().clone();
+    s.reveal = drift_core::Amount::new(0.0);
+    doc.set_sweep(id, s).unwrap();
+    assert!(regenerate(&mut doc).notices.is_empty());
+    assert!((far(&doc) - 500.0).abs() < 1e-9);
+    assert!(!regenerate(&mut doc).changed);
+}

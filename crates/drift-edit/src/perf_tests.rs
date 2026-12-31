@@ -2205,7 +2205,7 @@ fn perf_sweeps() {
             assert!(ed.commit("Move"));
         }),
     );
-    let mut frames = |ed: &mut Editor, label: &str, ids: &[EntityId]| {
+    let frames = |ed: &mut Editor, label: &str, ids: &[EntityId]| {
         let dragged: Vec<_> = ids
             .iter()
             .flat_map(|p| drift_solver::Param::point(*p))

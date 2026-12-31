@@ -11,44 +11,125 @@ use drift_core::{DVec2, EntityId, LineKind, Shape, UnderlayId};
 
 use crate::editor::Editor;
 
+/// The tracer itself, for tracing something other than a placed picture (a line image
+/// an assistant made of one).
+pub use drift_trace as tracer;
 pub use drift_trace::Options as TraceOptions;
 
-/// A picture ready to be traced: its pixels, where it lies and how. Made on the drawing's
-/// thread ([`Editor::trace_job`]) and run on any (it holds nothing of the drawing but
-/// shared pixels), so that tracing a big picture doesn't hold the app up.
-pub struct TraceJob {
-    underlay: drift_core::Underlay,
-    image: drift_core::UnderlayImage,
-    options: TraceOptions,
+/// Where a trace being looked at came from: said beside it, since they aren't to be trusted
+/// alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TraceOrigin {
+    /// Drift traced the picture.
+    #[default]
+    Traced,
+    /// Drift traced a line image an assistant made of the picture.
+    Lines,
+    /// An assistant drew it over the picture: a redraw, whose proportions are approximate.
+    Redraw,
+    /// A trace an assistant then edited (curves deleted, joined, mirrored).
+    Reviewed,
 }
 
-impl TraceJob {
-    /// Trace it: the curves of its strokes, in the sketch, where the picture lies (moved,
-    /// turned and scaled as it is; what its crop hides left out).
-    pub fn run(&self) -> Vec<Shape> {
-        let (u, image) = (&self.underlay, &self.image);
-        let (w, h) = (f64::from(image.width), f64::from(image.height));
-        let (across, down) = (image.across / w, image.down / h);
-        let luma = drift_trace::luma_of_rgba(&image.rgba);
-        let traced = drift_trace::trace(
-            drift_trace::Image {
-                width: image.width,
-                height: image.height,
-                luma: &luma,
-            },
-            &self.options,
-        );
-        // The picture's pixels (x right, y up from its lower-left corner) to the sketch.
-        let corner = image.at + image.down;
-        let up = -down;
-        let to = |p: DVec2| u.to_world(corner + across * p.x + up * p.y);
-        // (Upright as traced, or flipped: a camera's turn, or a mirrored placement.)
-        let flipped = across.perp_dot(up) < 0.0;
-        let scale = across.length() * u.scale;
-        let turn = |angle: f64| {
-            let d = to(DVec2::from_angle(angle)) - to(DVec2::ZERO);
-            d.to_angle()
-        };
+/// A trace being looked at over its picture, before it is kept or let go. Not part of the
+/// drawing: nothing of it is saved or undone.
+#[derive(Clone, Debug)]
+pub struct TracePreview {
+    pub picture: UnderlayId,
+    /// Its curves, in the sketch.
+    pub shapes: Vec<Shape>,
+    pub origin: TraceOrigin,
+}
+
+/// Tracing in one drawing: the trace being looked at, and what the AI link may do with its
+/// pictures. Kept with the editor so that Drift and an assistant on the link see the same.
+#[derive(Clone, Debug, Default)]
+pub struct Tracing {
+    pub preview: Option<TracePreview>,
+    /// The user has let this drawing's pictures go to an assistant (they leave the
+    /// computer). For this drawing, until it is closed.
+    pub shared: bool,
+    /// The picture the user asked an assistant to trace, until the assistant answers.
+    pub asked: Option<UnderlayId>,
+}
+
+/// Where a placed picture lies: between its own pixels (x right, y up from its lower-left
+/// corner, as `drift-trace` has them) and the sketch.
+#[derive(Clone, Debug)]
+pub struct PicturePlace {
+    underlay: drift_core::Underlay,
+    /// The lower-left corner and a pixel's step right and up, in the underlay's own
+    /// coordinates.
+    corner: DVec2,
+    across: DVec2,
+    up: DVec2,
+    /// The picture's size in pixels.
+    pub pixels: [u32; 2],
+}
+
+/// `shape` as `to` (a move, turn, even scale or flip of the plane, scaling lengths by
+/// `scale`) takes it.
+pub fn mapped(shape: &Shape, to: impl Fn(DVec2) -> DVec2, scale: f64) -> Shape {
+    let o = to(DVec2::ZERO);
+    let flipped = (to(DVec2::X) - o).perp_dot(to(DVec2::Y) - o) < 0.0;
+    let turn =
+        |center: DVec2, angle: f64| (to(center + DVec2::from_angle(angle)) - to(center)).to_angle();
+    match *shape {
+        Shape::Line { a, b } => Shape::Line { a: to(a), b: to(b) },
+        Shape::Circle { center, radius } => Shape::Circle {
+            center: to(center),
+            radius: radius * scale,
+        },
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => Shape::Arc {
+            center: to(center),
+            radius: radius * scale,
+            // (Flipped, it runs the other way: from what was its end.)
+            start: turn(center, if flipped { start + sweep } else { start }),
+            sweep,
+        },
+        Shape::Bezier { p } => Shape::Bezier { p: p.map(to) },
+        other => other,
+    }
+}
+
+impl PicturePlace {
+    /// How long a pixel's side is in the sketch.
+    pub fn pixel(&self) -> f64 {
+        self.across.length() * self.underlay.scale
+    }
+
+    /// A point of the picture's pixels, in the sketch.
+    pub fn to_world(&self, p: DVec2) -> DVec2 {
+        (self.underlay).to_world(self.corner + self.across * p.x + self.up * p.y)
+    }
+
+    /// A point of the sketch, in the picture's pixels.
+    pub fn to_pixels(&self, p: DVec2) -> DVec2 {
+        let local = self.underlay.to_local(p) - self.corner;
+        DVec2::new(
+            local.dot(self.across) / self.across.length_squared(),
+            local.dot(self.up) / self.up.length_squared(),
+        )
+    }
+
+    /// Whether the picture shows at a point of its pixels (its crop hides the rest).
+    pub fn shows(&self, p: DVec2) -> bool {
+        self.underlay.crop.is_none_or(|[a, b]| {
+            let q = self.corner + self.across * p.x + self.up * p.y;
+            q.cmpge(a.min(b)).all() && q.cmple(a.max(b)).all()
+        })
+    }
+
+    /// Curves in the picture's pixels, put in the sketch; what the picture's crop hides is
+    /// left out.
+    pub fn place(&self, shapes: &[Shape]) -> Vec<Shape> {
+        let u = &self.underlay;
+        let scale = self.pixel();
         let window = u.crop.map(|[a, b]| (a.min(b), a.max(b)));
         let shown = |shape: &Shape| {
             window.is_none_or(|(min, max)| {
@@ -59,37 +140,171 @@ impl TraceJob {
                 })
             })
         };
-        traced
-            .into_iter()
-            .map(|shape| match shape {
-                Shape::Line { a, b } => Shape::Line { a: to(a), b: to(b) },
-                Shape::Circle { center, radius } => Shape::Circle {
-                    center: to(center),
-                    radius: radius * scale,
-                },
-                Shape::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } => Shape::Arc {
-                    center: to(center),
-                    radius: radius * scale,
-                    // (Flipped, it runs the other way: from what was its end.)
-                    start: turn(if flipped { start + sweep } else { start }),
-                    sweep,
-                },
-                Shape::Bezier { p } => Shape::Bezier { p: p.map(to) },
-                other => other,
-            })
+        shapes
+            .iter()
+            .map(|shape| mapped(shape, |p| self.to_world(p), scale))
             .filter(shown)
+            .collect()
+    }
+
+    /// Curves of the sketch, in the picture's pixels.
+    pub fn in_pixels(&self, shapes: &[Shape]) -> Vec<Shape> {
+        let scale = 1.0 / self.pixel();
+        shapes
+            .iter()
+            .map(|shape| mapped(shape, |p| self.to_pixels(p), scale))
             .collect()
     }
 }
 
+/// A picture ready to be traced: its pixels, where it lies and how. Made on the drawing's
+/// thread ([`Editor::trace_job`]) and run on any (it holds nothing of the drawing but
+/// shared pixels), so that tracing a big picture doesn't hold the app up.
+pub struct TraceJob {
+    place: PicturePlace,
+    image: drift_core::UnderlayImage,
+    options: TraceOptions,
+}
+
+impl TraceJob {
+    /// Trace it: the curves of its strokes, in the sketch, where the picture lies (moved,
+    /// turned and scaled as it is; what its crop hides left out).
+    pub fn run(&self) -> Vec<Shape> {
+        let image = &self.image;
+        let luma = drift_trace::luma_of_rgba(&image.rgba);
+        let traced = drift_trace::trace(
+            drift_trace::Image {
+                width: image.width,
+                height: image.height,
+                luma: &luma,
+            },
+            &self.options,
+        );
+        self.place.place(&traced)
+    }
+}
+
+/// What an assistant asks of a trace it was shown ([`Editor::edit_trace`]): which curves,
+/// by their place in the preview, never where a curve is to go.
+#[derive(Clone, Debug, Default)]
+pub struct TraceEdit {
+    pub delete: Vec<usize>,
+    /// Only these stay.
+    pub keep_only: Option<Vec<usize>>,
+    /// Sets of curves to make one of.
+    pub join: Vec<Vec<usize>>,
+    /// Pairs to make mirror images of each other (the second becomes the first's image)
+    /// about a line through two points of the sketch.
+    pub symmetric: Vec<([DVec2; 2], Vec<(usize, usize)>)>,
+}
+
+/// What an edit of a trace did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TraceEdited {
+    pub deleted: usize,
+    /// For each set joined, how many curves it is now (one, for lines in a row).
+    pub joined: Vec<usize>,
+    pub mirrored: usize,
+}
+
+fn ends(shape: &Shape) -> Option<[DVec2; 2]> {
+    match *shape {
+        Shape::Line { a, b } => Some([a, b]),
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => Some([
+            center + DVec2::from_angle(start) * radius,
+            center + DVec2::from_angle(start + sweep) * radius,
+        ]),
+        Shape::Bezier { p } => Some([p[0], p[3]]),
+        _ => None,
+    }
+}
+
+/// Move end `which` (0 or 1) of a line or pen curve to `to` (a pen curve's handle goes
+/// with it). An arc's ends stay: others are brought to it.
+fn move_end(shape: &mut Shape, which: usize, to: DVec2) {
+    match shape {
+        Shape::Line { a, b } => *[a, b][which] = to,
+        Shape::Bezier { p } => {
+            let (end, handle) = if which == 0 { (0, 1) } else { (3, 2) };
+            p[handle] += to - p[end];
+            p[end] = to;
+        }
+        _ => {}
+    }
+}
+
+/// Make one of a set of curves. Lines in a row (their ends within `near` of one line)
+/// become one line, end to end; anything else has its ends that nearly meet (within the
+/// set's own gaps) made to meet, so that it is one run once kept.
+fn joined(set: &[Shape], near: f64) -> Result<Vec<Shape>, String> {
+    let all: Option<Vec<[DVec2; 2]>> = set.iter().map(ends).collect();
+    let Some(all) = all else {
+        return Err("a circle has no ends to join".into());
+    };
+    if set.iter().all(|s| matches!(s, Shape::Line { .. })) {
+        // The two ends furthest apart, and every other end near the line between them.
+        let points: Vec<DVec2> = all.iter().flatten().copied().collect();
+        let mut far = (points[0], points[0]);
+        for a in &points {
+            for b in &points {
+                if a.distance(*b) > far.0.distance(far.1) {
+                    far = (*a, *b);
+                }
+            }
+        }
+        let along = (far.1 - far.0).normalize_or_zero();
+        if along != DVec2::ZERO
+            && (points.iter()).all(|p| (*p - far.0).perp_dot(along).abs() <= near)
+        {
+            return Ok(vec![Shape::Line { a: far.0, b: far.1 }]);
+        }
+    }
+    // Each end, with the nearest end of another curve of the set: the two meet half way (or
+    // at the arc's end, which can't move), each end used once, nearest pairs first.
+    let mut out = set.to_vec();
+    let mut pairs = Vec::new();
+    for i in 0..set.len() {
+        for j in i + 1..set.len() {
+            for (wi, p) in all[i].iter().enumerate() {
+                for (wj, q) in all[j].iter().enumerate() {
+                    pairs.push((p.distance(*q), (i, wi), (j, wj)));
+                }
+            }
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut used = std::collections::BTreeSet::new();
+    let mut met = 0;
+    for (_, a, b) in pairs {
+        // (A run of n curves has n - 1 joints, or n if it closes: no more are made.)
+        if met + 1 >= set.len().max(2) || used.contains(&a) || used.contains(&b) {
+            continue;
+        }
+        let (p, q) = (all[a.0][a.1], all[b.0][b.1]);
+        let arc = |i: usize| matches!(set[i], Shape::Arc { .. });
+        let at = match (arc(a.0), arc(b.0)) {
+            (true, true) => continue,
+            (true, false) => p,
+            (false, true) => q,
+            (false, false) => (p + q) / 2.0,
+        };
+        move_end(&mut out[a.0], a.1, at);
+        move_end(&mut out[b.0], b.1, at);
+        used.insert(a);
+        used.insert(b);
+        met += 1;
+    }
+    Ok(out)
+}
+
 impl Editor {
-    /// Get a picture ready to trace (its first picture), or say why it can't be.
-    pub fn trace_job(&self, id: UnderlayId, options: &TraceOptions) -> Result<TraceJob, String> {
+    /// Where placed picture `id` (its first picture) lies, or why it can't be traced.
+    pub fn picture_place(&self, id: UnderlayId) -> Result<PicturePlace, String> {
         let u = self.doc.underlay(id).ok_or("That picture is gone")?;
         let image = u.images.first().ok_or("There is no picture to trace")?;
         let (w, h) = (f64::from(image.width), f64::from(image.height));
@@ -100,9 +315,22 @@ impl Editor {
         if !square || across.length() < 1e-12 {
             return Err("The picture is stretched or skewed: it can't be traced".into());
         }
-        Ok(TraceJob {
+        Ok(PicturePlace {
             underlay: u.clone(),
-            image: image.clone(),
+            corner: image.at + image.down,
+            across,
+            up: -down,
+            pixels: [image.width, image.height],
+        })
+    }
+
+    /// Get a picture ready to trace (its first picture), or say why it can't be.
+    pub fn trace_job(&self, id: UnderlayId, options: &TraceOptions) -> Result<TraceJob, String> {
+        let place = self.picture_place(id)?;
+        let image = (self.doc.underlay(id)).and_then(|u| u.images.first().cloned());
+        Ok(TraceJob {
+            place,
+            image: image.ok_or("There is no picture to trace")?,
             options: *options,
         })
     }
@@ -114,6 +342,122 @@ impl Editor {
         options: &TraceOptions,
     ) -> Result<Vec<Shape>, String> {
         Ok(self.trace_job(id, options)?.run())
+    }
+
+    /// Show `shapes` (in the sketch) as the trace of picture `id` being looked at, the
+    /// picture picked so that its Inspector shows it.
+    pub fn show_trace(&mut self, id: UnderlayId, shapes: Vec<Shape>, origin: TraceOrigin) {
+        self.tracing.preview = Some(TracePreview {
+            picture: id,
+            shapes,
+            origin,
+        });
+        self.selection.clear();
+        self.selected_instances.clear();
+        self.selected_underlay = Some(id);
+    }
+
+    /// Edit the trace being looked at as an assistant asks: all of it or, if any of it
+    /// can't be done (a curve that isn't there, a pair that aren't mirror images), none.
+    pub fn edit_trace(&mut self, edit: &TraceEdit) -> Result<TraceEdited, String> {
+        let preview = (self.tracing.preview.as_ref()).ok_or("There is no trace to edit")?;
+        let near = 3.0 * self.picture_place(preview.picture)?.pixel();
+        let mut shapes: Vec<Option<Shape>> = preview.shapes.iter().copied().map(Some).collect();
+        let n = shapes.len();
+        let known = |i: usize| -> Result<usize, String> {
+            if i < n {
+                Ok(i)
+            } else {
+                Err(format!(
+                    "there is no curve {} in the trace (it has {n})",
+                    i + 1
+                ))
+            }
+        };
+        let mut done = TraceEdited::default();
+        // Mirror images first (of the curves as they are), then joins, then what goes.
+        for (line, pairs) in &edit.symmetric {
+            let along = (line[1] - line[0]).normalize_or_zero();
+            if along == DVec2::ZERO {
+                return Err("the mirror line needs two different points".into());
+            }
+            let mirror = |p: DVec2| {
+                let d = p - line[0];
+                line[0] + along * d.dot(along) * 2.0 - d
+            };
+            for &(a, b) in pairs {
+                let (a, b) = (known(a)?, known(b)?);
+                let (Some(from), Some(was)) = (shapes[a], shapes[b]) else {
+                    continue;
+                };
+                let image = mapped(&from, mirror, 1.0);
+                // (Mirror images already, nearly: their ends, or centres, lie together.)
+                let size = from.bounds();
+                let slack = (0.2 * (size.max - size.min).length()).max(2.0 * near);
+                let together = match (ends(&image), ends(&was)) {
+                    (Some([p, q]), Some([r, t])) => {
+                        (p.distance(r).max(q.distance(t))).min(p.distance(t).max(q.distance(r)))
+                    }
+                    (None, None) => image.bounds().center().distance(was.bounds().center()),
+                    _ => f64::INFINITY,
+                };
+                if a == b || together > slack {
+                    return Err(format!(
+                        "curves {} and {} aren't mirror images of each other about that line",
+                        a + 1,
+                        b + 1
+                    ));
+                }
+                shapes[b] = Some(image);
+                done.mirrored += 1;
+            }
+        }
+        for set in &edit.join {
+            let ids: Vec<usize> = set.iter().map(|i| known(*i)).collect::<Result<_, _>>()?;
+            let unique: std::collections::BTreeSet<usize> = ids.iter().copied().collect();
+            if unique.len() < 2 || unique.len() != ids.len() {
+                return Err("a join takes two or more different curves".into());
+            }
+            let Some(of) = ids
+                .iter()
+                .map(|i| shapes[*i])
+                .collect::<Option<Vec<Shape>>>()
+            else {
+                return Err("a curve can be joined once".into());
+            };
+            let made = joined(&of, near)?;
+            done.joined.push(made.len());
+            if made.len() == of.len() {
+                for (i, shape) in ids.iter().zip(made) {
+                    shapes[*i] = Some(shape);
+                }
+            } else {
+                // (One line of several: where the first was; the rest go.)
+                for i in &ids {
+                    shapes[*i] = None;
+                }
+                shapes[ids[0]] = made.first().copied();
+            }
+        }
+        let before = shapes.iter().flatten().count();
+        for i in &edit.delete {
+            shapes[known(*i)?] = None;
+        }
+        if let Some(only) = &edit.keep_only {
+            let keep: std::collections::BTreeSet<usize> =
+                only.iter().map(|i| known(*i)).collect::<Result<_, _>>()?;
+            for (i, shape) in shapes.iter_mut().enumerate() {
+                if !keep.contains(&i) {
+                    *shape = None;
+                }
+            }
+        }
+        done.deleted = before - shapes.iter().flatten().count();
+        if let Some(preview) = &mut self.tracing.preview {
+            preview.shapes = shapes.into_iter().flatten().collect();
+            preview.origin = TraceOrigin::Reviewed;
+        }
+        Ok(done)
     }
 
     /// Keep a trace: its curves on the current layer, as a group called `name`, picked (to

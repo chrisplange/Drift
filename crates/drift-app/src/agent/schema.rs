@@ -20,6 +20,11 @@ driving dimensions. These tools create and edit one Drift drawing at a time.
 
 Working live in Drift, an answer may carry `ai_assist`: the user pressed AI Assist there after a clean-up (Simplify, Reduce to outline) whose result they don't want. It says what was run, with what settings, what it did, and which curves it was of (`ids`, or their number and `bounds`). Act on it before anything else: `render` that area, tell the user what you see, and improve it with these tools (`simplify` with other settings, or editing curves directly), asking what they want different if they haven't said.
 
+An answer may also carry `pending`: \"trace image u3\": the user pressed Trace on that placed \
+picture in Drift and asked for your help. Use trace_image (its description says how): review \
+Drift's trace of a line drawing or scan and apply what to delete, join or mirror; for a photo, \
+get it and put line work back. The result is a preview the user keeps or not.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
@@ -1005,6 +1010,31 @@ delete {sheet, ids}.",
                     "picture": { "type": "boolean", "description": "Return the before-and-after picture (default true)" }
                 }),
                 &[],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "trace_image",
+            description: "Help trace a picture placed on the drawing (a PNG or JPEG: a line drawing, a scan, a photo) into line work. Drift traces exactly but can't tell an object's edge from a dimension line or lettering; you can. So for a line drawing or a scan, be the editor of Drift's trace: `review` returns one image (left: the picture; right: Drift's trace over the picture faded, each curve with its id) and the curves as a list (id, kind, ends, length, in that image's left-hand pixels: x right, y down); answer with `apply`: ids to `delete` (lettering, dimension and leader lines, a watermark, a shadow's edge), or `keep_only` the ids that are the object; `join` sets of ids that are one edge the trace broke (lines in a row become one line; others have their ends made to meet); `symmetric` pairs of ids to make exact mirror images about a `line` you give (two points, with the `size` review returned). You never give a curve's coordinates: Drift does each with its own geometry. Ids are renumbered by every apply, which returns the new `curves`. An id that isn't there, or a pair that aren't mirror images, refuses the whole call and changes nothing. For a photo, where there are no lines to trace: `get` returns the picture as a PNG (no longer than `longest` pixels) with its `size`; `put` hands back either `lines_png` (base64 of a clean black-on-white line image of it, same proportions, which Drift traces in full) or `paths` (SVG path data, M L H V C S Q T Z, in the pixels of the `size` you were given: only tidied, and shown to the user as a redraw whose proportions are approximate); then `review` what came. Whatever comes is shown over the picture in Drift as a preview for the user to keep or not: working live you can't keep it (`keep`, as a group or a block, is for a drawing you opened yourself). Working live, the picture is only given once the user has allowed it for that drawing (they pick the picture, press Trace… and Ask the assistant); when they have asked, every answer carries `pending`: \"trace image u3\" until you put or apply for it. `picture` is the picture's id (u3); left out, it is the one asked about, or the only one.",
+            schema: object(
+                json!({
+                    "action": { "type": "string", "enum": ["get", "put", "review", "apply", "keep"] },
+                    "picture": { "type": "string", "description": "The placed picture's id, like \"u3\" (default: the one the user asked about, or the only one)" },
+                    "longest": { "type": "integer", "description": "get, review: the most pixels along the picture's longer side (default 1024, at most 2048)" },
+                    "lines_png": { "type": "string", "description": "put: a line image of the picture as a base64 PNG (or JPEG), black lines on white, of the picture's proportions" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "put: SVG path data, in the pixels of `size` (x right, y down)" },
+                    "size": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "The [width, height] in pixels that `paths` and a `symmetric` line are in: the `size` get or review returned" },
+                    "delete": { "type": "array", "items": { "type": "integer" }, "description": "apply: curve ids to remove" },
+                    "keep_only": { "type": "array", "items": { "type": "integer" }, "description": "apply: the only curve ids to stay" },
+                    "join": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } }, "description": "apply: sets of curve ids to make one of" },
+                    "symmetric": { "type": "array", "items": { "type": "object", "properties": {
+                        "line": { "type": "array", "items": coord(), "minItems": 2, "maxItems": 2, "description": "Two points of the mirror line, in the pixels of `size`" },
+                        "pairs": { "type": "array", "items": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }, "description": "Pairs of curve ids: the second becomes the first's mirror image" }
+                    }, "required": ["line", "pairs"] }, "description": "apply: pairs of curves to make exact mirror images" },
+                    "as": { "type": "string", "enum": ["group", "block"], "description": "keep: as a group of curves (default) or a block with one copy" },
+                    "name": { "type": "string", "description": "keep: the group's or block's name (default: the picture's)" }
+                }),
+                &["action"],
             ),
             read_only: false,
         },

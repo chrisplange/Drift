@@ -40,6 +40,7 @@ mod sheets;
 mod simplify;
 pub(crate) mod sketch;
 mod text;
+mod trace;
 mod walls;
 
 use std::path::PathBuf;
@@ -288,7 +289,7 @@ impl Session {
         if name == "run_script" {
             return script::call(self, args);
         }
-        match self.dispatch(name, args, &mut image) {
+        let mut out = match self.dispatch(name, args, &mut image) {
             Ok(json) => ToolOutput {
                 json,
                 image,
@@ -299,7 +300,20 @@ impl Session {
                 image: None,
                 is_error: true,
             },
+        };
+        // The user asked an assistant to trace a picture (#983): every answer says so until
+        // one answers it (trace_image put or apply), or the picture goes.
+        let tracing = &mut self.editor.tracing;
+        if tracing
+            .asked
+            .is_some_and(|id| self.editor.doc.underlay(id).is_none())
+        {
+            tracing.asked = None;
         }
+        if let (Some(id), Some(json)) = (tracing.asked, out.json.as_object_mut()) {
+            json.insert("pending".into(), json!(format!("trace image {id}")));
+        }
+        out
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
@@ -374,6 +388,7 @@ impl Session {
             "sheet_dimensions" => self.step(&step(sheets::dims_label(a)), |s| {
                 sheets::sheet_dimensions(s, a)
             }),
+            "trace_image" => self.step(&step(trace::label(a)), |s| trace::trace_image(s, a, image)),
             "import_file" => self.step(&step("import"), |s| files::import(s, a, image)),
             "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a, image)),
             "batch" => self.step(&step("batch"), |s| {
@@ -681,3 +696,6 @@ mod notes_tests;
 
 #[cfg(test)]
 mod annotations_tests;
+
+#[cfg(test)]
+mod trace_tests;

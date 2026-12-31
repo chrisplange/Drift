@@ -740,3 +740,27 @@ fn pictures_to_look_at() {
         std::fs::write(path.with_extension("svg"), svg).unwrap();
     }
 }
+
+/// A redraw is tidied as a trace is: ends that nearly meet do, a line nearly level is level.
+#[test]
+fn a_redraw_is_tidied() {
+    let p = DVec2::new;
+    let drawn = [
+        Shape::Line {
+            a: p(10.0, 10.0),
+            b: p(110.0, 11.0),
+        },
+        Shape::Line {
+            a: p(111.0, 12.0),
+            b: p(110.5, 80.0),
+        },
+    ];
+    let tidy = crate::regularize(&drawn, &Options::default());
+    assert_eq!(tidy.len(), 2);
+    let (Shape::Line { a, b }, Shape::Line { a: c, b: d }) = (tidy[0], tidy[1]) else {
+        panic!("{tidy:?}");
+    };
+    assert!((a.y - b.y).abs() < 1e-9, "level: {a} {b}");
+    assert!((c.x - d.x).abs() < 1e-9, "plumb: {c} {d}");
+    assert!(b.distance(c) < 1e-9, "they meet: {b} {c}");
+}

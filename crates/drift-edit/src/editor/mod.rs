@@ -476,6 +476,8 @@ pub struct Editor {
     pub(crate) fill_kind_cache: std::cell::RefCell<Option<crate::fills::FillKindFound>>,
     /// The underlay picked in the Layers tab (calibrate and move act on it).
     pub selected_underlay: Option<drift_core::UnderlayId>,
+    /// The trace being looked at, and what the AI link may do with pictures (#982, #983).
+    pub tracing: crate::trace::Tracing,
     /// What the last SVG or PDF import brought in, to calibrate its scale.
     pub last_import: Option<crate::underlays::Imported>,
     pub(crate) underlay_cache: crate::underlays::UnderlayCache,

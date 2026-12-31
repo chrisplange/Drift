@@ -158,6 +158,7 @@ fn lists_its_tools() {
         "analyze",
         "import_file",
         "simplify",
+        "trace_image",
         "blocks",
         "batch",
         "run_script",

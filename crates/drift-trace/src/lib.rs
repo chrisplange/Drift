@@ -154,6 +154,69 @@ pub fn trace(image: Image<'_>, options: &Options) -> Vec<Shape> {
     drawing.shapes()
 }
 
+/// Tidy curves that were drawn, not traced (an assistant's redraw of a picture, say): ends
+/// that nearly meet are made to, and then what a trace gets: lines nearly level or plumb
+/// made so, lines in a row made one, arcs of nearly one radius given it. In the same pixels
+/// as [`trace`], whose `smoothness` is how near "nearly" is. Lines and pen curves are tidied;
+/// anything else is passed through as it is.
+pub fn regularize(shapes: &[Shape], options: &Options) -> Vec<Shape> {
+    let near = options.smoothness.clamp(0.25, 50.0) * 2.0;
+    let mut drawing = fit::Drawing::default();
+    let node = |p: DVec2, nodes: &mut Vec<DVec2>| -> usize {
+        match nodes.iter().position(|q| q.distance(p) <= near) {
+            Some(i) => i,
+            None => {
+                nodes.push(p);
+                nodes.len() - 1
+            }
+        }
+    };
+    let mut passed = Vec::new();
+    for shape in shapes {
+        let seg = match *shape {
+            Shape::Line { a, b } => {
+                let (ia, ib) = (node(a, &mut drawing.nodes), node(b, &mut drawing.nodes));
+                (ia != ib).then_some(fit::Seg::Line {
+                    a: ia,
+                    b: ib,
+                    middle: (a + b) / 2.0,
+                    weight: a.distance(b).max(1.0),
+                })
+            }
+            Shape::Bezier { p } => {
+                let (ia, ib) = (
+                    node(p[0], &mut drawing.nodes),
+                    node(p[3], &mut drawing.nodes),
+                );
+                // (The handles go with the ends, as far as those moved to meet others.)
+                let (c1, c2) = (
+                    p[1] + drawing.nodes[ia] - p[0],
+                    p[2] + drawing.nodes[ib] - p[3],
+                );
+                Some(fit::Seg::Bezier {
+                    a: ia,
+                    b: ib,
+                    c1,
+                    c2,
+                })
+            }
+            other => {
+                passed.push(other);
+                None
+            }
+        };
+        if let Some(seg) = seg {
+            let at = drawing.segs.len();
+            drawing.segs.push(seg);
+            drawing.seg_ranges.push(at..at + 1);
+        }
+    }
+    tidy::tidy(&mut drawing, options);
+    let mut out = drawing.shapes();
+    out.extend(passed);
+    out
+}
+
 /// A picture `times` as big each way, each new pixel between the old ones' middles as the
 /// tones there run (bilinear).
 fn enlarge(image: Image<'_>, times: usize) -> Vec<u8> {

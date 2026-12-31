@@ -3315,3 +3315,46 @@ fn the_area_between_nested_ellipses_in_concentric_circles_has_the_inner_one_as_a
     assert!(!fill.contains(c));
     assert!((fill.area / want - 1.0).abs() < 0.01, "{}", fill.area);
 }
+
+/// A panel beside a new area whose fourth side is the panel's own: two lines end to end on
+/// another layer, where a rail ends too. Three new lines close it, and it can be filled. In a
+/// drawing that finds each layer's areas on their own they don't, and the refusal says which
+/// layers it is split between.
+#[test]
+fn an_area_closed_by_lines_on_two_layers_fills_or_says_why_not() {
+    let mut ed = Editor::default();
+    let (left, right) = (15811.4, 16195.575);
+    ed.doc.begin();
+    let existing = ed.doc.add_layer(drift_core::Layer::new("Existing"));
+    let at = |ed: &mut Editor, x: f64, y: f64| ed.doc.add_point(v(x, y));
+    let low = at(&mut ed, left, 0.0);
+    let mid = at(&mut ed, left, 2533.65);
+    let high = at(&mut ed, left, 2552.7);
+    let far = at(&mut ed, 15000.0, 2533.65);
+    let old =
+        [(low, mid), (mid, high), (mid, far)].map(|(a, b)| ed.doc.add_line(a, b).expect("a line"));
+    for id in old {
+        ed.doc.set_entity_layer(id, existing).expect("a layer");
+    }
+    let (top, bottom) = (at(&mut ed, right, 2552.7), at(&mut ed, right, 0.0));
+    for (a, b) in [(high, top), (top, bottom), (bottom, low)] {
+        ed.doc.add_line(a, b).expect("a line");
+    }
+    ed.commit("Panel");
+    let inside = v(16000.0, 1000.0);
+    ed.change_rules(|r| r.regions_by_layer = true);
+    let why = ed.add_fill_at(inside).expect_err("not closed on one layer");
+    assert!(
+        why.contains("different layers") && why.contains("Existing"),
+        "{why}"
+    );
+    // (Where nothing is closed on any layers, it says only that.)
+    let why = ed.add_fill_at(v(0.0, 0.0)).expect_err("nothing there");
+    assert_eq!(why, "Click inside a closed area to fill it");
+    ed.change_rules(|r| r.regions_by_layer = false);
+    let id = ed
+        .add_fill_at(inside)
+        .expect("closed by both layers' lines");
+    let (area, _) = found(&mut ed, id);
+    assert!(close(area, (right - left) * 2552.7), "{area}");
+}

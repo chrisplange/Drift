@@ -2165,6 +2165,13 @@ fn keep_whole(row: &mut Option<usize>, clip: Option<Bounds>, d: &mut Drawing) {
     }
 }
 
+/// Have the drawing's own font and its notes' at hand, for measuring its notes and dimensions
+/// as they print.
+pub(crate) fn fonts_known(ed: &Editor) {
+    drift_draft::font::set_drawing_font(ed.drawing_font());
+    note_fonts_known(ed);
+}
+
 /// Have the fonts notes have of their own at hand, bold ones too.
 fn note_fonts_known(ed: &Editor) {
     for font in ed.doc.note_fonts() {

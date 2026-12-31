@@ -5,10 +5,12 @@ use drift_core::{
     AnnotationRef, Bounds, DVec2, Document, PaperSize, PaperSymbol, PlacedView, Sheet,
     SheetAnnotation, SheetId, View, ViewId, ViewThing, Viewport,
 };
+use drift_edit::editor::Editor;
 use serde_json::{Value, json};
 
 use super::args::{self, AnyId};
 use super::{Res, Session};
+use crate::app::sheets_ui::{ViewGrip, dragged_view};
 
 fn view_name(id: ViewId) -> String {
     format!("v{}", id.0)
@@ -130,14 +132,7 @@ fn imperial(doc: &Document) -> bool {
     !doc.units().length.is_metric()
 }
 
-fn bounds_json(b: Bounds) -> Value {
-    json!([
-        args::num(b.min.x),
-        args::num(b.min.y),
-        args::num(b.max.x),
-        args::num(b.max.y)
-    ])
-}
+pub(super) use super::laid::box_json as bounds_json;
 
 /// What a view shows, as `shows` names it.
 const SHOWS: [&str; 6] = [
@@ -283,8 +278,29 @@ pub(super) fn views(s: &mut Session, a: &Value) -> Res {
             let id = ed.doc.add_view(view);
             ed.commit("View");
             let doc = &ed.doc;
+            if doc.view(id).is_none() {
+                return Err("the view wasn't made".into());
+            }
+            let mut out = json!({});
+            // On a sheet too, in the same step.
+            if let Some(place) = a.get("place").filter(|v| !v.is_null()) {
+                if !place.is_object() {
+                    return Err(
+                        "`place` is an object, like {\"sheet\": \"s1\", \"right_of\": \"v2\"}"
+                            .into(),
+                    );
+                }
+                let on = sheet(&ed.doc, need(place, "sheet", "place")?)
+                    .map_err(|e| format!("`place`: {e}"))?;
+                let placed = place_view(ed, on, id, place).map_err(|e| format!("`place`: {e}"))?;
+                out["placed"] = placed;
+                let sh = ed.doc.sheet(on).ok_or("no such sheet")?;
+                out["placed"]["sheet"] = describe_sheet(&ed.doc, on, sh);
+            }
+            let doc = &ed.doc;
             let v = doc.view(id).ok_or("the view wasn't made")?;
-            Ok(json!({ "view": describe_view(doc, id, v) }))
+            out["view"] = describe_view(doc, id, v);
+            Ok(out)
         }
         "update" => {
             let id = view(&ed.doc, need(a, "view", op)?)?;
@@ -392,6 +408,7 @@ fn describe_sheet(doc: &Document, id: SheetId, sh: &Sheet) -> Value {
         },
         "views": placed.iter().enumerate().map(|(i, p)| describe_placed(doc, i, p)).collect::<Vec<_>>(),
         "sheet_dimensions": dims,
+        "notes": super::notes::count(sh),
         "annotations": sh.annotations.len(),
     })
 }
@@ -524,9 +541,180 @@ fn shift_port(sh: &mut Sheet, index: usize, by: DVec2) {
     }
 }
 
+/// Where the top of a placed view's title is, or would be: so far under its frame.
+fn title_height(v: &PlacedView) -> f64 {
+    v.frame.bounds().min.y + v.caption.offset.y
+}
+
+/// Put the titles of viewports `index` and `other` of sheet `id` at one height without moving
+/// either drawing: the crop of the one whose title is higher is taken further down. (Never the
+/// other's cut shorter: that could cut off what it shows.) Inside an open transaction. What
+/// was changed, if anything was.
+fn level_titles(
+    doc: &mut Document,
+    id: SheetId,
+    index: usize,
+    other: usize,
+) -> Result<Option<Value>, String> {
+    let sh = doc.sheet(id).ok_or("no such sheet")?;
+    let placed = doc.placed_views(sh);
+    let (Some(mine), Some(theirs)) = (placed.get(index), placed.get(other)) else {
+        return Err("the sheet's views can't be read".into());
+    };
+    let by = title_height(theirs) - title_height(mine);
+    if by.abs() < 1e-9 {
+        return Ok(None);
+    }
+    let (which, view) = if by < 0.0 {
+        (index, mine)
+    } else {
+        (other, theirs)
+    };
+    if view.is_round() {
+        return Err(format!(
+            "\"{}\" is a round detail, whose crop can't be made longer at the bottom alone: \
+             leave `titles` out",
+            view.name
+        ));
+    }
+    unlocked(sh, which)?;
+    let longer = dragged_view(view, ViewGrip::Resize(0, -1), DVec2::new(0.0, -by.abs()));
+    let said = json!({
+        "view": view_name(view.id),
+        "name": view.name,
+        "region": bounds_json(longer.crop()),
+        "note": "its crop was made longer at the bottom, so that the two titles are at one height with the drawings level: check that nothing unwanted came into it",
+    });
+    doc.set_placed_view(id, which, &longer);
+    Ok(Some(said))
+}
+
+/// What to say of placed view `index` of a sheet when it reaches past the drawing area.
+fn past_area(sh: &Sheet, placed: &[PlacedView], index: usize) -> Option<String> {
+    let frame = placed.get(index)?.frame.bounds();
+    let area = drift_draft::sheet::view_area(sh);
+    let out = frame.min.x < area.min.x
+        || frame.min.y < area.min.y
+        || frame.max.x > area.max.x
+        || frame.max.y > area.max.y;
+    out.then(|| {
+        format!(
+            "its frame ({:.0} × {:.0} mm on paper) reaches past the sheet's drawing area: a \
+             smaller scale (views update), a smaller region or a larger paper would fit it",
+            frame.size().x,
+            frame.size().y
+        )
+    })
+}
+
+/// The room left between a view and the one it is put beside (paper mm).
+const BESIDE: f64 = 20.0;
+
+/// Put view `v` on sheet `id` as a call asks: at `at`, beside a view that is there, or in a
+/// free spot. One change. Its index, and what there is to say about it.
+fn place_view(ed: &mut Editor, id: SheetId, v: ViewId, a: &Value) -> Result<Value, String> {
+    let mut sh = ed.doc.sheet(id).cloned().ok_or("no such sheet")?;
+    let size = (ed.doc.view(v)).map_or(DVec2::ZERO, View::paper_size);
+    let placed = ed.doc.placed_views(&sh);
+    // Beside which, on which side.
+    let mut beside = None;
+    for (key, way) in [
+        ("right_of", DVec2::X),
+        ("left_of", DVec2::NEG_X),
+        ("above", DVec2::Y),
+        ("below", DVec2::NEG_Y),
+    ] {
+        if a.get(key).is_none_or(Value::is_null) {
+            continue;
+        }
+        if beside.is_some() || a.get("at").is_some_and(|v| !v.is_null()) {
+            return Err("give one of `at`, `right_of`, `left_of`, `above` and `below`".into());
+        }
+        // (By its index too, where the same view is there twice.)
+        let by = match a.get(key) {
+            Some(n @ Value::Number(_)) => json!({ "index": n }),
+            which => json!({ "view": which }),
+        };
+        beside = Some((port_of(&ed.doc, &sh, &by, "view", "index")?, way));
+    }
+    let points = ["model_point", "to_model_point"]
+        .iter()
+        .any(|k| a.get(k).is_some_and(|v| !v.is_null()));
+    let line_up = args::opt_bool(a, "line_up")?.unwrap_or(points);
+    let gap = args::opt_f64(a, "gap")?;
+    if beside.is_none() && (line_up || gap.is_some()) {
+        return Err(
+            "`line_up`, `model_point`, `to_model_point` and `gap` go with `right_of`, \
+             `left_of`, `above` or `below`"
+                .into(),
+        );
+    }
+    let at = match (beside, args::opt_vec2(a, "at")?) {
+        (Some((other, way)), _) => {
+            let theirs = placed
+                .get(other)
+                .ok_or("the sheet's views can't be read")?
+                .frame
+                .bounds();
+            // Past its edge, with the bottoms (so the titles) or the left edges in line.
+            let away = (theirs.size() + size) * 0.5 + gap.unwrap_or(BESIDE).max(0.0);
+            let mut at = theirs.min + size * 0.5;
+            if way.x != 0.0 {
+                at.x = theirs.center().x + way.x * away.x;
+            } else {
+                at.y = theirs.center().y + way.y * away.y;
+            }
+            at
+        }
+        (None, Some(at)) => at,
+        // (As dropping it from the Views list: a free spot, else beside the others.)
+        (None, None) => {
+            crate::app::sheet_editor::free_spot_on_sheet(&sh, &placed, ed.bounds(), size, None)
+                .unwrap_or_else(|| crate::output::place_frame(&sh, &placed, size))
+        }
+    };
+    let mut port = Viewport::new(v, at);
+    port.title = args::opt_bool(a, "title")?.unwrap_or(true);
+    port.border = args::opt_bool(a, "border")?.unwrap_or(false);
+    sh.viewports.push(port);
+    let index = sh.viewports.len() - 1;
+    let mut out = json!({ "index": index });
+    let mut longer = None;
+    ed.doc.begin();
+    ed.doc.set_sheet(id, sh);
+    if let Some((other, way)) = beside.filter(|_| line_up) {
+        let mut sh = ed.doc.sheet(id).cloned().ok_or("no such sheet")?;
+        let placed = ed.doc.placed_views(&sh);
+        let (Some(mine), Some(theirs)) = (placed.get(index), placed.get(other)) else {
+            return Err("the sheet's views can't be read".into());
+        };
+        let how = if way.x != 0.0 { "level" } else { "plumb" };
+        let by = align_shift(a, how, mine, theirs)?;
+        shift_port(&mut sh, index, by);
+        ed.doc.set_sheet(id, sh);
+        if way.x != 0.0 {
+            longer = level_titles(&mut ed.doc, id, index, other)?;
+        }
+    }
+    ed.commit("Sheet");
+    if let Some(longer) = longer {
+        out["longer"] = longer;
+    }
+    if let Some(sh) = ed.doc.sheet(id)
+        && let Some(note) = past_area(sh, &ed.doc.placed_views(sh), index)
+    {
+        out["note"] = json!(note);
+    }
+    Ok(out)
+}
+
 /// How one view lines up with another.
-fn align_shift(a: &Value, mine: &PlacedView, theirs: &PlacedView) -> Result<DVec2, String> {
-    let how = args::str_(a, "how")?;
+fn align_shift(
+    a: &Value,
+    how: &str,
+    mine: &PlacedView,
+    theirs: &PlacedView,
+) -> Result<DVec2, String> {
     let (m, t) = (mine.frame.bounds(), theirs.frame.bounds());
     // The model points to bring level or in line: given, or the same point of the model.
     let points = || -> Result<(DVec2, DVec2), String> {
@@ -650,42 +838,11 @@ pub(super) fn sheets(s: &mut Session, a: &Value) -> Res {
         }
         "place" => {
             let v = view(&ed.doc, need(a, "view", op)?)?;
-            let size = (ed.doc.view(v)).map_or(DVec2::ZERO, View::paper_size);
-            let placed = ed.doc.placed_views(&sh);
-            let at = match args::opt_vec2(a, "at")? {
-                Some(at) => at,
-                // (As dropping it from the Views list: a free spot, else beside the others.)
-                None => crate::app::sheet_editor::free_spot_on_sheet(
-                    &sh,
-                    &placed,
-                    ed.bounds(),
-                    size,
-                    None,
-                )
-                .unwrap_or_else(|| crate::output::place_frame(&sh, &placed, size)),
-            };
-            let mut port = Viewport::new(v, at);
-            port.title = args::opt_bool(a, "title")?.unwrap_or(true);
-            port.border = args::opt_bool(a, "border")?.unwrap_or(false);
-            sh.viewports.push(port);
-            extra["index"] = json!(sh.viewports.len() - 1);
-            let area = drift_draft::sheet::view_area(&sh);
-            let frame = Bounds {
-                min: at - size / 2.0,
-                max: at + size / 2.0,
-            };
-            if frame.min.x < area.min.x
-                || frame.min.y < area.min.y
-                || frame.max.x > area.max.x
-                || frame.max.y > area.max.y
-            {
-                extra["note"] = json!(format!(
-                    "its frame ({:.0} × {:.0} mm on paper) reaches past the sheet's drawing \
-                     area: a smaller scale (views update), a smaller region or a larger \
-                     paper would fit it",
-                    size.x, size.y
-                ));
-            }
+            let out = place_view(ed, id, v, a)?;
+            let sh = ed.doc.sheet(id).ok_or("no such sheet")?;
+            let mut said = out;
+            said["sheet"] = describe_sheet(&ed.doc, id, sh);
+            return Ok(said);
         }
         "move" => {
             let index = port_of(&ed.doc, &sh, a, "view", "index")?;
@@ -722,10 +879,34 @@ pub(super) fn sheets(s: &mut Session, a: &Value) -> Res {
             let (Some(mine), Some(theirs)) = (placed.get(index), placed.get(other)) else {
                 return Err("the sheet's views can't be read".into());
             };
-            let by = align_shift(a, mine, theirs)?;
+            let how = args::str_(a, "how")?;
+            let by = align_shift(a, how, mine, theirs)?;
             shift_port(&mut sh, index, by);
             extra["index"] = json!(index);
             extra["moved_by"] = args::pt(by);
+            if args::opt_bool(a, "titles")?.unwrap_or(false) {
+                if how != "level" {
+                    return Err(
+                        "`titles` goes with `how`: level, which brings the drawings to one height: \
+                         it brings the titles to one height too"
+                            .into(),
+                    );
+                }
+                ed.doc.begin();
+                ed.doc.set_sheet(id, sh);
+                let longer = level_titles(&mut ed.doc, id, index, other)?;
+                ed.commit("Sheet");
+                let doc = &ed.doc;
+                let sh = doc.sheet(id).ok_or("no such sheet")?;
+                extra["sheet"] = describe_sheet(doc, id, sh);
+                if let Some(longer) = longer {
+                    extra["longer"] = longer;
+                }
+                if let Some(note) = past_area(sh, &doc.placed_views(sh), index) {
+                    extra["note"] = json!(note);
+                }
+                return Ok(extra);
+            }
         }
         "remove" => {
             let index = port_of(&ed.doc, &sh, a, "view", "index")?;

@@ -6,9 +6,11 @@ use drift_core::{
     Sheet, SheetAnnotation, SheetAnnotationId, SheetId, TextAlign,
 };
 use drift_edit::sheet_annotations::{SheetPort, SheetTarget};
+use eframe::egui::Painter;
 use serde_json::{Value, json};
 
 use super::args;
+use super::laid::{self, Edge, New, Size};
 use super::{Res, Session};
 
 fn end_name(end: LeaderEnd) -> &'static str {
@@ -196,7 +198,38 @@ fn leaders(doc: &Document, a: &Value, near: DVec2) -> Result<Option<Vec<Leader>>
     }
 }
 
-fn describe_model(doc: &Document, id: AnnotationId) -> Option<Value> {
+/// Which edge of its text a call names (`edge`).
+fn edge(a: &Value) -> Result<Option<Edge>, String> {
+    args::opt_str(a, "edge")?.map(Edge::parse).transpose()
+}
+
+/// Where the middle of a note's text goes when a call changes it from `was` to `now`: where
+/// `at` puts it (its middle, or `edge` if one is named), else so that the edge its lines are
+/// aligned by (or `edge`) stays where it was, at the height its leader lands at.
+fn place(
+    a: &Value,
+    middle: DVec2,
+    (was, now): (Option<Size>, Option<Size>),
+    align: TextAlign,
+    attach: Option<drift_core::Attach>,
+) -> Result<DVec2, String> {
+    let named = edge(a)?;
+    if let Some(at) = args::opt_vec2(a, "at")? {
+        let to = named
+            .zip(now)
+            .map_or(DVec2::ZERO, |(e, n)| n.edge_from_middle(e));
+        return Ok(at - to);
+    }
+    let hold = named.unwrap_or(Edge::of(align));
+    Ok(match was.zip(now) {
+        Some((was, now)) => {
+            middle + was.hold_from_middle(hold, attach) - now.hold_from_middle(hold, attach)
+        }
+        None => middle,
+    })
+}
+
+fn describe_model(doc: &Document, id: AnnotationId, painter: &Painter) -> Option<Value> {
     let Some(
         a @ Annotation::Note {
             text,
@@ -213,6 +246,9 @@ fn describe_model(doc: &Document, id: AnnotationId) -> Option<Value> {
     o.insert("text".into(), json!(text));
     if let Some(at) = drift_edit::labels::label_world(doc, a) {
         o.insert("at".into(), args::pt(at));
+        if let Some(size) = Size::of_model(painter, doc, id, a) {
+            o.insert("bounds".into(), laid::box_json(size.bounds(at)));
+        }
     }
     let tips: Vec<Value> = (leaders.iter())
         .map(|l| {
@@ -228,14 +264,20 @@ fn describe_model(doc: &Document, id: AnnotationId) -> Option<Value> {
     Some(Value::Object(o))
 }
 
-fn describe_sheet(doc: &Document, sh: &Sheet, id: SheetAnnotationId) -> Option<Value> {
-    let Some(SheetAnnotation::Note {
+fn describe_sheet(
+    doc: &Document,
+    (sheet, sh): (SheetId, &Sheet),
+    id: SheetAnnotationId,
+    painter: &Painter,
+) -> Option<Value> {
+    let a = sh.annotations.get(&id)?;
+    let SheetAnnotation::Note {
         text,
         at,
         leaders,
         style: st,
         ..
-    }) = sh.annotations.get(&id)
+    } = a
     else {
         return None;
     };
@@ -243,6 +285,9 @@ fn describe_sheet(doc: &Document, sh: &Sheet, id: SheetAnnotationId) -> Option<V
     o.insert("id".into(), json!(id.to_string()));
     o.insert("text".into(), json!(text));
     o.insert("at".into(), args::pt(*at));
+    if let Some(size) = Size::of_sheet(painter, doc, (sheet, sh), a) {
+        o.insert("bounds".into(), laid::box_json(size.bounds(*at)));
+    }
     let tips: Vec<Value> = (leaders.iter())
         .map(|l| {
             let mut v = json!({ "to": anchor_json(&l.leader.to), "end": end_name(l.leader.end) });
@@ -266,6 +311,7 @@ pub(super) fn label(a: &Value) -> &'static str {
     match a.get("op").and_then(Value::as_str) {
         Some("add") => "note",
         Some("update") => "change note",
+        Some("align") => "line up notes",
         Some("delete") => "delete note",
         _ => "notes",
     }
@@ -273,8 +319,10 @@ pub(super) fn label(a: &Value) -> &'static str {
 
 pub(super) fn notes(s: &mut Session, a: &Value) -> Res {
     let op = args::str_(a, "op")?;
-    if !matches!(op, "list" | "add" | "update" | "delete") {
-        return Err(format!("unknown op `{op}` (list, add, update or delete)"));
+    if !matches!(op, "list" | "add" | "update" | "align" | "delete") {
+        return Err(format!(
+            "unknown op `{op}` (list, add, update, align or delete)"
+        ));
     }
     match a.get("sheet").filter(|v| !v.is_null()) {
         Some(which) => {
@@ -285,23 +333,188 @@ pub(super) fn notes(s: &mut Session, a: &Value) -> Res {
     }
 }
 
+/// How many notes each sheet has of its own, for the sheets that have any.
+pub(super) fn on_sheets(doc: &Document) -> Vec<Value> {
+    doc.sheets()
+        .map(|(id, sh)| (id, sh, count(sh)))
+        .filter(|(.., n)| *n > 0)
+        .map(|(id, sh, n)| json!({ "sheet": id.to_string(), "name": sh.name, "notes": n }))
+        .collect()
+}
+
+/// How many notes `sh` has of its own.
+pub(super) fn count(sh: &Sheet) -> usize {
+    let note = |a: &&SheetAnnotation| matches!(a, SheetAnnotation::Note { .. });
+    sh.annotations.values().filter(note).count()
+}
+
+/// The model's notes that view `id` shows: with their text or what they point at in its crop.
+fn seen_in(
+    doc: &Document,
+    id: drift_core::ViewId,
+    painter: &Painter,
+) -> Result<Vec<AnnotationId>, String> {
+    let v = doc.view(id).ok_or("no such view")?;
+    let crop = v.crop();
+    let part = v.scale / doc.draft_style().scale;
+    let seen = |n: AnnotationId, a: &Annotation| -> bool {
+        let Annotation::Note { leaders, .. } = a else {
+            return false;
+        };
+        let r = drift_core::AnnotationRef::Annotation(n);
+        if !doc.shown(r).sheets || !doc.mark_in_view(r, id, v.scale) {
+            return false;
+        }
+        // (Its text is as big on paper in every view.)
+        let text = drift_edit::labels::label_world(doc, a).and_then(|at| {
+            let b = Size::of_model(painter, doc, n, a)?.bounds(at);
+            Some(drift_core::Bounds {
+                min: at + (b.min - at) * part,
+                max: at + (b.max - at) * part,
+            })
+        });
+        let inside = |p: DVec2| p.cmpge(crop.min).all() && p.cmple(crop.max).all();
+        text.is_some_and(|b| b.min.cmple(crop.max).all() && crop.min.cmple(b.max).all())
+            || (leaders.iter()).any(|l| doc.anchor_pos(&l.to).is_some_and(inside))
+    };
+    Ok(doc
+        .annotations()
+        .filter(|(n, a)| seen(*n, a))
+        .map(|(n, _)| n)
+        .collect())
+}
+
+/// How `align` moves notes whose texts take up `boxes`: their edges in one line at `x` (else
+/// the first one's), and, with `spacing`, one under the other from the topmost down.
+fn column(a: &Value, boxes: &[drift_core::Bounds], paper_mm: f64) -> Result<Vec<DVec2>, String> {
+    let edge = edge(a)?.unwrap_or(Edge::Left);
+    let side = |b: &drift_core::Bounds| match edge {
+        Edge::Left => b.min.x,
+        Edge::Center => b.center().x,
+        Edge::Right => b.max.x,
+    };
+    let first = boxes.first().ok_or("`ids` is empty")?;
+    let x = args::opt_f64(a, "x")?.unwrap_or(side(first));
+    let mut by: Vec<DVec2> = boxes.iter().map(|b| DVec2::new(x - side(b), 0.0)).collect();
+    let mut down: Vec<usize> = (0..boxes.len()).collect();
+    down.sort_by(|&i, &j| boxes[j].center().y.total_cmp(&boxes[i].center().y));
+    let gap = match a.get("spacing") {
+        None | Some(Value::Null) => return Ok(by),
+        Some(Value::String(how)) if how == "even" => {
+            let (top, foot) = (boxes[down[0]].max.y, boxes[down[down.len() - 1]].min.y);
+            let texts: f64 = boxes.iter().map(|b| b.size().y).sum();
+            let gap = (top - foot - texts) / (boxes.len().max(2) - 1) as f64;
+            if gap < 0.0 {
+                return Err(
+                    "the notes don't fit between the topmost and the lowest of them: give \
+                     `spacing` in paper mm instead of \"even\""
+                        .into(),
+                );
+            }
+            gap
+        }
+        Some(Value::Number(n)) => {
+            let mm = n.as_f64().unwrap_or(-1.0);
+            if mm < 0.0 {
+                return Err("`spacing` can't be less than 0".into());
+            }
+            mm * paper_mm
+        }
+        Some(_) => return Err("`spacing` is paper mm between the texts, or \"even\"".into()),
+    };
+    let mut top = boxes[down[0]].max.y;
+    for k in down {
+        by[k].y = top - boxes[k].max.y;
+        top -= boxes[k].size().y + gap;
+    }
+    Ok(by)
+}
+
+/// The notes `ids` names, each once.
+fn each_once<T: PartialEq>(
+    a: &Value,
+    one: impl Fn(&Value) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let mut ids = Vec::new();
+    for v in args::array(a, "ids")? {
+        let id = one(v)?;
+        if ids.contains(&id) {
+            return Err(format!("`ids` has {v} twice"));
+        }
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Err("`ids` is empty".into());
+    }
+    Ok(ids)
+}
+
 fn in_model(s: &mut Session, a: &Value, op: &str) -> Res {
+    if op != "list" && (a.get("view").is_some() || a.get("index").is_some()) {
+        return Err("`view` is for a note on a sheet: give `sheet` too".into());
+    }
+    let painter = s.painter();
+    crate::output::fonts_known(&s.editor);
+    let painter = &painter;
     let ed = &mut s.editor;
     match op {
         "list" => {
             let doc = &ed.doc;
-            let list: Vec<Value> = doc
-                .annotations()
-                .filter_map(|(id, _)| describe_model(doc, id))
+            let view = match a.get("view").filter(|v| !v.is_null()) {
+                Some(v) => Some(super::sheets::view(doc, v)?),
+                None => None,
+            };
+            let ids = match view {
+                Some(v) => seen_in(doc, v, painter)?,
+                None => doc.annotations().map(|(id, _)| id).collect(),
+            };
+            let list: Vec<Value> = (ids.into_iter())
+                .filter_map(|id| describe_model(doc, id, painter))
                 .collect();
-            Ok(json!({ "notes": list }))
+            let mut out = json!({ "notes": list, "on_sheets": on_sheets(doc) });
+            if view.and_then(|v| doc.view(v)).is_some_and(|v| !v.notes) {
+                out["note"] = json!(
+                    "this view has its notes switched off, so none of these show in it (views \
+                     update, `shows`: {\"notes\": true})"
+                );
+            }
+            Ok(out)
+        }
+        "align" => {
+            let ids = each_once(a, |v| note_id(&ed.doc, v))?;
+            let doc = &ed.doc;
+            let laid: Vec<(DVec2, drift_core::Bounds)> = (ids.iter())
+                .map(|id| {
+                    let note = doc.annotation(*id)?;
+                    let at = drift_edit::labels::label_world(doc, note)?;
+                    Some((at, Size::of_model(painter, doc, *id, note)?.bounds(at)))
+                })
+                .collect::<Option<_>>()
+                .ok_or("one of the notes can't be laid out")?;
+            let boxes: Vec<_> = laid.iter().map(|(_, b)| *b).collect();
+            let by = column(a, &boxes, doc.draft_style().scale)?;
+            ed.doc.begin();
+            for ((id, (at, _)), by) in ids.iter().zip(&laid).zip(by) {
+                let moved = (ed.doc.annotation(*id))
+                    .and_then(|n| drift_edit::labels::with_label_at(&ed.doc, n, *at + by))
+                    .ok_or("a leader's tip can't be found")?;
+                ed.doc
+                    .set_annotation(*id, moved)
+                    .map_err(|e| e.to_string())?;
+            }
+            ed.commit("Line up notes");
+            let doc = &ed.doc;
+            let list: Vec<Value> = (ids.iter())
+                .filter_map(|id| describe_model(doc, *id, painter))
+                .collect();
+            let mut out = json!({ "notes": list });
+            let new: Vec<New> = ids.into_iter().map(New::Note).collect();
+            laid::say_cut_off(s, &mut out, &new);
+            Ok(out)
         }
         "add" => {
             let text = args::str_(a, "text")?;
             let at = args::vec2_at(a, "at")?;
-            if a.get("view").is_some() || a.get("index").is_some() {
-                return Err("`view` is for a note on a sheet: give `sheet` too".into());
-            }
             let leaders = leaders(&ed.doc, a, at)?.unwrap_or_default();
             let mut st = NoteStyle::default();
             style(&mut st, a)?;
@@ -311,19 +524,24 @@ fn in_model(s: &mut Session, a: &Value, op: &str) -> Res {
                 leaders,
                 style: st,
             };
-            // (With leaders its place is kept from the first one's tip: put it at `at`.)
-            let note = drift_edit::labels::with_label_at(&ed.doc, &note, at)
-                .ok_or("a leader's tip can't be found")?;
             ed.doc.begin();
-            let id = match ed.doc.add_annotation(note) {
+            let id = match ed.doc.add_annotation(note.clone()) {
                 Ok(id) => id,
                 Err(e) => {
                     ed.doc.rollback();
                     return Err(e.to_string());
                 }
             };
+            let size = Size::of_model(painter, &ed.doc, id, &note);
+            let to = place(a, at, (None, size), TextAlign::Left, None)?;
+            // (With leaders its place is kept from the first one's tip: put it there.)
+            let note = drift_edit::labels::with_label_at(&ed.doc, &note, to)
+                .ok_or("a leader's tip can't be found")?;
+            ed.doc.set_annotation(id, note).map_err(|e| e.to_string())?;
             ed.commit("Note");
-            Ok(json!({ "note": describe_model(&ed.doc, id) }))
+            let mut out = json!({ "note": describe_model(&ed.doc, id, painter) });
+            laid::say_cut_off(s, &mut out, &[New::Note(id)]);
+            Ok(out)
         }
         "update" => {
             let id = note_id(&ed.doc, a.get("id").ok_or("update needs `id`")?)?;
@@ -342,16 +560,19 @@ fn in_model(s: &mut Session, a: &Value, op: &str) -> Res {
                 leaders: had.clone(),
                 style: st.clone(),
             };
-            let place = drift_edit::labels::label_world(&ed.doc, &was);
-            let to = args::opt_vec2(a, "at")?.or(place).unwrap_or(at);
+            let middle = drift_edit::labels::label_world(&ed.doc, &was).unwrap_or(at);
+            let near = args::opt_vec2(a, "at")?.unwrap_or(middle);
             let mut st = st;
             style(&mut st, a)?;
+            let (align, attach) = (st.align, had.first().map(|l| l.attach));
             let note = Annotation::Note {
                 text: args::opt_str(a, "text")?.map_or(text, str::to_owned),
                 at,
-                leaders: leaders(&ed.doc, a, to)?.unwrap_or(had),
+                leaders: leaders(&ed.doc, a, near)?.unwrap_or(had),
                 style: st,
             };
+            let sizes = [&was, &note].map(|n| Size::of_model(painter, &ed.doc, id, n));
+            let to = place(a, middle, (sizes[0], sizes[1]), align, attach)?;
             let note = drift_edit::labels::with_label_at(&ed.doc, &note, to)
                 .ok_or("a leader's tip can't be found")?;
             ed.doc.begin();
@@ -360,7 +581,9 @@ fn in_model(s: &mut Session, a: &Value, op: &str) -> Res {
                 return Err(e.to_string());
             }
             ed.commit("Change note");
-            Ok(json!({ "note": describe_model(&ed.doc, id) }))
+            let mut out = json!({ "note": describe_model(&ed.doc, id, painter) });
+            laid::say_cut_off(s, &mut out, &[New::Note(id)]);
+            Ok(out)
         }
         _ => {
             let ids: Vec<AnnotationId> = args::array(a, "ids")?
@@ -381,6 +604,9 @@ fn in_model(s: &mut Session, a: &Value, op: &str) -> Res {
 }
 
 fn on_sheet(s: &mut Session, a: &Value, op: &str, sheet: SheetId) -> Res {
+    let painter = s.painter();
+    crate::output::fonts_known(&s.editor);
+    let painter = &painter;
     let ed = &mut s.editor;
     let sh = ed.doc.sheet(sheet).cloned().ok_or("no such sheet")?;
     let listed = |doc: &Document, ids: &[SheetAnnotationId]| -> Vec<Value> {
@@ -388,17 +614,70 @@ fn on_sheet(s: &mut Session, a: &Value, op: &str, sheet: SheetId) -> Res {
             return Vec::new();
         };
         (ids.iter())
-            .filter_map(|id| describe_sheet(doc, sh, *id))
+            .filter_map(|id| describe_sheet(doc, (sheet, sh), *id, painter))
             .collect()
     };
     match op {
         "list" => {
-            let ids: Vec<SheetAnnotationId> = sh.annotations.keys().copied().collect();
+            // With a view, those that point through it.
+            let through = |a: &SheetAnnotation, index: usize| match a {
+                SheetAnnotation::Note { leaders, .. } => (leaders.iter()).any(|l| {
+                    l.port
+                        .and_then(|p| sh.port(p))
+                        .is_some_and(|(k, _)| k == index)
+                }),
+                _ => false,
+            };
+            let given = |key: &str| a.get(key).is_some_and(|v| !v.is_null());
+            let index = match given("view") || given("index") {
+                true => Some(super::sheets::port_of(&ed.doc, &sh, a, "view", "index")?),
+                false => None,
+            };
+            let ids: Vec<SheetAnnotationId> = (sh.annotations.iter())
+                .filter(|(_, n)| index.is_none_or(|k| through(n, k)))
+                .map(|(id, _)| *id)
+                .collect();
             Ok(json!({
                 "sheet": sheet.to_string(),
                 "notes": listed(&ed.doc, &ids),
-                "paper": "`at` and a leader's `tip` are paper mm from the sheet's bottom left corner, y up",
+                "paper": "`at`, `bounds` and a leader's `tip` are paper mm from the sheet's bottom left corner, y up",
             }))
+        }
+        "align" => {
+            let ids = each_once(a, |v| sheet_note_id(&sh, v))?;
+            let laid: Vec<drift_core::Bounds> = (ids.iter())
+                .map(|id| {
+                    let note = sh.annotations.get(id)?;
+                    let SheetAnnotation::Note { at, .. } = note else {
+                        return None;
+                    };
+                    Some(Size::of_sheet(painter, &ed.doc, (sheet, &sh), note)?.bounds(*at))
+                })
+                .collect::<Option<_>>()
+                .ok_or("one of the notes can't be laid out")?;
+            let by = column(a, &laid, 1.0)?;
+            for (id, by) in ids.iter().zip(by) {
+                if by == DVec2::ZERO {
+                    continue;
+                }
+                let item = drift_core::SheetItem::Annotation(*id);
+                if sh.group_of(item).is_some() || ed.doc.stays_on_sheet(&sh, item) {
+                    return Err(format!(
+                        "{id} is locked or grouped on its sheet and would have to move: leave it \
+                         out, give it first in `ids` to line the others up with it, or unlock it \
+                         in Drift"
+                    ));
+                }
+                let Some(mut note) = sh.annotations.get(id).cloned() else {
+                    continue;
+                };
+                if let SheetAnnotation::Note { at, .. } = &mut note {
+                    *at += by;
+                }
+                ed.set_sheet_annotation(sheet, *id, note, "Line up notes")
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(json!({ "sheet": sheet.to_string(), "notes": listed(&ed.doc, &ids) }))
         }
         "add" => {
             let text = args::str_(a, "text")?;
@@ -459,6 +738,10 @@ fn on_sheet(s: &mut Session, a: &Value, op: &str, sheet: SheetId) -> Res {
                 }
                 style(st, a)?;
             }
+            let size = Size::of_sheet(painter, &ed.doc, (sheet, &sh), &note);
+            if let SheetAnnotation::Note { at: middle, .. } = &mut note {
+                *middle = place(a, at, (None, size), TextAlign::Left, None)?;
+            }
             ed.set_sheet_annotation(sheet, id, note, "Sheet note")
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "sheet": sheet.to_string(), "notes": listed(&ed.doc, &[id]) }))
@@ -475,20 +758,26 @@ fn on_sheet(s: &mut Session, a: &Value, op: &str, sheet: SheetId) -> Res {
                         .into(),
                 );
             }
+            let was = Size::of_sheet(painter, &ed.doc, (sheet, &sh), &note);
             if let SheetAnnotation::Note {
-                text,
-                at,
-                style: st,
-                ..
+                text, style: st, ..
             } = &mut note
             {
                 if let Some(words) = args::opt_str(a, "text")? {
                     *text = words.to_owned();
                 }
-                if let Some(to) = args::opt_vec2(a, "at")? {
-                    *at = to;
-                }
                 style(st, a)?;
+            }
+            let now = Size::of_sheet(painter, &ed.doc, (sheet, &sh), &note);
+            if let SheetAnnotation::Note {
+                at,
+                style: st,
+                leaders,
+                ..
+            } = &mut note
+            {
+                let attach = leaders.first().map(|l| l.leader.attach);
+                *at = place(a, *at, (was, now), st.align, attach)?;
             }
             ed.set_sheet_annotation(sheet, id, note, "Sheet note")
                 .map_err(|e| e.to_string())?;

@@ -3291,6 +3291,21 @@ impl Editor {
         Some(r.outer.curves().into_iter().map(|i| ids[i]).collect())
     }
 
+    /// The layers whose curves together close an area round `p`, in a drawing that finds each
+    /// layer's areas on their own (where none is closed round `p`).
+    fn layers_round(&self, p: DVec2) -> Option<Vec<String>> {
+        if !self.doc.rules().regions_by_layer {
+            return None;
+        }
+        let (regions, ids) = self.areas_of_all_layers();
+        let r = region_at(&regions, p)?;
+        let layers: BTreeSet<LayerId> = (r.outer.curves().into_iter())
+            .filter_map(|i| Some(self.doc.get(*ids.get(i)?)?.layer))
+            .collect();
+        let name = |l: &LayerId| self.doc.layer(*l).map(|x| x.name.clone());
+        Some(layers.iter().filter_map(name).collect())
+    }
+
     /// The layer the fill of a shape drawn as one (a rectangle, a circle, a closed polyline)
     /// goes on: the shape's, so the two are shown, hidden and exported together. The current
     /// layer where the shape is on more layers than one, or its layer is locked.
@@ -3312,9 +3327,17 @@ impl Editor {
 
     /// Fill the closed area around `p` with the current fill style, and select the fill.
     pub fn add_fill_at(&mut self, p: DVec2) -> Result<FillId, String> {
-        let boundary = self
-            .boundary_at(p)
-            .ok_or("Click inside a closed area to fill it")?;
+        let Some(boundary) = self.boundary_at(p) else {
+            return Err(match self.layers_round(p) {
+                Some(layers) => format!(
+                    "The area here is closed by lines on different layers ({}), and this drawing \
+                     finds closed areas on each layer separately: turn that off in Drawing \
+                     settings, or put its outline on one layer",
+                    layers.join(", ")
+                ),
+                None => "Click inside a closed area to fill it".into(),
+            });
+        };
         let mut fill = Fill::new(boundary, p, FillKind::Solid);
         self.prefs.fill_style.apply(&mut fill);
         // Inside a shape drawn as one (the area is its inside): the fill is the shape's.

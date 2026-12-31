@@ -1148,7 +1148,7 @@ fn label(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> String {
         spot: None,
     };
     let c = crate::sheet_notes::measured(doc, &measure).expect("what it measures");
-    crate::annotations::dimension_label_own(doc, None, &c, Some(&own)).before
+    crate::annotations::dimension_label_own(doc, None, &c, Some(&own), false).before
 }
 
 #[test]

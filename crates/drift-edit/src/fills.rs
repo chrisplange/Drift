@@ -949,6 +949,18 @@ pub(crate) struct FillShapesCache {
     fills: Rc<Vec<FillId>>,
 }
 
+impl FillShapesCache {
+    /// The shapes as last found.
+    pub(crate) fn shapes(&self) -> &BTreeMap<FillId, FillShape> {
+        &self.shapes
+    }
+
+    /// The revision of the drawing they were found at.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 /// The sketch's solid curves with their bounds, in document order: what
 /// [`Editor::uncrossed_region`] finds a crossed fill's area among. With a tree of their
 /// boxes: a big drawing has many crossed fills, each looking for the curves near it.
@@ -3968,7 +3980,7 @@ impl FillGraphics {
 }
 
 /// The default colour of solid fills without a colour of their own or their layer's.
-fn default_fill_color(dark: bool) -> Rgb {
+pub(crate) fn default_fill_color(dark: bool) -> Rgb {
     if dark {
         Rgb([0x9a, 0xa6, 0xb8])
     } else {

@@ -422,7 +422,7 @@ pub fn copy_into(
         };
         let copy = profile.and_then(|profile| {
             let curves = |e: EntityId| map.get(&e).copied();
-            crate::sweeps::copy_sweep(src, s, dst, &curves, profile, false, &mut layer)
+            crate::sweeps::copy_sweep(src, &s, dst, &curves, profile, false, &mut layer)
         });
         let copy = copy.map(|c| (ViewThing::Sweep(id), ViewThing::Sweep(c)));
         out.things.extend(copy);

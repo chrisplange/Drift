@@ -387,8 +387,9 @@ pub(crate) fn copied_as_records(
     // (Along curves that aren't copied themselves, an offset's or a wall's faces, which are made
     // again only later, a sweep's lines are copied as plain ones.)
     let copied: Vec<EntityId> = crate::sweeps::along_copied(doc, curves)
+        .into_iter()
         .filter(|(_, s)| !s.source.iter().any(|c| left_out.contains(c)))
-        .flat_map(|(_, s)| s.made.entities())
+        .flat_map(|(_, s)| s.made.entities().collect::<Vec<_>>())
         .collect();
     left_out.extend(copied);
     (records, left_out)

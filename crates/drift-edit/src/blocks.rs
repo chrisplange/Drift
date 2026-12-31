@@ -1448,6 +1448,11 @@ impl Editor {
         let failed = writeback.failed;
         self.doc.begin();
         writeback.apply(&mut self.doc);
+        // (A copy put there to edit a profile through has done its work.)
+        let picked = self.profile_copies.picked_before(edit.instance).cloned();
+        if picked.is_some() {
+            self.doc.remove_instance(edit.instance);
+        }
         let left_out = before
             .saturating_sub(drafting(&self.doc))
             .saturating_sub(kept);
@@ -1469,7 +1474,14 @@ impl Editor {
             ));
         }
         self.selection.clear();
-        self.selected_instances = [edit.instance].into();
+        match picked {
+            Some(picked) => {
+                self.selected_instances.clear();
+                self.selection = picked;
+                self.selection.retain(|id| self.doc.contains(*id));
+            }
+            None => self.selected_instances = [edit.instance].into(),
+        }
         self.drop_lost_edit();
     }
 
@@ -1497,6 +1509,11 @@ impl Editor {
         if let Some(writeback) = writeback {
             let profile = writeback.id;
             writeback.apply(&mut doc);
+            if let Some(edit) = self.block_edit
+                && (self.profile_copies.picked_before(edit.instance)).is_some()
+            {
+                doc.remove_instance(edit.instance);
+            }
             // (Finishing is a commit, which the block's sweeps follow.)
             let of = doc.sweeps().filter(|(_, s)| s.profile == profile);
             let of = of.map(|(id, _)| id).collect();

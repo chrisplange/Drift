@@ -1,0 +1,195 @@
+//! Square stock of any size, a picked shape as a profile, and one drawn in place.
+
+use super::*;
+use crate::editor::Pointer;
+use crate::tools::{Input, Modifiers, Tool, ToolKind};
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+fn stock(width: f64, thickness: f64) -> Stock {
+    Stock { width, thickness }
+}
+
+fn click(ed: &mut Editor, tool: &mut dyn Tool, at: DVec2) {
+    tool.handle(Input::Hover(Pointer::new(at, 1.0)), ed);
+    tool.handle(
+        Input::Click(Pointer::new(at, 1.0), Modifiers::default()),
+        ed,
+    );
+}
+
+fn run(ed: &mut Editor, pts: &[DVec2]) -> SweepId {
+    let mut tool = ToolKind::Sweep.create();
+    for at in pts {
+        click(ed, tool.as_mut(), *at);
+    }
+    tool.handle(Input::Finish, ed);
+    ed.doc.sweeps().last().unwrap().0
+}
+
+fn height(ed: &Editor, id: SweepId) -> f64 {
+    let shapes = ed
+        .sweep_curves(id)
+        .into_iter()
+        .filter_map(|c| ed.doc.shape(c));
+    let b = shapes.fold(Bounds::EMPTY, |b, s| b.union(s.bounds()));
+    b.max.y - b.min.y
+}
+
+fn metric() -> Editor {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    ed.doc.set_units(drift_core::units::Units::default());
+    ed.commit("Units");
+    assert!(ed.doc.units().length.is_metric());
+    ed
+}
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+}
+
+#[test]
+fn stock_is_drawn_in_the_size_it_is_given() {
+    let mut ed = metric();
+    ed.choose_stock(stock(45.0, 18.0)).unwrap();
+    assert_eq!(ed.doc.blocks().count(), 0, "only when it is used");
+    let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+    near(height(&ed, id), 45.0);
+    let block = ed.doc.block(ed.doc.sweep(id).unwrap().profile).unwrap();
+    assert_eq!(block.name, "Stock 45 × 18");
+    assert!(Stock::of(block).unwrap().same(stock(45.0, 18.0)));
+    // The same size again is the same block.
+    let other = run(&mut ed, &[v(0., 500.), v(1000., 500.)]);
+    assert_eq!(ed.doc.blocks().count(), 1);
+    // One given another size: the other keeps its own. One undo step.
+    let was = ed.doc.clone();
+    let steps = ed.history.recorded();
+    ed.set_sweep_stock(&[other], stock(70.0, 18.0)).unwrap();
+    near(height(&ed, other), 70.0);
+    near(height(&ed, id), 45.0);
+    assert_eq!(ed.doc.blocks().count(), 2);
+    assert!(ed.history.recorded() > steps);
+    // The size nothing is of any more goes.
+    ed.set_sweep_stock(&[other], stock(80.0, 18.0)).unwrap();
+    assert_eq!(ed.doc.blocks().count(), 2);
+    ed.undo();
+    near(height(&ed, other), 70.0);
+    ed.undo();
+    assert!(ed.doc == was);
+    for bad in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+        assert!(ed.set_sweep_stock(&[id], stock(bad, 18.0)).is_err());
+        assert!(ed.choose_stock(stock(45.0, bad)).is_err());
+    }
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn the_size_changes_on_the_run_being_drawn() {
+    let mut ed = metric();
+    ed.choose_stock(stock(45.0, 18.0)).unwrap();
+    let mut tool = ToolKind::Sweep.create();
+    click(&mut ed, tool.as_mut(), v(0., 0.));
+    click(&mut ed, tool.as_mut(), v(1000., 0.));
+    for w in [50.0, 55.0, 60.0] {
+        ed.choose_stock(stock(w, 18.0)).unwrap();
+        tool.handle(Input::Hover(Pointer::new(v(1200., 0.), 1.0)), &mut ed);
+    }
+    let id = ed.doc.sweeps().next().unwrap().0;
+    near(height(&ed, id), 60.0);
+    assert_eq!(ed.doc.blocks().count(), 1, "none left from the way there");
+    ed.undo();
+    assert!(!ed.doc.has_sweeps() && ed.doc.blocks().count() == 0);
+}
+
+#[test]
+fn stock_too_wide_for_its_path_is_refused_and_leaves_nothing() {
+    let mut ed = metric();
+    ed.choose_stock(stock(20.0, 18.0)).unwrap();
+    let id = run(
+        &mut ed,
+        &[v(0., 0.), v(100., 0.), v(100., 100.), v(0., 100.)],
+    );
+    let was = ed.doc.clone();
+    assert!(ed.set_sweep_stock(&[id], stock(300.0, 18.0)).is_err());
+    assert!(ed.doc == was);
+}
+
+fn outline(ed: &mut Editor, corners: &[DVec2]) -> Vec<EntityId> {
+    ed.doc.begin();
+    let p: Vec<EntityId> = corners.iter().map(|p| ed.doc.add_point(*p)).collect();
+    let n = p.len();
+    let lines = (0..n)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % n]).unwrap())
+        .collect();
+    ed.commit("Outline");
+    lines
+}
+
+#[test]
+fn a_picked_shape_is_a_profile() {
+    let mut ed = metric();
+    assert!(!ed.can_make_profile());
+    let lines = outline(
+        &mut ed,
+        &[v(500., 40.), v(500., 60.), v(530., 52.), v(530., 40.)],
+    );
+    ed.selection = lines.iter().copied().collect();
+    assert!(ed.can_make_profile());
+    let block = ed.profile_from_picked().unwrap();
+    assert!(lines.iter().all(|l| ed.doc.contains(*l)), "the shape stays");
+    assert_eq!(ed.trim_profile_now(), TrimProfile::Block(block, AS_DRAWN));
+    assert_eq!(ed.trim_blocks(), [block]);
+    let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+    assert_eq!(ed.doc.sweep(id).unwrap().profile, block);
+    near(height(&ed, id), 30.0);
+    // A lone upright line has no width.
+    let up = outline(&mut ed, &[v(700., 0.), v(700., 60.)]);
+    ed.selection = [up[0]].into();
+    let was = ed.doc.clone();
+    assert!(ed.profile_from_picked().is_err());
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_new_profile_is_drawn_in_place_and_its_copy_goes() {
+    let mut ed = metric();
+    ed.choose_stock(stock(45.0, 18.0)).unwrap();
+    let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+    let whole = ed.sweep_pick_set(id);
+    ed.selection = whole.clone();
+    let block = ed.new_profile(&[id]).unwrap();
+    let place = ed.edit_profile(block).unwrap();
+    assert!(place.min.x > 1000.0, "clear of the drawing");
+    assert!(ed.block_edit.is_some());
+    // Its right side is pulled out.
+    let scope = ed.edit_scope().unwrap();
+    let right: Vec<EntityId> = (ed.doc.iter())
+        .filter(|(p, e)| e.kind.is_point() && scope.contains(p))
+        .map(|(p, _)| p)
+        .filter(|p| (ed.doc.point(*p).unwrap().x - place.max.x).abs() < 1e-6)
+        .collect();
+    assert!(!right.is_empty());
+    let dragged: Vec<_> = right
+        .iter()
+        .flat_map(|p| drift_solver::Param::point(*p))
+        .collect();
+    ed.doc.begin();
+    assert!(ed.drag(&right, v(15.0, 0.0), &dragged));
+    ed.commit("Move");
+    // Saved now, there is no copy in the file.
+    let saved = ed.doc_as_saved().into_owned();
+    assert_eq!(saved.instances().count(), 0);
+    ed.close_open_group();
+    assert_eq!(ed.doc.instances().count(), 0);
+    near(height(&ed, id), 60.0);
+    assert_eq!(ed.selection, whole, "the trim is picked again");
+    // Back in the edit with undo, and out again with redo.
+    ed.undo();
+    assert!(ed.block_edit.is_some() && ed.doc.instances().count() == 1);
+    ed.redo();
+    assert_eq!(ed.doc.instances().count(), 0);
+    near(height(&ed, id), 60.0);
+}

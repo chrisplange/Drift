@@ -206,7 +206,11 @@ impl SweepTool {
             ));
             return;
         }
+        let of = s.profile;
         let _ = ed.doc.set_sweep(id, s);
+        if of != was.profile {
+            ed.drop_unused_stock([was.profile]);
+        }
         let last = self.last_step(ed);
         if ed.commit("Sweep") && last {
             ed.history.squash_last(2, "Sweep");

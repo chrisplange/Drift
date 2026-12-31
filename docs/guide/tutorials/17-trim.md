@@ -27,7 +27,8 @@ Drift draws it again.
 1. Press **Shift+W** for the **Sweep** tool (in the **Build** menu, in the **Wall** tool's
    flyout on the rail, or type `SWEEP` in the command palette).
 2. In the top bar's list, pick **Baseboard**. It's one of four profiles to start with, listed
-   until the drawing has used them, in inches or millimetres by the drawing's units.
+   until the drawing has used them, in inches or millimetres by the drawing's units. For a plain
+   board, pick **Square stock** and set its **Width** and **Thickness** beside the list.
 3. Click where the baseboard starts, on the floor line.
 4. Click where it ends, or type its length and press **Enter**. The trim is shown at its full
    height before you click.
@@ -73,9 +74,28 @@ Trim that is too wide for a bend can't be made: Drift says so, and that segment 
 
 ## Change it
 
-With **Select** (**S**), click a line of the trim: the **Inspector** shows the sweep.
+With **Select** (**S**), click a line of the trim. That picks the run you clicked; **Shift**+click
+adds another, and a double-click picks the whole trim.
 
-- **Profile** and **Type**: another section, or another size of a parametric block.
+A trim whose path was drawn for it has handles on it:
+
+- **A corner** goes where you drag it.
+- **An end** makes a level or plumb run longer or shorter.
+- **The middle of a run** moves the run sideways; the runs beside it follow. Dragging the picked run
+  by any of its lines does the same.
+
+The edge you take hold of is the one that lands on what you snap to. To move the whole trim,
+double-click it and drag a line. **Delete** takes out only the picked run: the rest stays trim.
+
+To bring a run, or an end, flush with something else, use **Align** (**Shift+A**): click the edge
+that stays, then the trim's line, or the line across its end.
+
+The **Inspector** shows the sweep:
+
+- **Profile** and **Type**: another section, or another size of a parametric block. Square stock has
+  its **Width** and **Thickness** here. Other trim in the same stock keeps its size.
+- **Edit profile**: opens the section to change it. Press **Esc** when it's done, and every sweep of
+  it follows.
 - **Reveal**: a value, or an expression of variables.
 - **Miters**, **Cap at its start** and **Cap at its end**.
 - **Other side** and **Flip profile**.
@@ -84,26 +104,19 @@ With **Select** (**S**), click a line of the trim: the **Inspector** shows the s
 The line that lies on a path drawn for the trim picks that path, to drag it, dimension it or
 relate it: the trim follows. Click there again for the trim.
 
-To change the section itself, edit its block, and every sweep of it changes:
-
-1. In the **Blocks** panel, search for the profile's name (`Baseboard`). Under **This drawing**,
-   click it, then click beside the elevation to place a copy. Press **Esc**.
-2. Double-click the copy, and move or add lines (see [Blocks](07-blocks.md)). The base point is the
-   corner on the path.
-3. Finish editing. You can delete the copy: the sweeps keep the block.
-
 If a change leaves the path too tight for the trim, the trim stays as it was and Drift says why.
 It's drawn again once it fits.
 
 ## Your own profiles
 
-1. Draw the section: the wall side along the bottom, the face up, the edge that goes on the path
-   at the left.
-2. Select it and choose **Make block**, with the base point at the bottom left.
-3. With the block's copy picked, tick **Blender profile** in the **Inspector**. Or search for the
-   block in the **Blocks** panel, right-click it under **This drawing** and tick it there.
+In the list of profiles, choose **Draw your own…**. Drift opens a rectangle to begin from: the wall
+is along its bottom, and the path goes at its left, where the cross is. Change it with any tool, and
+press **Esc** when it's done. The view goes back to where it was.
 
-It's now in the Sweep tool's list. Only solid lines count: use construction lines for guides. A
+If the section is already drawn, select it, press **Shift+W**, and choose **From picked shape**.
+
+You can also tick **Blender profile** on any block, in the **Inspector** with a copy picked. It's then
+in the Sweep tool's list. Only solid lines count: use construction lines for guides. A
 smooth curve shows no line, unless it turns out of sight.
 
 A block ticked as a profile is also written to a file beside the drawing when you save, for

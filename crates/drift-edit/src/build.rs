@@ -345,6 +345,7 @@ impl Editor {
         let set = self.clicked_whole(id).map(|hit| self.clicked_set(hit));
         set.filter(|s| !s.is_empty())
             .or_else(|| self.chain_to_pick(id).map(|c| (*c).clone()))
+            .or_else(|| self.trim_run_set(id))
             .unwrap_or_else(|| self.pick_set(id))
     }
 

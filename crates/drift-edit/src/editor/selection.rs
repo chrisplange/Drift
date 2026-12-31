@@ -136,10 +136,13 @@ impl Editor {
                 self.doc.delete(op.made.entities().collect::<Vec<_>>());
             }
         }
+        let (trim, cut) = self.cut_picked_trim();
         let curves: Vec<EntityId> = self
             .selection
             .iter()
             .copied()
+            .filter(|id| !trim.contains(id))
+            .chain(cut)
             .chain(grids.into_iter().filter(|l| !self.selection.contains(l)))
             .filter(|id| !kept_out.contains(id) && self.doc.contains(*id))
             .collect();

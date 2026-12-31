@@ -426,6 +426,8 @@ pub struct Editor {
     pub sweep_picks: bool,
     /// The blocks made of the profiles to start with.
     pub(crate) starter_blocks: Vec<(crate::trim_profiles::Starter, drift_core::BlockId)>,
+    /// The copies put in the drawing to edit a profile through.
+    pub(crate) profile_copies: crate::trim_profiles::ProfileCopies,
     pub(crate) fill_shapes: Option<crate::fills::FillShapesCache>,
     /// The fills' shapes as the open transaction found them (its serial, the shapes): what
     /// a drag moving a fill and all round it as one moves along (see `moved_fill_shapes`).

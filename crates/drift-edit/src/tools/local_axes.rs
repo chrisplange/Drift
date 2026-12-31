@@ -287,6 +287,23 @@ pub(super) struct Lock {
 }
 
 impl Lock {
+    /// Kept to the way `u` (a unit vector).
+    pub(super) fn to(u: DVec2) -> Self {
+        let [x, y] = GLOBAL;
+        let (axis, axes) = if u.perp_dot(x) == 0.0 {
+            (Axis::X, GLOBAL)
+        } else if u.perp_dot(y) == 0.0 {
+            (Axis::Y, GLOBAL)
+        } else {
+            (Axis::X, [u, u.perp()])
+        };
+        Self {
+            axis,
+            axes,
+            by_line: axes != GLOBAL,
+        }
+    }
+
     pub(super) fn dir(&self) -> DVec2 {
         self.axes[self.slot()]
     }

@@ -366,7 +366,8 @@ pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
 enum Picks {
     Build(BuildObject),
     Offset(drift_core::OffsetId),
-    Sweep(drift_core::SweepId),
+    /// A run of a sweep, by its path's curve.
+    Trim(drift_core::SweepId, EntityId),
     Group(drift_core::GroupId),
     /// An array, or a copy (by its place) of the open one.
     Array(drift_core::ArrayId, Option<u32>),
@@ -417,8 +418,8 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
     if let Some(x) = ed.offset_of(id) {
         return Picks::Offset(x);
     }
-    if let Some(s) = ed.sweep_of(id) {
-        return Picks::Sweep(s);
+    if let Some((s, run)) = ed.trim_run(id) {
+        return Picks::Trim(s, run);
     }
     // (Not from a line's midpoint, which picks as a point does.)
     if let Pick::Geometry(Target::Entity(_)) = pick

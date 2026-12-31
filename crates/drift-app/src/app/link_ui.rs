@@ -34,7 +34,15 @@ pub(crate) struct Link {
     /// call ran on, or was told of. (By connection: one assistant being told of a switch
     /// doesn't tell the others.)
     on: BTreeMap<u64, u64>,
+    /// What the user asked an assistant's help with (AI Assist), and the drawing
+    /// ([`Drawing::id`]) it is about: given to the assistant with the answer to its next
+    /// call on that drawing, once.
+    pub(crate) assist: Option<(u64, Value)>,
 }
+
+/// The most curves an AI Assist request lists by id (more are told by their number and
+/// where they are).
+const ASSIST_IDS: usize = 200;
 
 fn refusal(error: String) -> ToolOutput {
     ToolOutput {
@@ -91,6 +99,80 @@ impl DriftApp {
             };
             self.run_link_call(ctx, job, now);
         }
+    }
+
+    /// AI Assist: ask a connected assistant's help with what a clean-up left. `what` is what
+    /// was run ("Simplify", "Reduce to outline"), `tried` its settings, `did` what it says it
+    /// did, and `curves` what it was of as it is now (none: the whole drawing).
+    ///
+    /// An assistant only acts when the user speaks to it, so nothing is sent: the request
+    /// waits for the assistant's next call on this drawing and goes with that answer, and
+    /// words to start the assistant with are put on the clipboard for the user to paste
+    /// into its chat.
+    pub(crate) fn ai_assist(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        tried: Value,
+        did: &str,
+        curves: Option<&std::collections::BTreeSet<drift_core::EntityId>>,
+        now: f64,
+    ) {
+        let doc = &self.drawing.editor.doc;
+        let ids: Vec<drift_core::EntityId> = match curves {
+            Some(only) => only
+                .iter()
+                .copied()
+                .filter(|id| doc.contains(*id))
+                .collect(),
+            None => {
+                let all = doc.iter().filter(|(_, e)| !e.kind.is_point());
+                all.map(|(id, _)| id).collect()
+            }
+        };
+        let mut bounds = drift_core::Bounds::EMPTY;
+        for shape in ids.iter().filter_map(|id| doc.shape(*id)) {
+            let b = shape.bounds();
+            bounds.include(b.min);
+            bounds.include(b.max);
+        }
+        let name = self.drawing.file.name.clone();
+        let mut request = json!({
+            "from": "the user pressed AI Assist in Drift: they ran this clean-up and the result is not what they want. Look at it (`render` the area), say what you see, and make it better; ask them what they want different if they haven't said. Each change you make is an undo step of theirs",
+            "ran": what,
+            "with": tried,
+            "it_did": did,
+            "of": if curves.is_some() { "the curves picked" } else { "the whole drawing" },
+            "curves": ids.len(),
+        });
+        if !ids.is_empty() {
+            request["bounds"] = json!([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]);
+        }
+        if ids.len() <= ASSIST_IDS {
+            request["ids"] = json!(ids.iter().map(ToString::to_string).collect::<Vec<_>>());
+        }
+        if curves.is_some() && !ids.is_empty() {
+            self.drawing.editor.selection = ids.iter().copied().collect();
+        }
+        self.link.assist = Some((self.drawing.id, request));
+        ctx.copy_text(format!(
+            "AI Assist from Drift: I ran {what} on \"{name}\" and the result isn't what I want. \
+             Drift is holding the details for you (they come with your next call on the \
+             drawing, as `ai_assist`). Please look at the result and improve it. What I want \
+             different: "
+        ));
+        let connected = self.link.server.as_ref().map_or(0, LinkServer::connected);
+        let text = if !self.ai_link {
+            "AI Assist needs the AI link: tick Let AI assistants edit the open drawing in \
+             Preferences (Updates & Labs). The request is on the clipboard for when it is on."
+        } else if connected == 0 {
+            "AI Assist: no assistant is connected yet. The request is on the clipboard: paste \
+             it into your assistant's chat and say what you want different."
+        } else {
+            "AI Assist: the request is on the clipboard. Paste it into your assistant's chat \
+             and say what you want different."
+        };
+        self.set_status(text.into(), false, now);
     }
 
     /// Run one tool on the drawing in front.
@@ -218,6 +300,16 @@ impl DriftApp {
         }
         if let Some(o) = out.json.as_object_mut() {
             o.insert("drawing".into(), json!(self.drawing.file.name));
+            // What the user asked help with on this drawing goes with the first answer.
+            if self
+                .link
+                .assist
+                .as_ref()
+                .is_some_and(|(on, _)| *on == self.drawing.id)
+                && let Some((_, request)) = self.link.assist.take()
+            {
+                o.insert("ai_assist".into(), request);
+            }
         }
         job.reply(out);
         ctx.request_repaint();

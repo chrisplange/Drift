@@ -108,12 +108,63 @@ impl Document {
         out
     }
 
+    /// The blocks the open transaction added, changed or removed.
+    pub fn blocks_touched_in_transaction(&self) -> BTreeSet<BlockId> {
+        let keys = self.journal.iter().flat_map(|j| j.keys());
+        keys.filter_map(|k| match k {
+            Key::Block(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
+    }
+
     /// Sweep `id` as it was when the open transaction began.
     pub fn sweep_before_transaction(&self, id: SweepId) -> Option<Sweep> {
         match self.journal.as_ref().and_then(|j| j.get(&Key::Sweep(id))) {
             Some(Some(Record::Sweep(s))) => Some((**s).clone()),
             Some(_) => None,
             None => self.sweeps.get(&id).cloned(),
+        }
+    }
+
+    /// What sweep `id` made put back as it was when the open transaction began: what a sweep that
+    /// can't be made any more shows, wherever its path goes. (One begun in this transaction has
+    /// nothing to go back to, and keeps what it has.)
+    pub fn put_back_sweep(&mut self, id: SweepId) {
+        let Some(before) = (self.sweep_before_transaction(id)).filter(|s| !s.made.is_empty())
+        else {
+            return;
+        };
+        let Some(mut s) = self.sweeps.get(&id).cloned() else {
+            return;
+        };
+        // (Its points first, which its curves are on.)
+        let points = before.made.points.values();
+        for &e in points.chain(before.made.curves.values()) {
+            let Some(was) = self.entity_before_transaction(e) else {
+                continue;
+            };
+            // (Looking and on the layer it is now, if it is there.)
+            let to = Entity {
+                kind: was.kind,
+                ..self.entities.get(&e).copied().unwrap_or(was)
+            };
+            if self.entities.get(&e) != Some(&to) {
+                self.touch(e);
+                self.entities.insert(e, to);
+            }
+        }
+        // The record before what is left over goes, so that the sweep isn't taken as deleted.
+        let now: Vec<EntityId> = s.made.entities().collect();
+        s.lines = before.lines;
+        s.made = before.made;
+        let kept: BTreeSet<EntityId> = s.made.entities().collect();
+        let _ = self.set_sweep(id, s);
+        let gone: Vec<EntityId> = (now.into_iter())
+            .filter(|e| !kept.contains(e) && self.entities.contains_key(e))
+            .collect();
+        if !gone.is_empty() {
+            self.delete(gone);
         }
     }
 

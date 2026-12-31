@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use drift_core::{
     DVec2, Document, EntityId, EntityKind, Kind, Offset, OffsetId, PropertyDim, PropertyRef, Shape,
+    Side,
 };
 
 use crate::build::{BuildHit, Builds};
@@ -102,7 +103,8 @@ impl Editor {
     /// Among curves being copied, the offsets copied as records (every source curve is
     /// among them) and the pieces to leave out of the plain copy (theirs, and walls' parts,
     /// which the walls make again). An offset whose source isn't all copied has its pieces
-    /// copied as plain curves: a detached copy.
+    /// copied as plain curves: a detached copy. Sweeps likewise: along a copied path one is
+    /// copied as a sweep, and its lines are left out.
     pub(crate) fn copied_as_records(
         &self,
         curves: &BTreeSet<EntityId>,
@@ -343,7 +345,7 @@ impl Editor {
         self.commit("Show offset distance")
     }
 
-    /// Copies of offsets for copied curves, inside the open transaction: an offset all of
+    /// Copies of offsets (and [sweeps](Self::copy_sweeps_onto)) for copied curves, inside the open transaction: an offset all of
     /// whose source curves were copied (`curves` gives each one's copy) gets a copy along
     /// them, made when the transaction commits. A `mirrored` copy lies on the other side
     /// of its chain (a reflection swaps left and right); a whole circle's or ellipse's
@@ -355,6 +357,7 @@ impl Editor {
     ) {
         let records: Vec<Offset> = self.doc.offsets().map(|(_, o)| o.clone()).collect();
         copy_offsets(&records, &mut self.doc, curves, mirrored);
+        self.copy_sweeps_onto(curves, mirrored);
     }
 }
 
@@ -376,7 +379,37 @@ pub(crate) fn copied_as_records(
             left_out.extend(o.made.entities());
         }
     }
+    // (Along curves that aren't copied themselves, an offset's or a wall's faces, which are made
+    // again only later, a sweep's lines are copied as plain ones.)
+    let copied: Vec<EntityId> = crate::sweeps::along_copied(doc, curves)
+        .filter(|(_, s)| !s.source.iter().any(|c| left_out.contains(c)))
+        .flat_map(|(_, s)| s.made.entities())
+        .collect();
+    left_out.extend(copied);
     (records, left_out)
+}
+
+/// The side of `source` (a chain just mirrored in `doc`) that is the mirror image of `side` of
+/// what it is a copy of, and whether its travel turned round. A reflection swaps left and right,
+/// but not the outside and inside of a whole circle or ellipse. Nor the sides of an arc: arcs
+/// are stored counter-clockwise, so the copy of one runs the other way, and so does a chain that
+/// goes by how its first curve is stored (that one alone, or two that close).
+pub(crate) fn mirrored_side(doc: &Document, source: &[EntityId], side: Side) -> (Side, bool) {
+    let kind = |c: &EntityId| doc.get(*c).map(|e| e.kind);
+    let ends = |c: &EntityId| kind(c).and_then(|k| k.ends());
+    let as_stored = match source {
+        [_] => true,
+        [a, b] => match (ends(a), ends(b)) {
+            (Some(a), Some([c, d])) => a == [c, d] || a == [d, c],
+            _ => false,
+        },
+        _ => false,
+    };
+    match source.first().and_then(kind) {
+        Some(EntityKind::Circle { .. } | EntityKind::Ellipse { .. }) => (side, false),
+        Some(EntityKind::Arc { .. } | EntityKind::EllipseArc { .. }) if as_stored => (side, true),
+        _ => (side.flipped(), false),
+    }
 }
 
 /// Copies of the `records` whose source curves `curves` maps, into `dst`, with nothing made
@@ -389,16 +422,12 @@ pub(crate) fn copy_offsets(
 ) -> Vec<Option<OffsetId>> {
     let mut copy_of = |o: &Offset| {
         let source: Vec<_> = o.source.iter().map(|c| curves(*c)).collect::<Option<_>>()?;
-        let whole = o.source.len() == 1
-            && matches!(
-                dst.get(source[0]).map(|e| e.kind),
-                Some(EntityKind::Circle { .. } | EntityKind::Ellipse { .. })
-            );
-        let mut copy = Offset::new(source, o.side, o.distance);
+        let side = match mirrored {
+            true => mirrored_side(dst, &source, o.side).0,
+            false => o.side,
+        };
+        let mut copy = Offset::new(source, side, o.distance);
         copy.distance_expr = o.distance_expr.clone();
-        if mirrored && !whole {
-            copy.side = o.side.flipped();
-        }
         dst.add_offset(copy).ok()
     };
     records.iter().map(&mut copy_of).collect()

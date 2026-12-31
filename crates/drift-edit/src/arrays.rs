@@ -267,6 +267,9 @@ impl Editor {
             .arrays_touched_in_transaction()
             .into_iter()
             .collect();
+        let trim: HashSet<EntityId> = (self.doc.sweeps_touched_in_transaction().into_iter())
+            .flat_map(|s| self.sweep_curves(s))
+            .collect();
         let (copies, fills) = self.doc.copies_and_fills_touched_in_transaction();
         let hit = |id: &EntityId| {
             touched.contains(id)
@@ -288,7 +291,7 @@ impl Editor {
             let sized = !a.blocks.is_empty() && self.array_is_off(a);
             let source = sized
                 || records.contains(&id)
-                || a.source.iter().any(hit)
+                || a.source.iter().any(|c| trim.contains(c) || hit(c))
                 || a.layout.path().iter().any(hit)
                 || a.ties.points().any(|p| touched.contains(&p))
                 || a.blocks.iter().any(|i| copies.contains(i))
@@ -382,7 +385,7 @@ impl Editor {
     /// An edit that cut or rounded curves of an array's source gives it the curves that took
     /// their place: those made in the open transaction that join what is left of them (a
     /// fillet's arc, a split line's other half). A curve merely drawn from the source isn't
-    /// one. An offset in the source gives all its pieces.
+    /// one. An offset or a sweep in the source gives all its pieces.
     fn adopt_pieces(&mut self, id: ArrayId, touched: &HashSet<EntityId>) {
         let Some(a) = self.doc.array(id) else {
             return;
@@ -405,6 +408,13 @@ impl Editor {
                 if !source.contains(&c) {
                     source.push(c);
                 }
+            }
+        }
+        // (Likewise a sweep: a line put into its profile is copied too.)
+        let sweeps: BTreeSet<_> = source.iter().filter_map(|c| owners.sweep(*c)).collect();
+        for c in sweeps.into_iter().flat_map(|s| self.sweep_curves(s)) {
+            if !source.contains(&c) {
+                source.push(c);
             }
         }
         let taken = self.taken_over(&a.source, source, touched);
@@ -771,14 +781,15 @@ impl Editor {
         self.follow_arrays_live();
     }
 
-    /// Make the arrays again in a drag that has moved or sized their source another way than
+    /// Make the arrays and sweeps again in a drag that has moved or sized their source another way than
     /// [`drag`](Self::drag) does, and tell the index.
     pub(crate) fn follow_arrays_live(&mut self) {
-        if !self.doc.has_arrays() {
+        if !self.doc.has_arrays() && !self.doc.has_sweeps() {
             return;
         }
         let before = self.doc.revision();
         self.follow_arrays();
+        self.follow_sweeps();
         if self.doc.revision() != before {
             self.index
                 .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());

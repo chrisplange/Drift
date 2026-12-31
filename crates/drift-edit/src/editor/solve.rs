@@ -1093,6 +1093,10 @@ impl Editor {
             self.sync();
             return false;
         }
+        // (After the offsets and arrays: a sweep's path may be theirs.)
+        if self.follow_sweeps() {
+            self.refresh_driven();
+        }
         // (After all that makes geometry.)
         if self.drop_made_angles() > 0 && !self.out.has_message() {
             self.out.inform(crate::sandbox::ANGLES_GONE.to_owned());
@@ -1427,6 +1431,7 @@ impl Editor {
         let report = self.solve_in(&dragged, scope.clone());
         let ok = !self.new_conflicts(&report);
         self.index.update_moved(&self.doc, scope.iter().copied());
+        self.follow_sweeps_live();
         self.carry_hatches();
         (ok, removed)
     }

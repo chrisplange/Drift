@@ -206,12 +206,17 @@ impl Editor {
         view.hidden_things = original
             .hidden_things
             .iter()
-            .filter_map(|t| copied.thing(*t))
+            .flat_map(|t| copied.things_of(&source, *t))
             .collect();
         view.thing_looks = original
             .thing_looks
             .iter()
-            .filter_map(|(t, look)| Some((copied.thing(*t)?, *look)))
+            .flat_map(|(t, look)| {
+                copied
+                    .things_of(&source, *t)
+                    .into_iter()
+                    .map(|t| (t, *look))
+            })
             .collect();
         // (What a detail's copy shows is not in the view it was called out from.)
         if let Some(d) = &mut view.detail {

@@ -41,8 +41,8 @@ pub struct Copied {
     pub fills: BTreeSet<FillId>,
     /// Source fill → its copy, for every one copied.
     pub fills_of: BTreeMap<FillId, FillId>,
-    /// Source → copy of the rest a view can hide by itself: walls, openings, offsets, texts,
-    /// dimensions and annotations. (A wall copied in part is left out.)
+    /// Source → copy of the rest a view can hide by itself: walls, openings, offsets, sweeps,
+    /// texts, dimensions and annotations. (A wall copied in part is left out.)
     pub things: BTreeMap<ViewThing, ViewThing>,
     pub annotations: Vec<AnnotationId>,
 }
@@ -56,6 +56,25 @@ impl Copied {
             ViewThing::Fill(f) => self.fills_of.get(&f).map(|f| ViewThing::Fill(*f)),
             t => self.things.get(&t).copied(),
         }
+    }
+
+    /// What `t` of `src` is among the copies: its [copy](Self::thing), else, of an offset or a
+    /// sweep copied as plain curves, those.
+    pub fn things_of(&self, src: &Document, t: ViewThing) -> Vec<ViewThing> {
+        if let Some(copy) = self.thing(t) {
+            return vec![copy];
+        }
+        let curves: Vec<EntityId> = match t {
+            ViewThing::Offset(x) => (src.offset(x).into_iter())
+                .flat_map(|o| o.made.curves.values().copied())
+                .collect(),
+            ViewThing::Sweep(s) => (src.sweep(s).into_iter())
+                .flat_map(|s| s.made.curves.values().copied())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let copies = curves.iter().filter_map(|c| self.entities.get(c));
+        copies.map(|c| ViewThing::Curve(*c)).collect()
     }
 
     /// Whether the copy made nothing.
@@ -392,6 +411,22 @@ pub fn copy_into(
         let copy = copy.map(|c| (ViewThing::Offset(id), ViewThing::Offset(c)));
         out.things.extend(copy);
     }
+    // Sweeps along a copied path: sweeps along the copies, made now, bringing their profiles.
+    let mut blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    for (id, s) in crate::sweeps::along_copied(src, &picked_curves) {
+        let profile = (s.profile, s.set);
+        let profile = if same {
+            Some(profile)
+        } else {
+            bring_block(src, dst, profile, &mut blocks)
+        };
+        let copy = profile.and_then(|profile| {
+            let curves = |e: EntityId| map.get(&e).copied();
+            crate::sweeps::copy_sweep(src, s, dst, &curves, profile, false, &mut layer)
+        });
+        let copy = copy.map(|c| (ViewThing::Sweep(id), ViewThing::Sweep(c)));
+        out.things.extend(copy);
+    }
     // Fills bounded by their faces (a room's floor): onto the copies' faces, made now.
     let floors = crate::walls::face_fills(src, &walls, &|e| map.get(&e).copied(), &|p| p + offset);
     if !floors.is_empty() {
@@ -413,41 +448,16 @@ pub fn copy_into(
     for d in &mut dims {
         dst.bring_style(src, &mut d.style, None);
     }
-    let mut blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
     for &id in &picked.instances {
         let Some(mut i) = src.instance(id).copied() else {
             continue;
         };
         if !same {
-            let block = match blocks.get(&i.block) {
-                Some(b) => Some(*b),
-                None => src.block(i.block).map(|source| {
-                    let existing = dst
-                        .blocks()
-                        .find(|(_, b)| b.name == source.name)
-                        .map(|(id, _)| id);
-                    let to = existing.unwrap_or_else(|| {
-                        let mut block = source.clone();
-                        // (A file it follows is said in full there: its place from the
-                        // drawing's folder is from another drawing's.)
-                        if let Some(link) = &mut block.link {
-                            link.relative.clear();
-                        }
-                        // (Its category is the other drawing's of that name.)
-                        dst.bring_category(src, &mut block);
-                        dst.add_block(block)
-                    });
-                    blocks.insert(i.block, to);
-                    to
-                }),
+            let brought = bring_block(src, dst, (i.block, i.set), &mut blocks);
+            let Some((block, set)) = brought else {
+                continue;
             };
-            let Some(block) = block else { continue };
-            // The values the copy shows are a set of its own block's: in a block the other
-            // drawing already had under that name, the same set if it is the same block
-            // (brought along when it lacks it), and otherwise the block as drawn.
-            if i.set != drift_core::blocks::AS_DRAWN {
-                i.set = carried_set(src, dst, i.block, block, i.set);
-            }
+            i.set = set;
             i.block = block;
         }
         i.at += offset;
@@ -750,11 +760,54 @@ impl Editor {
     }
 }
 
-/// The walls, openings and offsets a document has (to tell the ones a paste made).
+/// The block of `dst` that a copy or a sweep of block `from` of `src`, drawn with `set`, is of
+/// there, and its set: the one of that name, else brought along. `brought` keeps which is which.
+fn bring_block(
+    src: &Document,
+    dst: &mut Document,
+    (from, set): (BlockId, u32),
+    brought: &mut BTreeMap<BlockId, BlockId>,
+) -> Option<(BlockId, u32)> {
+    let to = match brought.get(&from) {
+        Some(b) => *b,
+        None => {
+            let source = src.block(from)?;
+            let existing = dst
+                .blocks()
+                .find(|(_, b)| b.name == source.name)
+                .map(|(id, _)| id);
+            let to = existing.unwrap_or_else(|| {
+                let mut block = source.clone();
+                // (A file it follows is said in full there: its place from the drawing's
+                // folder is from another drawing's.)
+                if let Some(link) = &mut block.link {
+                    link.relative.clear();
+                }
+                // (Its category is the other drawing's of that name.)
+                dst.bring_category(src, &mut block);
+                dst.add_block(block)
+            });
+            brought.insert(from, to);
+            to
+        }
+    };
+    // The values shown are a set of its own block's: in a block the other drawing already had
+    // under that name, the same set if it is the same block (brought along when it lacks it),
+    // and otherwise the block as drawn.
+    let set = if set == drift_core::blocks::AS_DRAWN {
+        set
+    } else {
+        carried_set(src, dst, from, to, set)
+    };
+    Some((to, set))
+}
+
+/// The walls, openings, offsets and sweeps a document has (to tell the ones a paste made).
 struct Records {
     walls: BTreeSet<WallId>,
     openings: BTreeSet<OpeningId>,
     offsets: BTreeSet<OffsetId>,
+    sweeps: BTreeSet<drift_core::SweepId>,
 }
 
 impl Records {
@@ -763,11 +816,12 @@ impl Records {
             walls: doc.walls().map(|(id, _)| id).collect(),
             openings: doc.openings().map(|(id, _)| id).collect(),
             offsets: doc.offsets().map(|(id, _)| id).collect(),
+            sweeps: doc.sweeps().map(|(id, _)| id).collect(),
         }
     }
 }
 
-/// The formulas of walls, openings and offsets pasted into `doc` (those not in `before`)
+/// The formulas of walls, openings, offsets and sweeps pasted into `doc` (those not in `before`)
 /// that its variables don't give the size copied, unlinked: the size copied stays (#605).
 /// That is a formula naming a variable the drawing lacks (it would refuse every later
 /// variable change) or one of the same name with another value (it would resize the copy
@@ -841,6 +895,23 @@ fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String
             unlinked.push(format!("offset distance `{e}`"));
             offsets.push(id);
         }
+    }
+    let mut sweeps = Vec::new();
+    for (id, s) in doc.sweeps().filter(|(id, _)| !before.sweeps.contains(id)) {
+        if let Some(e) = unmatched(&Some(s.reveal.clone())) {
+            unlinked.push(format!("sweep reveal `{e}`"));
+            let reveal = s.reveal.value.into();
+            sweeps.push((
+                id,
+                drift_core::Sweep {
+                    reveal,
+                    ..s.clone()
+                },
+            ));
+        }
+    }
+    for (id, s) in sweeps {
+        let _ = doc.set_sweep(id, s);
     }
     for id in walls {
         if let Some(mut w) = doc.wall(id).cloned() {

@@ -884,3 +884,376 @@ fn a_gap_between_curved_walls_drives_them() {
     ed.set_dimension(gap, 150.0).unwrap();
     assert!((r(&ed, inner.0) - 70.0).abs() < 1e-6, "{}", r(&ed, inner.0));
 }
+
+/// Two quarter-round walls 10 thick about one centre, their centrelines R100 and `outer`,
+/// and the facing faces (the inner wall's outer one first).
+fn curved_walls(
+    outer: f64,
+) -> (
+    Editor,
+    [EntityId; 2],
+    [drift_core::WallId; 2],
+    [EntityId; 2],
+) {
+    use drift_core::Part;
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let mut arc = |r: f64| {
+        let c = ed.doc.add_point(v(0.0, 0.0));
+        let s = ed.doc.add_point(v(r, 0.0));
+        let e = ed.doc.add_point(v(0.0, r));
+        let arc = ed.doc.add_arc(c, s, e).unwrap();
+        (arc, wall_along(&mut ed, arc))
+    };
+    let (a, b) = (arc(100.0), arc(outer));
+    ed.commit("Walls");
+    let faces = [face(&ed, a.1, Part::Right), face(&ed, b.1, Part::Left)];
+    (ed, [a.0, b.0], [a.1, b.1], faces)
+}
+
+fn size(ed: &mut Editor, curve: EntityId, value: f64) -> ConstraintId {
+    ed.add_dimension(Constraint::Radius { curve, value }, None)
+        .unwrap()
+}
+
+/// The late review of #860: a size that leaves a curved wall no room inside (its centreline
+/// at or under half its thickness) is refused, the walls as they were, by a gap and by a
+/// radius on the face. (It was taken, the walls left drawn as before with the new size on
+/// them.)
+#[test]
+fn a_size_that_leaves_a_curved_wall_no_room_is_refused() {
+    let (mut ed, arcs, _, [a, b]) = curved_walls(200.0);
+    size(&mut ed, arcs[1], 200.0);
+    let gap = ed
+        .add_dimension(Constraint::RadialGap { a, b, value: 90.0 }, None)
+        .unwrap();
+    let r = |ed: &Editor, id| drift_solver::radius_of(&ed.doc, id).unwrap();
+    for typed in [185.0, 186.0, 189.0, 189.99, 190.0, 195.0] {
+        assert!(ed.set_dimension(gap, typed).is_err(), "{typed} taken");
+        assert!((r(&ed, arcs[0]) - 100.0).abs() < 1e-6, "{typed}");
+        assert!((ed.dimension_value(gap).unwrap() - 90.0).abs() < 1e-6);
+    }
+    // One with just room: taken, and the faces drawn where it says.
+    ed.set_dimension(gap, 184.0).unwrap();
+    assert!((r(&ed, arcs[0]) - 6.0).abs() < 1e-6);
+    assert!((r(&ed, b) - r(&ed, a) - 184.0).abs() < 1e-6);
+
+    let (mut ed, arcs, _, [a, _]) = curved_walls(200.0);
+    let radius = size(&mut ed, a, 105.0);
+    for typed in [10.0, 5.01, 4.0] {
+        assert!(ed.set_dimension(radius, typed).is_err(), "{typed} taken");
+        assert!((r(&ed, arcs[0]) - 100.0).abs() < 1e-6, "{typed}");
+    }
+    ed.set_dimension(radius, 11.0).unwrap();
+    assert!((r(&ed, a) - 11.0).abs() < 1e-6);
+}
+
+/// A curved wall already without room (a file can hold one) blocks no other edit.
+#[test]
+fn a_curved_wall_without_room_before_blocks_nothing() {
+    let (mut ed, arcs, walls, [a, _]) = curved_walls(200.0);
+    size(&mut ed, a, 105.0);
+    // (Thicker than it has room for, as if so from a file.)
+    let mut doc = ed.doc.clone();
+    doc.begin();
+    let mut w = doc.wall(walls[0]).unwrap().clone();
+    w.thickness = 210.0;
+    doc.set_wall(walls[0], w).unwrap();
+    doc.commit("File");
+    let mut ed = Editor::new(doc);
+    size(&mut ed, arcs[1], 200.0);
+    let l = {
+        ed.doc.begin();
+        let l = line(&mut ed, v(900.0, 0.0), v(950.0, 9.0));
+        assert!(ed.commit("Line"));
+        l
+    };
+    ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: l.0 }])
+        .unwrap();
+}
+
+/// The late review of #860: a reference on walls' faces made driving holds what it reads,
+/// the walls made again since included (it held the size from before they were).
+#[test]
+fn a_reference_on_faces_made_driving_holds_what_it_reads() {
+    for change in 0..3 {
+        let (mut ed, arcs, walls, [a, b]) = curved_walls(200.0);
+        let gap = ed
+            .add_dimension(Constraint::RadialGap { a, b, value: 90.0 }, None)
+            .unwrap();
+        ed.set_driven(gap, true).unwrap();
+        let reads = match change {
+            0 => {
+                size(&mut ed, arcs[0], 100.0);
+                let d = ed.doc.constraints().last().unwrap().0;
+                ed.set_dimension(d, 150.0).unwrap();
+                40.0
+            }
+            1 => {
+                ed.doc.begin();
+                let mut w = ed.doc.wall(walls[0]).unwrap().clone();
+                w.thickness = 30.0;
+                ed.doc.set_wall(walls[0], w).unwrap();
+                assert!(ed.commit("Thicker"));
+                80.0
+            }
+            _ => {
+                size(&mut ed, arcs[0], 100.0);
+                let d = ed.doc.constraints().last().unwrap().0;
+                ed.set_dimension(d, 300.0).unwrap();
+                110.0
+            }
+        };
+        let r = |ed: &Editor| arcs.map(|id| drift_solver::radius_of(&ed.doc, id).unwrap());
+        let was = r(&ed);
+        assert!((ed.dimension_value(gap).unwrap() - reads).abs() < 1e-6);
+        ed.set_driven(gap, false).unwrap();
+        assert!((ed.dimension_value(gap).unwrap() - reads).abs() < 1e-6);
+        let now = r(&ed);
+        for i in 0..2 {
+            assert!(
+                (now[i] - was[i]).abs() < 1e-6,
+                "{change}: {was:?} -> {now:?}"
+            );
+        }
+    }
+}
+
+/// An L of two walls 100 thick, a free wall 150 thick beside it: their centrelines.
+fn ell_and_free(b_end: DVec2, c_end: DVec2) -> (Editor, [[EntityId; 3]; 3], [EntityId; 3]) {
+    use drift_core::Part;
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = line(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let e = ed.doc.add_point(b_end);
+    let b = (ed.doc.add_line(a.2, e).unwrap(), a.2, e);
+    let c = line(&mut ed, v(6000.0, 300.0), c_end);
+    let path = |ed: &mut Editor, curves: Vec<EntityId>, thickness: f64| {
+        let centre = (ed.doc.add_path(drift_core::Path {
+            curves,
+            closed: false,
+        }))
+        .unwrap();
+        let mut w = drift_core::Wall::new(centre, thickness, ed.doc.current_layer());
+        w.justify = drift_core::Justify::Centre;
+        ed.doc.add_wall(w).unwrap()
+    };
+    path(&mut ed, vec![a.0], 100.0);
+    let wb = path(&mut ed, vec![b.0], 100.0);
+    let wc = path(&mut ed, vec![c.0], 150.0);
+    ed.commit("Walls");
+    let faces = [
+        face(&ed, wb, Part::Left),
+        face(&ed, wc, Part::Left),
+        face(&ed, wc, Part::Right),
+    ];
+    (ed, [a, b, c].map(|l| [l.0, l.1, l.2]), faces)
+}
+
+fn lengths(ed: &Editor, lines: &[[EntityId; 3]]) -> Vec<f64> {
+    (lines.iter())
+        .map(|l| at(ed, l[1]).distance(at(ed, l[2])))
+        .collect()
+}
+
+/// The late review of #860: the active wall is kept where it is only where that doesn't
+/// fling a wall nothing asked about, when the relation can be met without: the L's other leg
+/// came out 18 m long from 4.
+#[test]
+fn an_active_wall_flings_no_wall_the_relation_can_leave_alone() {
+    for (b_end, c_end) in [
+        (v(4300.0, 3000.0), v(5700.0, 3300.0)),
+        (v(4005.0, 3000.0), v(5995.0, 3300.0)),
+    ] {
+        let (mut ed, lines, faces) = ell_and_free(b_end, c_end);
+        let was = lengths(&ed, &lines);
+        relate(&mut ed, &faces[..2], true, "Perpendicular").unwrap();
+        for (l0, l1) in was.iter().zip(lengths(&ed, &lines)) {
+            assert!((l0 - l1).abs() < 0.01 * l0, "{b_end}: {l0} -> {l1}");
+        }
+        let (u, w) = (
+            direction(&ed, lines[1][1], lines[1][2]),
+            direction(&ed, lines[2][1], lines[2][2]),
+        );
+        assert!(u.dot(w).abs() < 1e-9);
+        ed.undo();
+        assert_eq!(lengths(&ed, &lines), was);
+    }
+}
+
+/// A distance typed past a detail beside a sized house stretches the detail's line, however
+/// far: the house it is measured from stays (the review of #1030: past three times the
+/// line's length the house was moved instead). As drawn, with nothing active and with either
+/// of the two.
+#[test]
+fn a_typed_distance_never_moves_what_it_is_measured_from() {
+    for typed in [2300.0, 4990.0, 5010.0, 6000.0] {
+        for active in 0..3 {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let p = [
+                v(0.0, 0.0),
+                v(12000.0, 0.0),
+                v(12000.0, 8000.0),
+                v(0.0, 8000.0),
+            ]
+            .map(|p| ed.doc.add_point(p));
+            let sides: Vec<EntityId> = (0..4)
+                .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+                .collect();
+            let q = [
+                v(14000.0, 700.0),
+                v(14000.0, 1000.0),
+                v(15000.0, 1000.0),
+                v(15000.0, 1600.0),
+            ]
+            .map(|p| ed.doc.add_point(p));
+            let run: Vec<EntityId> = (0..3)
+                .map(|i| ed.doc.add_line(q[i], q[i + 1]).unwrap())
+                .collect();
+            ed.commit("House and detail");
+            for (line, level) in [
+                (sides[0], true),
+                (sides[1], false),
+                (sides[2], true),
+                (sides[3], false),
+                (run[0], false),
+                (run[1], true),
+                (run[2], false),
+            ] {
+                let c = if level {
+                    Constraint::Horizontal { line }
+                } else {
+                    Constraint::Vertical { line }
+                };
+                ed.add_constraints("Square", &[c]).unwrap();
+            }
+            for (a, b, value) in [(p[0], p[1], 12000.0), (p[1], p[2], 8000.0)] {
+                ed.add_dimension(Constraint::Distance { a, b, value }, None)
+                    .unwrap();
+            }
+            let d = ed
+                .add_dimension(
+                    Constraint::PointLineDistance {
+                        point: q[2],
+                        line: sides[1],
+                        value: 3000.0,
+                    },
+                    None,
+                )
+                .unwrap();
+            let picked = [None, Some(sides[1]), Some(q[2])][active];
+            ed.selection = picked.into_iter().collect();
+            ed.set_active(picked);
+            let house = p.map(|p| at(&ed, p));
+            ed.set_dimension(d, typed).unwrap();
+            if active < 2 {
+                let moved = (p.iter().zip(house))
+                    .map(|(p, was)| at(&ed, *p).distance(was))
+                    .fold(0.0, f64::max);
+                assert!(moved < 1e-6, "{typed}, active {active}: {moved}");
+            }
+            assert!((ed.dimension_value(d).unwrap() - typed).abs() < 1e-5);
+        }
+    }
+}
+
+/// A file that holds a curved wall too tight for a radius on its face blocks no work on
+/// others, nor on it (the review of #1030: every edit of any wall's record was undone).
+#[test]
+fn a_wall_too_tight_in_a_file_blocks_no_other_wall() {
+    let (mut ed, arcs, walls, [a, _]) = curved_walls(200.0);
+    size(&mut ed, a, 105.0);
+    let mut doc = ed.doc.clone();
+    doc.begin();
+    let thick = |doc: &mut drift_core::Document, w: drift_core::WallId, t: f64| {
+        let mut wall = doc.wall(w).unwrap().clone();
+        wall.thickness = t;
+        doc.set_wall(w, wall).unwrap();
+    };
+    thick(&mut doc, walls[0], 230.0);
+    doc.commit("File");
+    let open = || Editor::new(doc.clone());
+
+    let mut ed = open();
+    ed.doc.begin();
+    let l = line(&mut ed, v(900.0, 0.0), v(950.0, 0.0));
+    wall_along(&mut ed, l.0);
+    assert!(ed.commit("New wall"), "{:?}", ed.out.notice);
+
+    let mut ed = open();
+    ed.doc.begin();
+    thick(&mut ed.doc, walls[1], 20.0);
+    assert!(ed.commit("Another thicker"), "{:?}", ed.out.notice);
+
+    let mut ed = open();
+    ed.doc.begin();
+    ed.doc.remove_wall(walls[1]);
+    assert!(ed.commit("Another deleted"), "{:?}", ed.out.notice);
+
+    // (Still not enough, but better.)
+    let mut ed = open();
+    ed.doc.begin();
+    thick(&mut ed.doc, walls[0], 220.0);
+    assert!(ed.commit("Thinner"), "{:?}", ed.out.notice);
+
+    // One with room is still held to it.
+    let (mut ed, ..) = curved_walls(200.0);
+    let _ = arcs;
+    let w = ed.doc.walls().next().unwrap();
+    let (w, a) = (w.0, face(&ed, w.0, drift_core::Part::Right));
+    size(&mut ed, a, 105.0);
+    ed.doc.begin();
+    thick(&mut ed.doc, w, 230.0);
+    assert!(!ed.commit("Too thick"));
+}
+
+/// A curved wall without room is copied as it is, its size with it (the review of #1030).
+#[test]
+fn a_curved_wall_without_room_can_be_copied() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let ps = [v(0.0, 0.0), v(4.0, 0.0), v(0.0, 4.0)].map(|p| ed.doc.add_point(p));
+    let arc = ed.doc.add_arc(ps[0], ps[1], ps[2]).unwrap();
+    wall_along(&mut ed, arc);
+    assert!(ed.commit("Wall"));
+    size(&mut ed, arc, 4.0);
+    // What a paste does: a second one like it, wall and size, in one step.
+    ed.doc.begin();
+    let ps = [v(50.0, 0.0), v(54.0, 0.0), v(50.0, 4.0)].map(|p| ed.doc.add_point(p));
+    let copy = ed.doc.add_arc(ps[0], ps[1], ps[2]).unwrap();
+    wall_along(&mut ed, copy);
+    ed.doc
+        .add_constraint(Constraint::Radius {
+            curve: copy,
+            value: 4.0,
+        })
+        .unwrap();
+    assert!(ed.commit("Paste"), "{:?}", ed.out.notice);
+}
+
+/// Equal to the active line still takes its length, though a side the relation doesn't name
+/// comes out over three times as long: the plain solve stretches that one too.
+#[test]
+fn equal_to_the_active_line_still_takes_its_length() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let p = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 60.0), v(0.0, 60.0)].map(|p| ed.doc.add_point(p));
+    let sides: Vec<EntityId> = (0..4)
+        .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+        .collect();
+    let long = line(&mut ed, v(0.0, 200.0), v(350.0, 200.0));
+    ed.commit("Rectangle");
+    for i in [0, 2] {
+        ed.add_constraints("H", &[Constraint::Horizontal { line: sides[i] }])
+            .unwrap();
+        ed.add_constraints("V", &[Constraint::Vertical { line: sides[i + 1] }])
+            .unwrap();
+    }
+    relate(&mut ed, &[sides[0], long.0], true, "Equal").unwrap();
+    assert!((at(&ed, p[0]).distance(at(&ed, p[1])) - 350.0).abs() < 1e-6);
+    assert_eq!(
+        [at(&ed, long.1), at(&ed, long.2)],
+        [v(0.0, 200.0), v(350.0, 200.0)]
+    );
+}

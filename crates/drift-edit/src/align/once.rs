@@ -743,8 +743,7 @@ impl Editor {
         // (A point on a curve goes by its curves' layers, looked at when it moves.)
         let on_curve = kind == Kind::Point
             && self.index.users_of(by).next().is_some()
-            && self.array_of(by).is_none()
-            && self.offset_of(by).is_none();
+            && !self.only_follows(by);
         let owned = if on_curve { None } else { self.owned_once(by)? };
         let thing = match owned {
             Some(thing) => thing,
@@ -787,6 +786,9 @@ impl Editor {
     fn owned_once(&self, id: EntityId) -> Result<Option<Thing>, Refusal> {
         if self.array_of(id).is_some() {
             return Err("an array's copies follow their source: pick the source".into());
+        }
+        if self.sweep_of(id).is_some() {
+            return Err("a sweep's lines follow its path: pick the path".into());
         }
         if self.offset_of(id).is_some() {
             return Err("an offset's curves follow their source: pick the source".into());
@@ -2401,6 +2403,7 @@ impl Editor {
             self.follow_walls_within();
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
             if self.doc.iter().map(|(_, e)| e.kind).eq(was) {
                 return Ok(());
             }

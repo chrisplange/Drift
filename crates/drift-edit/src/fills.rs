@@ -949,6 +949,18 @@ pub(crate) struct FillShapesCache {
     fills: Rc<Vec<FillId>>,
 }
 
+impl FillShapesCache {
+    /// The shapes as last found.
+    pub(crate) fn shapes(&self) -> &BTreeMap<FillId, FillShape> {
+        &self.shapes
+    }
+
+    /// The revision of the drawing they were found at.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 /// The sketch's solid curves with their bounds, in document order: what
 /// [`Editor::uncrossed_region`] finds a crossed fill's area among. With a tree of their
 /// boxes: a big drawing has many crossed fills, each looking for the curves near it.
@@ -3279,6 +3291,21 @@ impl Editor {
         Some(r.outer.curves().into_iter().map(|i| ids[i]).collect())
     }
 
+    /// The layers whose curves together close an area round `p`, in a drawing that finds each
+    /// layer's areas on their own (where none is closed round `p`).
+    fn layers_round(&self, p: DVec2) -> Option<Vec<String>> {
+        if !self.doc.rules().regions_by_layer {
+            return None;
+        }
+        let (regions, ids) = self.areas_of_all_layers();
+        let r = region_at(&regions, p)?;
+        let layers: BTreeSet<LayerId> = (r.outer.curves().into_iter())
+            .filter_map(|i| Some(self.doc.get(*ids.get(i)?)?.layer))
+            .collect();
+        let name = |l: &LayerId| self.doc.layer(*l).map(|x| x.name.clone());
+        Some(layers.iter().filter_map(name).collect())
+    }
+
     /// The layer the fill of a shape drawn as one (a rectangle, a circle, a closed polyline)
     /// goes on: the shape's, so the two are shown, hidden and exported together. The current
     /// layer where the shape is on more layers than one, or its layer is locked.
@@ -3300,9 +3327,17 @@ impl Editor {
 
     /// Fill the closed area around `p` with the current fill style, and select the fill.
     pub fn add_fill_at(&mut self, p: DVec2) -> Result<FillId, String> {
-        let boundary = self
-            .boundary_at(p)
-            .ok_or("Click inside a closed area to fill it")?;
+        let Some(boundary) = self.boundary_at(p) else {
+            return Err(match self.layers_round(p) {
+                Some(layers) => format!(
+                    "The area here is closed by lines on different layers ({}), and this drawing \
+                     finds closed areas on each layer separately: turn that off in Drawing \
+                     settings, or put its outline on one layer",
+                    layers.join(", ")
+                ),
+                None => "Click inside a closed area to fill it".into(),
+            });
+        };
         let mut fill = Fill::new(boundary, p, FillKind::Solid);
         self.prefs.fill_style.apply(&mut fill);
         // Inside a shape drawn as one (the area is its inside): the fill is the shape's.
@@ -3968,7 +4003,7 @@ impl FillGraphics {
 }
 
 /// The default colour of solid fills without a colour of their own or their layer's.
-fn default_fill_color(dark: bool) -> Rgb {
+pub(crate) fn default_fill_color(dark: bool) -> Rgb {
     if dark {
         Rgb([0x9a, 0xa6, 0xb8])
     } else {

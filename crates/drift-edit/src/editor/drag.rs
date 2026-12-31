@@ -783,10 +783,11 @@ impl Editor {
                 );
             }
         }
-        if self.doc.has_offsets() || self.doc.has_arrays() {
+        if self.doc.has_offsets() || self.doc.has_arrays() || self.doc.has_sweeps() {
             let before = self.doc.revision();
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
             follows_changed |= self.doc.revision() != before;
             if self.doc.revision() != before {
                 self.index.update_moved_with_curves(
@@ -930,10 +931,11 @@ impl Editor {
                 );
             }
         }
-        if self.doc.has_offsets() || self.doc.has_arrays() {
+        if self.doc.has_offsets() || self.doc.has_arrays() || self.doc.has_sweeps() {
             let before = self.doc.revision();
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
             if self.doc.revision() != before {
                 self.index.update_moved_with_curves(
                     &self.doc,
@@ -1201,9 +1203,7 @@ impl Editor {
         } else {
             Default::default()
         };
-        let made: HashSet<EntityId> = if solving
-            && (self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays())
-        {
+        let made: HashSet<EntityId> = if solving && self.doc.has_made() {
             self.doc.wall_owners().of.into_keys().collect()
         } else {
             HashSet::new()
@@ -1219,20 +1219,20 @@ impl Editor {
         // (Only parts that solve can fail to land; the rest pay nothing for it.)
         if curves && solving {
             // What walls, openings and offsets made, the walls' centrelines, and the offsets'
-            // sources: geometry with a record that remakes it, which a part isn't moved with.
-            let owned: HashSet<EntityId> =
-                if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
-                    made.iter()
-                        .copied()
-                        .chain(
-                            self.doc
-                                .offsets()
-                                .flat_map(|(_, o)| o.source.iter().copied()),
-                        )
-                        .collect()
-                } else {
-                    HashSet::new()
-                };
+            // sources: geometry with a record that remakes it, which a part isn't moved with. (Not
+            // sweeps' paths: a sweep is made again from wherever its path lands.)
+            let owned: HashSet<EntityId> = if self.doc.has_made() {
+                made.iter()
+                    .copied()
+                    .chain(
+                        self.doc
+                            .offsets()
+                            .flat_map(|(_, o)| o.source.iter().copied()),
+                    )
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             let edit_scope = self.edit_scope();
             for part in out.iter_mut().filter(|p| p.needs_solve) {
                 let pinned = part.constraints.iter().any(|(_, c)| pins(c))
@@ -1425,12 +1425,11 @@ impl Editor {
     #[cfg(test)]
     fn find_held_shapes_alone(&self, part: &mut DragPart) {
         let locked = self.doc.held_entities();
-        let made: HashSet<EntityId> =
-            if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
-                self.doc.wall_owners().of.into_keys().collect()
-            } else {
-                HashSet::new()
-            };
+        let made: HashSet<EntityId> = if self.doc.has_made() {
+            self.doc.wall_owners().of.into_keys().collect()
+        } else {
+            HashSet::new()
+        };
         self.find_held_shapes(part, &locked, &made);
     }
 

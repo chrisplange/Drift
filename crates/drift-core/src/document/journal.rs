@@ -57,6 +57,7 @@ pub(super) enum Key {
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
+    Sweep(SweepId),
     Array(ArrayId),
     ArrayKinds(ArrayId),
     LinkedView(LinkedViewId),
@@ -113,6 +114,7 @@ pub(super) enum Record {
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
+    Sweep(Box<Sweep>),
     Array(Box<Array>),
     ArrayKinds(Box<ArrayKinds>),
     LinkedView(Box<LinkedView>),
@@ -152,6 +154,12 @@ impl Record {
             }
             Record::Text(t) => t.text.len(),
             Record::Offset(o) => std::mem::size_of_val(o.source.as_slice()),
+            Record::Sweep(s) => {
+                std::mem::size_of_val(s.source.as_slice())
+                    + s.lines.len() * size_of::<(u16, f64)>()
+                    + s.made.curves.len() * size_of::<(crate::SweepPart, EntityId)>()
+                    + s.made.points.len() * size_of::<(crate::SweepPoint, EntityId)>()
+            }
             Record::Array(a) => {
                 let pairs = a.made.curves.len()
                     + a.made.points.len()
@@ -263,6 +271,7 @@ impl Record {
             Record::Wall(b) => size_of_val(&**b),
             Record::Opening(b) => size_of_val(&**b),
             Record::Offset(b) => size_of_val(&**b),
+            Record::Sweep(b) => size_of_val(&**b),
             Record::Array(b) => size_of_val(&**b),
             Record::ArrayKinds(b) => size_of_val(&**b),
             Record::LinkedView(b) => size_of_val(&**b),
@@ -1173,6 +1182,12 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Offset),
+            Key::Sweep(id) => self
+                .sweeps
+                .get(&id)
+                .cloned()
+                .map(Box::new)
+                .map(Record::Sweep),
             Key::Array(id) => self
                 .arrays
                 .get(&id)
@@ -1493,6 +1508,12 @@ impl Document {
             (Key::Offset(id), _) => {
                 self.offsets.remove(&id);
             }
+            (Key::Sweep(id), Some(Record::Sweep(s))) => {
+                self.sweeps.insert(id, *s);
+            }
+            (Key::Sweep(id), _) => {
+                self.sweeps.remove(&id);
+            }
             (Key::Array(id), Some(Record::Array(a))) => {
                 self.arrays.insert(id, *a);
             }
@@ -1591,6 +1612,7 @@ impl Document {
         keys.extend(self.property_dims.keys().map(|id| Key::PropertyDim(*id)));
         keys.extend(self.openings.keys().map(|id| Key::Opening(*id)));
         keys.extend(self.offsets.keys().map(|id| Key::Offset(*id)));
+        keys.extend(self.sweeps.keys().map(|id| Key::Sweep(*id)));
         keys.extend(self.arrays.keys().map(|id| Key::Array(*id)));
         keys.extend(self.array_kinds.keys().map(|id| Key::ArrayKinds(*id)));
         keys.extend(self.linked_views.keys().map(|id| Key::LinkedView(*id)));

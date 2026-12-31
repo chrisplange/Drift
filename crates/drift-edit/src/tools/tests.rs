@@ -9069,6 +9069,54 @@ fn a_gap_adds_no_concentric_the_sketch_already_implies() {
     }
 }
 
+/// Centres held together one way only (both level by a Fix Y, or both on one level line) are
+/// not concentric yet: the gap adds the Concentric, and they stay together (the late review
+/// of #860: it was left out, and a drag took them 30 mm apart with the gap still on them).
+#[test]
+fn a_gap_holds_centres_the_sketch_holds_only_one_way() {
+    for on_a_line in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (c1, c2) = (ed.doc.add_point(v(0.0, 0.0)), ed.doc.add_point(v(0.0, 0.0)));
+        let inner = ed.doc.add_circle(c1, 40.0).unwrap();
+        let outer = ed.doc.add_circle(c2, 65.0).unwrap();
+        let ends = [v(-200.0, 0.0), v(200.0, 0.0)].map(|p| ed.doc.add_point(p));
+        let l = ed.doc.add_line(ends[0], ends[1]).unwrap();
+        ed.commit("Rings");
+        let held: Vec<Constraint> = if on_a_line {
+            ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: l }])
+                .unwrap();
+            [c1, c2]
+                .map(|point| Constraint::PointOnCurve { point, curve: l })
+                .into()
+        } else {
+            [c1, c2]
+                .map(|point| Constraint::FixY { point, y: 0.0 })
+                .into()
+        };
+        for c in held {
+            ed.add_constraints("Held", &[c]).unwrap();
+        }
+        let gap = Constraint::RadialGap {
+            a: inner,
+            b: outer,
+            value: 25.0,
+        };
+        ed.add_constraints("Gap", &[gap]).unwrap();
+        assert!(
+            ed.doc
+                .constraints()
+                .any(|(_, c)| matches!(c, Constraint::Concentric { .. })),
+            "on a line {on_a_line}"
+        );
+        let to = ed.doc.point(c2).unwrap() + v(30.0, 0.0);
+        ed.move_point_to(c2, to);
+        let apart = (ed.doc.point(c1).unwrap()).distance(ed.doc.point(c2).unwrap());
+        assert!(apart < 1e-6, "on a line {on_a_line}: {apart} apart");
+        assert!(ed.analysis().conflicts.is_empty());
+    }
+}
+
 /// A gap made a reference, its circles dragged past each other, then made driving again
 /// holds them as they are now, inner first: nothing moves (their sizes swapped: re-review
 /// of #521, #523).
@@ -11500,5 +11548,37 @@ fn a_quarter_turn_that_bends_leaves_the_variable() {
                 .is_ok()
         );
         assert!(ed.set_variable(w, "7 mm").is_ok(), "{between}");
+    }
+}
+
+/// Shift-clicking texts one after another picks them all: on empty canvas, and where each
+/// stands on a filled shape (lettering on a sign).
+#[test]
+fn shift_clicking_texts_adds_each_to_the_pick() {
+    for filled in [false, true] {
+        let mut ed = Editor::default();
+        let mut texts = Vec::new();
+        for k in 0..4 {
+            let x = f64::from(k) * 300.0;
+            if filled {
+                let mut rect = RectangleTool::default();
+                click(&mut ed, &mut rect, v(x, 0.0));
+                click(&mut ed, &mut rect, v(x + 250.0, 60.0));
+                ed.add_fill_at(v(x + 125.0, 5.0)).expect("a fill");
+            }
+            let mut t = drift_core::SketchText::new("MADE WITH LOVE", v(x + 125.0, 20.0), 20.0);
+            t.align = drift_core::TextAlign::Center;
+            texts.push(ed.add_text(t));
+        }
+        ed.selected_texts.clear();
+        ed.selection.clear();
+        let mut tool = SelectTool::default();
+        click(&mut ed, &mut tool, v(125.0, 30.0));
+        assert_eq!(ed.selected_texts.len(), 1, "filled: {filled}");
+        for k in 1..4 {
+            shift_click(&mut ed, &mut tool, v(f64::from(k) * 300.0 + 125.0, 30.0));
+        }
+        let picked: Vec<_> = ed.selected_texts.iter().copied().collect();
+        assert_eq!(picked, texts, "filled: {filled}");
     }
 }

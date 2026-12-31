@@ -95,12 +95,13 @@ type Kind = fn(&mut DriftApp, &mut egui::Ui, &mut Skeleton) -> bool;
 
 /// Every inspector of the model, in the order they are tried: the first whose selection it
 /// is shows. The last takes whatever is left (curves, a region, nothing).
-const KINDS: [(&str, Kind); 14] = [
+const KINDS: [(&str, Kind); 15] = [
     ("fill tool", DriftApp::fill_tool_inspector),
     ("room", DriftApp::room_inspector),
     ("opening", DriftApp::opening_inspector),
     ("wall", DriftApp::wall_inspector),
     ("offset", DriftApp::offset_inspector),
+    ("sweep", DriftApp::sweep_inspector),
     ("array", DriftApp::array_inspector),
     ("mixed", DriftApp::mixed_inspector),
     ("annotation", DriftApp::annotation_inspector),

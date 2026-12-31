@@ -28,6 +28,8 @@ impl Editor {
             ("an offset's", lines)
         } else if self.array_of(id).is_some() {
             ("an array's", lines)
+        } else if self.sweep_of(id).is_some() {
+            ("a sweep's", lines)
         } else {
             return None;
         };

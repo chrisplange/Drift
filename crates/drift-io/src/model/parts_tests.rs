@@ -147,6 +147,31 @@ fn a_part_left_out_takes_its_lines_and_shows_what_it_hid() {
     assert_eq!((none.curve_count(), none.size), (0, all.size));
 }
 
+/// The solids it is cut as are found once, wherever it is cut, and again when others are shown.
+#[test]
+fn solids_are_kept_while_the_same_parts_are_shown() {
+    let m = house();
+    let mut o = with(&[Side::SectionFront, Side::SectionPlan]);
+    let solids = |o: &Options| m.solids(&m.without(&o.left_out), &o.left_out);
+    m.views(&o).unwrap();
+    let all = solids(&o);
+    for (cut, left_out) in [
+        (0.3, None),
+        (0.3, Some("Slab")),
+        (0.6, Some("Slab")),
+        (0.6, None),
+    ] {
+        o.cuts = o.sides.iter().map(|side| (*side, cut)).collect();
+        o.left_out = left_out.map(str::to_owned).into_iter().collect();
+        // As a model just read draws it.
+        assert_eq!(m.views(&o).unwrap(), house().views(&o).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&solids(&o), &solids(&o)));
+        if cut == 0.3 && left_out.is_none() {
+            assert!(std::sync::Arc::ptr_eq(&solids(&o), &all));
+        }
+    }
+}
+
 #[test]
 fn each_part_is_hatched_as_its_material() {
     let m = house();

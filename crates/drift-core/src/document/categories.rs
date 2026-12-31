@@ -84,6 +84,22 @@ impl Document {
         }
     }
 
+    /// Move a category to `index` in the list (0 first).
+    pub fn reorder_category(&mut self, id: CategoryId, index: usize) {
+        let mut list: Vec<CategoryId> = self.categories().map(|(c, _)| c).collect();
+        let Some(from) = list.iter().position(|c| *c == id) else {
+            return;
+        };
+        list.remove(from);
+        list.insert(index.min(list.len()), id);
+        for (rank, c) in list.into_iter().enumerate() {
+            if let Some(mut category) = self.categories.get(&c).cloned() {
+                category.order = i32::try_from(rank).unwrap_or(i32::MAX);
+                self.set_category(c, category);
+            }
+        }
+    }
+
     /// Take a category off the list. Its blocks are then of none.
     pub fn remove_category(&mut self, id: CategoryId) {
         self.move_blocks(id, None);

@@ -44,6 +44,8 @@ struct Key {
     analyzed: Option<u64>,
     status_colors: bool,
     dark: bool,
+    /// What was drawn in the other theme's ink ([`crate::on_fill::OnFill::stamp`]).
+    inked: u64,
     /// The stack the lists are grouped by (none: one list).
     stack: Option<usize>,
     groups: usize,
@@ -132,9 +134,11 @@ impl ItemsCache {
         let groups = group_count(ed, stack);
         let editing = ed.block_edit.map(|e| e.instance);
         // All but the revision, the analysis and the stack as the lists were made for.
+        let inked = ed.on_fill(dark).stamp;
         let same_but_revision = |k: &Key| {
             k.status_colors == status_colors
                 && k.dark == dark
+                && k.inked == inked
                 && k.groups == groups
                 && k.marked == ed.marked()
                 && k.always_endpoints == ed.prefs.always_endpoints
@@ -207,6 +211,7 @@ impl ItemsCache {
                 analyzed: ed.analyzed(),
                 status_colors,
                 dark,
+                inked,
                 stack: stack_at,
                 groups,
                 selection: ed.selection.clone(),

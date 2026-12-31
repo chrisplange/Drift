@@ -1,3 +1,109 @@
+# What's new in Beta 2.0.9
+
+Baseboard, crown and casing drawn along a path, pictures you can place and trace, Illustrator files both
+ways with their layers, one-click repair for faulty CAD blocks, and a Blender link that goes both ways.
+
+**Before you update:** the file format is still 54, so Beta 2.0.7 and 2.0.8 open drawings saved by 2.0.9
+and keep what they don't know. They leave out JPEG pictures and crops, though, and show trim as plain
+lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Blender 5.0 or later.**
+
+## Trim along a path
+
+- **Sweep tool** (Shift+W, in the Wall tool's flyout): draw baseboard, chair rail, crown or casing point by
+  point, or pick a line or curve that is there. Corners are mitered for you.
+- **Four profiles to start with**, or use any block as the profile. Set the reveal, side, flip, miters and
+  end caps on the bar or in the Inspector.
+- **Trim follows its path** and its profile as you edit either, and is copied with its path.
+
+## Pictures
+
+- **Insert picture…** (File), or drop a PNG or JPEG on the window. Move, turn, scale, crop and pin it. It
+  prints, and goes out in PDF, SVG and PNG.
+- **Trace…** on a picked picture draws its lines as curves over it. Set the detail, smoothness and
+  symmetry, then **Keep** the curves or **Make block**.
+- **Pictures in a PDF imported as geometry now print**, when their layer does.
+
+## Illustrator
+
+- **Export to Illustrator** (File › Export): your layers are Illustrator layers, blocks and groups are
+  named groups, text is text, and hatches are pattern swatches.
+- **Import `.ai` files of every kind**, with layers, text, clipping masks and pattern swatches, also when
+  they were saved without a PDF copy.
+
+## Cleaning up files
+
+- **Repair**, in the Simplify panel, mends a block drawn in hundreds of short lines: they become a few arcs
+  and curves, gaps close and stray points go. Drift offers it when such a file comes in.
+- **Reduce to outline** (command palette) leaves a detailed drawing's silhouette and main lines, with a
+  **Detail** slider for how much stays.
+- **AI Assist**, in both panels, hands a clean-up that isn't right to an assistant connected over the AI
+  link.
+- **One import dialog** for every way in, dropped files too. A DWG or DXF asks what to bring in: the whole
+  drawing, a view of its 3D model, or one of its blocks.
+
+## Blender
+
+- **Open in Blender** (File › Export, desktop) starts Blender on your plan, installs or updates the add-on,
+  and goes back to the same .blend next time.
+- **More of the plan comes through:** floors for rooms, doors and windows, a material for each layer, wall
+  and sill heights, and storeys.
+- **Back to Drift** (experimental, with views from 3D models): the Blender model is drawn at your section
+  and elevation marks, orthographic cameras become views, and what you built in Blender shows in the plan.
+  **Update views** draws them again when the model changes, and keeps your dimensions where it can.
+- **Any Blender scene**, not only a linked plan, can be sent to Drift.
+
+## Drawing
+
+- **Curve | Chain** on the top bar (Shift+Alt+C): on Chain, a click picks all the curves joined end to end.
+  It takes the place of the setting in Preferences.
+- **Smooth** and **Even curvature** where a pen curve meets another curve, with a tag that says how
+  smoothly they meet, G0 to G3.
+- **Categories…** (Blocks panel menu) sorts blocks by what they are, such as doors or appliances, with
+  heights.
+- **An array made circular and then linear again** is the row it was, until you close the drawing.
+- **A shape's fill goes on the shape's layer**, not the current one.
+- **A picked elevation mark shows what it sees:** its width and how far it looks.
+
+## On the canvas
+
+- **Lines and text show on fills** of any color, in the dark and the light theme.
+- **Line weights are drawn as they print**, at the drawing's scale. Weighted lines look thinner than before
+  when you zoom out and heavier when you zoom in.
+- **Menus follow the canvas:** the model's leave out a sheet's tools, and a sheet's the model's.
+- **Keep drawing** while **Check sketch** or the import report is open.
+
+## Export PNG
+
+- **Choose the annotations** kind by kind: dimensions, notes, callouts, marks, grid bubbles and more.
+- **Line weight** and **Contrast** sliders for the picture alone.
+- **A bigger window** that you can resize.
+
+## AI link and scripts
+
+- **Sheets and text without the screen:** an assistant can place and line up views, set title blocks, add
+  sheet dimensions, put notes in columns, and choose fonts.
+- **`dim plan`** in a script dimensions a floor plan.
+- **Arrays** made by an assistant or a script follow their original.
+- **Faulty CAD blocks** come in clean in one call, and their areas can be filled by number.
+
+## Fixed
+
+- **An arc resting on a side** could take away every closed area in the drawing.
+- **Sections** hatch each solid whole where solids overlap or touch.
+- **Offsets with arcs** no longer say they were repaired when you open the drawing, and corners by lines drawn
+  the other way round, pen curves and ellipses come out right.
+- **Combine** keeps a circle whole when it is touched twice at one place.
+- **Fills in imported SVG, PDF and Illustrator files** follow the file's own rule, so a shape inside another
+  isn't always a hole.
+- **Files with impossibly large shapes** no longer make a drawing that won't open again.
+- **The Σ of a formula** no longer prints or goes into PDF, DWG and DXF.
+- **"Make driving" on a wall gap** keeps the size it shows.
+- **A parameter's slider** keeps its range after a drag.
+- **Quarter turns** never leave a dimension on a variable it no longer matches.
+- **Big moves** are smoother.
+
+<!-- PRs: #977 to #980 #986 #988 to #991 #994 #995 #997 to #1001 #1003 #1004 #1006 to #1012 #1014 to #1018 #1025 to #1031 #1033 to #1035 #1038 to #1045 #1047 to #1051 #1053 to #1056 -->
+
 # What's new in Beta 2.0.8
 
 Rooms with area schedules, arrays you can change after you make them, linked files, plans that stand
@@ -19,8 +125,6 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
-- **Change the kind and back:** a row made circular and then linear again is the row it was, until
-  you close the drawing.
 - **Grids:** give a row a second direction, with its own count, spacing and angle.
 - **Arrays along a path:** copies follow lines, arcs, ellipses and pen curves, turned with them or not.
   Reshape the path and the copies move with it.
@@ -41,10 +145,6 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Text in blocks:** a whole drawing placed as a block keeps its text.
 - **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
   faces, and draws its plan, front and side.
-- **Views and blocks when you import:** a DWG or DXF asks what to bring in: the whole drawing, the
-  plan, front or side of its 3D model, or one of its blocks.
-- **One import dialog** for every way in, dropped files too: a new drawing, editable geometry, an
-  underlay, a block or a linked block.
 - **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
   keep where everything is.
 
@@ -64,13 +164,11 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
   moves what is picked into place and stores no relation. It takes over from **Flush once** and
   **Parallel once**.
-- **Curve | Chain** on the top bar, left of the Selection filter (Shift+Alt+C): on Chain, a click lights
-  and picks all the curves joined end to end at once; Tab takes the one curve. Curve stays the default.
+- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
+  at once; Tab takes the one curve. Single curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
-  tool's bar sets their scale. A tag where curves meet says how smoothly: G0 (a corner) to G3.
-- **Smooth** and **Even curvature** at a point where a pen curve meets another curve: the first keeps
-  the corner out (G1), the second moves the handles once until the curvature matches (G2).
+  tool's bar sets their scale.
 
 ## Sheets
 
@@ -100,7 +198,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
   on it.
 - **Preset styles** for dimensions, notes and view templates, to start from.
-- **Seven fonts come with Drift**, two of them hand-drawn, in the browser version too.
+- **Seven fonts come with Drift**, two of them hand-drawn. Three are in the browser version.
 
 ## Panels and settings
 
@@ -117,13 +215,6 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Dimensions go out as real dimensions** in DWG and DXF (2018), so they can be edited there.
 - **Export PNG's preview** zooms and pans, so you can check a look before you export.
 - **A CAD file Drift can't read**, such as STEP or SketchUp, now says what to export instead.
-- **Update 3D views…** (experimental, with views from 3D models) in the File menu: when an OBJ or STL
-  file has changed, the views drawn from it change in place. Dimensions, notes and hatches stay on
-  what is still there, and what can't be kept is listed before anything changes. Views drawn before
-  this version can't be updated.
-- **Sections and elevations from Blender** (experimental, with views from 3D models): the model the add-on
-  keeps beside a linked drawing is drawn at the drawing's own section and elevation marks. When it or a mark
-  changes, a notice offers **Update views**, or Drift does it by itself if you tick that in Preferences.
 
 ## Opening and saving
 
@@ -246,55 +337,6 @@ update together. Keep a copy of anything you may need in an older version.
 - **Check sketch's Fix** updates reference dimensions and offsets in the same step.
 
 ## Pictures, scripts and the AI link
-
-- **Simplify mends faulty files.** A DXF, DWG, PDF or SVG is cleaned up as it is imported, and
-  **Simplify** (command palette) does the same to anything picked: duplicates and overlaps go,
-  pieces join, segments become arcs and smooth curves, ends meet, and a drawing that is the same
-  on both sides of a line stays so. A panel shows what was done and lets you change it.
-- **Repair**, in that panel, mends a block from another program in one click: hundreds of
-  short lines become a few arcs and curves, gaps close and stray points go. Drift offers it
-  when a file comes in drawn in pieces.
-- **A faulty CAD block becomes a clean one over the AI link, in one call.** `blocks`
-  `insert_file` with `simplify` turns a manufacturer's DWG of hundreds of short lines into one
-  block of a few arcs and curves with closed areas that can be filled, says what is still
-  open, and returns a picture of what it changed. `import_file` with `simplify` and the
-  `simplify` tool do the same to plain curves.
-- **Lopsided blocks come in symmetric.** A manufacturer's block that was meant to be the same
-  on both sides and was drawn a little differently on each is made exactly symmetric as it is
-  inserted over the AI link: the cleaner half is kept and mirrored.
-- **One view of a manufacturer's sheet as a block.** A DWG that holds a front, a side, a plan
-  and a picture of the thing lists them when it is inserted over the AI link, and `view` makes
-  a block of the one wanted, about its own middle. Finely drawn sheets keep their detail: the
-  repair tolerance now follows the size of what is drawn, not only the size of the sheet.
-- **AI Assist.** When Simplify or Reduce to outline doesn't give what you wanted, the
-  **AI Assist** button in their panels hands the job to an assistant connected over the AI
-  link, with what was tried: paste the words it copies into the assistant's chat.
-- **Smoother joints, again.** An arc that met its line a degree or two off, between lines at
-  unequal angles or smooth at its other end, is now blended into both; before, the fix only
-  moved the kink to the other end. On a manufacturer's office chair that takes joints a
-  little off smooth from 26 to 10.
-- **Slivers are not areas.** A strip a millimetre wide between two edges drawn nearly along
-  each other is no longer numbered or filled when a block's areas are listed over the AI
-  link, and near-identical files now keep the same half when made symmetric.
-- **Reduce to outline closes gaps.** An outline drawn in pieces that stop short of each
-  other is joined up, so that what is left can be filled.
-- **Reduce to outline in the app.** The same as a command (**Reduce to outline**, OUTLINE)
-  and as a button in the Simplify panel, on what is picked or on the whole drawing. Its
-  panel has a **Detail** slider for how much stays.
-- **Reduce to outline.** `insert_file` with `outline` over the AI link turns a fitting drawn
-  with every rib of its shade, or a chair with its mesh, into its silhouette and the few
-  lines between its large parts: a block that reads at scale and fills in a click. It throws
-  drawn detail away, so it is only done when asked for.
-- **Smoother joints.** Simplify makes curves that meet a degree or two off smoothly meet
-  smoothly: an arc is fitted to the two lines it rounds, and a curve carries on from the
-  line it leaves.
-- **Blocks filled by number over the AI link.** A block's closed areas come back numbered,
-  largest first, with the numbers on the returned picture. The assistant looks, decides which
-  is the seat and which the arm pads, and fills them by number in one call; mirror twins get
-  the same fill, and `"silhouette"` makes the block hide whatever it is placed over.
-- **Files that don't say their unit** come in at the right size more often: one set up for
-  imperial drawing is read in inches, `unit` says otherwise, and the result says how big it
-  came in.
 
 - **Export PNG can draw by hand:** felt pen, pencil or watercolor looks, with a live preview, and
   white ink on a clear background for dark slides.
@@ -1281,8 +1323,6 @@ back.
 ## Menus, keys and commands
 
 - **Draw, Modify and Annotate menus** list every tool and command, with their keys.
-- **Menus follow the canvas**: the model's no longer list a sheet's symbols, tables and tags,
-  nor a sheet's the model's tools.
 - **Repeat the last command** with Enter or Space while Select is idle.
 - The command palette, menus, right-click menus and the shortcuts list now all come from one
   list, so they always agree.

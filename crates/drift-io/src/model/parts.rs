@@ -7,8 +7,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use super::mesh::{Mesh, WELD, read_obj, read_stl};
+use super::solids::{KeptSolids, Solids};
 
 /// More parts or materials than this aren't told apart: those past it are one more, together.
 const MOST_NAMES: usize = 5_000;
@@ -36,6 +38,8 @@ pub struct Model {
     pub materials: Vec<String>,
     /// What each triangle of the mesh is of.
     of: Vec<Of>,
+    /// (So its mesh isn't to be changed once it has been drawn.)
+    solids: KeptSolids,
 }
 
 impl From<Mesh> for Model {
@@ -50,6 +54,7 @@ impl From<Mesh> for Model {
             parts: vec![String::new()],
             materials: Vec::new(),
             mesh,
+            solids: KeptSolids::default(),
         }
     }
 }
@@ -68,6 +73,7 @@ impl Model {
             mesh,
             parts,
             materials,
+            solids: KeptSolids::default(),
         }
     }
 
@@ -109,6 +115,7 @@ impl Model {
             parts: self.parts.clone(),
             materials: self.materials.clone(),
             of: self.of.iter().copied().filter(shown).collect(),
+            solids: KeptSolids::default(),
         })
     }
 
@@ -143,68 +150,11 @@ impl Model {
         flat.map(|(part, _)| part).collect()
     }
 
-    /// Its solids, to cut each by itself.
-    pub(super) fn solids(&self) -> Solids {
-        Solids {
-            of: solids(&self.mesh, &self.of),
-            material: self.of.iter().map(|of| of.material).collect(),
-        }
+    /// The solids of `shown`, which is this without the parts named, to cut each by itself.
+    pub(super) fn solids(&self, shown: &Model, left_out: &BTreeSet<String>) -> Arc<Solids> {
+        self.solids
+            .without(left_out, || Solids::new(&shown.mesh, &shown.of))
     }
-}
-
-/// Which triangles make a solid together, and what each is made of. Nothing known: all one.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Solids {
-    of: Vec<u32>,
-    material: Vec<Option<u32>>,
-}
-
-impl Solids {
-    /// The solid a triangle is of.
-    pub fn of(&self, triangle: usize) -> u32 {
-        self.of.get(triangle).copied().unwrap_or(0)
-    }
-
-    pub fn material(&self, triangle: usize) -> Option<u32> {
-        self.material.get(triangle).copied().flatten()
-    }
-}
-
-/// A solid for each part. But parts may be only pieces of a surface (some programs name each
-/// face of a solid a group): those that go on into each other over an open border are one.
-fn solids(mesh: &Mesh, of: &[Of]) -> Vec<u32> {
-    let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(mesh.triangles.len() * 3);
-    for (t, of) in mesh.triangles.iter().zip(of) {
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            sides.push((a.min(b), a.max(b), of.part));
-        }
-    }
-    sides.sort_unstable();
-    let parts = of.iter().map(|of| of.part + 1).max().unwrap_or(0);
-    let mut one_with: Vec<u32> = (0..parts).collect();
-    fn first(one_with: &mut [u32], mut i: u32) -> u32 {
-        while one_with[i as usize] != i {
-            one_with[i as usize] = one_with[one_with[i as usize] as usize];
-            i = one_with[i as usize];
-        }
-        i
-    }
-    for edge in sides.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-        // The parts this edge is an open border of: an odd number of their faces meet in it.
-        let mut before = None;
-        for own in edge.chunk_by(|a, b| a.2 == b.2) {
-            if own.len() % 2 == 0 {
-                continue;
-            }
-            if let Some(before) = before {
-                let (a, b) = (first(&mut one_with, before), first(&mut one_with, own[0].2));
-                one_with[a.max(b) as usize] = a.min(b);
-            }
-            before = Some(own[0].2);
-        }
-    }
-    of.iter().map(|of| first(&mut one_with, of.part)).collect()
 }
 
 /// Names, each once, in the order they came.

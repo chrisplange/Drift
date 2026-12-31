@@ -24,6 +24,7 @@ mod edit;
 mod files;
 mod geometry;
 mod inspect;
+mod laid;
 mod layout;
 mod lettering;
 mod library;
@@ -381,7 +382,7 @@ impl Session {
                 s.write_held()?;
                 Ok(done)
             }),
-            "run_script" => Err("`run_script` can't be used inside a batch".into()),
+            "run_script" => script::in_batch(self, a, image),
             _ => Err(format!("unknown tool `{name}`")),
         }
     }
@@ -577,7 +578,7 @@ impl Session {
     fn run_call(&mut self, tool: &str, args: &Value, image: &mut Option<Vec<u8>>) -> Res {
         if matches!(
             tool,
-            "batch" | "run_script" | "undo" | "redo" | "new_drawing" | "open_drawing"
+            "batch" | "undo" | "redo" | "new_drawing" | "open_drawing"
         ) {
             return Err(format!("`{tool}` can't be used inside a batch or a script"));
         }

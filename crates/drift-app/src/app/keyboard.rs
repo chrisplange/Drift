@@ -645,6 +645,27 @@ impl DriftApp {
                 return;
             }
         }
+        if current == ToolKind::Sweep {
+            // Its key again: straight, arcs, a path that is there; A / L mid-run as for walls.
+            let key = match kind {
+                ToolKind::Sweep => Some(ToolKey::Again),
+                ToolKind::ThreePointArc if self.tool.is_busy() => Some(ToolKey::ArcNext),
+                ToolKind::Line if self.tool.is_busy() => Some(ToolKey::LineNext),
+                _ => None,
+            };
+            if let Some(key) = key {
+                self.tool_modal_key(key);
+                let ed = &self.drawing.editor;
+                let what = match (ed.sweep_picks, ed.prefs.sweep.arc) {
+                    (true, _) => "Pick a path: click a line or curve that is there",
+                    (_, true) => "Arcs: click the end, then a point the trim curves through",
+                    _ => "Straight trim",
+                };
+                let now = ctx.input(|i| i.time);
+                self.set_status(what.to_owned(), false, now);
+                return;
+            }
+        }
         if kind == ToolKind::Slot && current == ToolKind::Slot {
             // U again: the next kind of slot.
             self.drawing.editor.prefs.slot_mode = self.drawing.editor.prefs.slot_mode.next();
@@ -773,6 +794,10 @@ impl DriftApp {
             return;
         }
         let chain = self.tool.chain_end();
+        if self.tool.kind() != kind {
+            // (Taken up again, the Sweep tool draws.)
+            self.drawing.editor.sweep_picks = false;
+        }
         self.set_tool(kind);
         if let Some(point) = chain
             && matches!(kind, ToolKind::Line | ToolKind::TangentArc)

@@ -15,6 +15,7 @@ pub(crate) fn makes_on_current_layer(kind: ToolKind) -> bool {
         || matches!(
             kind,
             ToolKind::Wall
+                | ToolKind::Sweep
                 | ToolKind::Opening
                 | ToolKind::Point
                 | ToolKind::Text
@@ -108,6 +109,7 @@ mod tests {
             ToolKind::Text,
             ToolKind::Block,
             ToolKind::Wall,
+            ToolKind::Sweep,
         ] {
             assert!(makes_on_current_layer(kind), "{kind:?}");
         }

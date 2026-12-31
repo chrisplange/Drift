@@ -942,14 +942,14 @@ fn an_arc_a_little_off_its_line_becomes_a_bezier_in_the_drawing() {
     assert_eq!(count(|k| matches!(k, EntityKind::Line { .. })), 2);
     // Its two ends and two handles, the lines' far ends, and nothing else: the centre went.
     assert_eq!(count(EntityKind::is_point), 6);
-    let (_, curve) = doc
+    let p = doc
         .iter()
-        .find(|(_, e)| matches!(e.kind, EntityKind::Bezier { .. }))
-        .unwrap();
-    let EntityKind::Bezier { a, c1, c2, b } = curve.kind else {
-        unreachable!()
-    };
-    let p = [a, c1, c2, b].map(|id| doc.point(id).unwrap());
+        .find_map(|(_, e)| match e.kind {
+            EntityKind::Bezier { a, c1, c2, b } => Some([a, c1, c2, b]),
+            _ => None,
+        })
+        .unwrap()
+        .map(|id| doc.point(id).unwrap());
     assert!(p[0].distance(s) < 1e-9 && p[3].distance(e) < 1e-9);
     assert!((p[1] - p[0]).normalize().dot(into) > 1.0 - 1e-9);
     assert!((p[3] - p[2]).normalize().dot(v(-1.0, 0.0)) > 1.0 - 1e-9);

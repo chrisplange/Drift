@@ -414,10 +414,12 @@ impl Editor {
                 let Some(l) = self.doc.link(*id) else {
                     continue;
                 };
-                // (What walls and offsets make follows them only later in the commit: it may
+                // (What walls, offsets and sweeps make follows them only later in the commit: it may
                 // yet move. Waiting for a guide that then stays does no harm.)
                 let made_again = || match l.source {
-                    LinkSource::Point(_) | LinkSource::Edge { .. } => false,
+                    LinkSource::Point(e) | LinkSource::Edge { curve: e, .. } => {
+                        self.sweep_of(e).is_some()
+                    }
                     LinkSource::Jamb { .. } | LinkSource::Corner(_) => walls_change,
                     LinkSource::OffsetVertex { .. } => {
                         walls_change
@@ -841,6 +843,7 @@ impl Editor {
                 }
                 self.follow_offsets();
                 self.follow_arrays();
+                self.follow_sweeps();
             }
             level += 1;
         }

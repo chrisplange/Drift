@@ -7,7 +7,7 @@ sheets with a title block and out as PDF, SVG or DXF.
 
 It runs on Windows and macOS, and in a browser.
 
-This guide is for **0.1.0-beta.2.0.8**. It is written for architects, designers and engineers
+This guide is for **0.1.0-beta.2.0.9**. It is written for architects, designers and engineers
 who already know a CAD or drawing program (Revit, AutoCAD, SolidWorks, Illustrator,
 Affinity) but have never used Drift.
 
@@ -53,6 +53,8 @@ rest stand alone.
     sizes, slid, flipped and resized.
 16. [Plans in Blender](tutorials/16-plans-in-blender.md): a plan standing up in Blender, with its
     walls, openings and furniture, following Drift as you draw.
+17. [Trim](tutorials/17-trim.md): casing, baseboard, rails and crown on an elevation, run along
+    a path with their miters.
 
 **Reference.** One page per area, to look things up.
 

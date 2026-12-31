@@ -33,6 +33,8 @@ pub struct TypeRow {
     /// How many copies in the drawing are of it, and how many of those have values of their
     /// own on top.
     pub copies: usize,
+    /// How many sweeps are drawn with it.
+    pub sweeps: usize,
     pub own: usize,
     /// Whether every picked copy is of it.
     pub current: bool,
@@ -108,6 +110,7 @@ impl Editor {
             let (copies, own) = usage(ty);
             TypeRow {
                 id: ty,
+                sweeps: self.sweeps_of_type(id, ty.unwrap_or(AS_DRAWN)),
                 name: name.to_owned(),
                 values: plain
                     .keys()

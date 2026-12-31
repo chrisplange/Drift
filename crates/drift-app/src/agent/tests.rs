@@ -4736,3 +4736,218 @@ fn the_half_kept_is_the_one_that_leaves_more() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `list_constraints` takes a group of types, `distance` for every straight size however it is
+/// stored, and refuses a name there isn't with the ones there are.
+#[test]
+fn constraints_are_listed_by_group_or_refused_by_name() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "rectangle", "corner": [0, 0], "width": 900, "height": 400 },
+            { "type": "circle", "center": [200, 200], "radius": 50 },
+            { "type": "line", "from": [1000, 0], "to": [1300, 250] }
+        ] }),
+    );
+    let made = &made["created"];
+    let corner = |k: &str| made[0]["corners"][k].clone();
+    let (sw, se, nw) = (
+        corner("bottom_left"),
+        corner("bottom_right"),
+        corner("top_left"),
+    );
+    ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [
+            { "type": "horizontal", "a": sw, "b": se },
+            { "type": "vertical", "a": sw, "b": nw },
+            { "type": "length", "line": made[2]["id"] },
+            { "type": "radius", "curve": made[1]["id"] }
+        ] }),
+    );
+    let mut count = |t: &str| {
+        let v = ok(&mut s, "list_constraints", json!({ "type": t }));
+        v["count"].as_u64().unwrap_or(0)
+    };
+    assert_eq!(count("horizontal_distance"), 1);
+    assert_eq!(count("vertical_distance"), 1);
+    assert_eq!(count("distance"), 3, "however each is stored");
+    assert_eq!(count("dimension"), 4);
+    assert!(count("relation") > 0 && count("horizontal") > 0);
+    let e = err(&mut s, "list_constraints", json!({ "type": "distnace" }));
+    assert!(
+        e.contains("horizontal_distance") && e.contains("relation"),
+        "{e}"
+    );
+    // Every type a drawing can have is one the filter knows.
+    let all = ok(&mut s, "list_constraints", json!({}));
+    for c in all["constraints"].as_array().into_iter().flatten() {
+        let v = ok(&mut s, "list_constraints", json!({ "type": c["type"] }));
+        assert!(v["count"].as_u64() > Some(0), "{c}");
+    }
+}
+
+/// A line on a layer with a dashed line type is dashed in the picture of the model, under the
+/// colours that say how well defined it is as without them.
+#[test]
+fn a_picture_shows_line_types() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Hidden", "line_type": "hidden" }] }),
+    );
+    for (layer, y) in [("Hidden", 0), ("Layer 1", 100)] {
+        ok(
+            &mut s,
+            "add_geometry",
+            json!({ "layer": layer, "items": [{ "type": "line", "from": [0, y], "to": [1000, y] }] }),
+        );
+    }
+    for colours in [true, false] {
+        let out = s.call(
+            "render",
+            &json!({ "region": [0, -50, 1000, 150], "width": 1000, "dof_colors": colours,
+                     "labels": "none", "relations": false, "points": false }),
+        );
+        let png = out.image.expect("a picture");
+        let map = tiny_skia::Pixmap::decode_png(&png).expect("a PNG");
+        // How much of a line's length is paper.
+        let paper = |y: u32| {
+            let clear = |x: &u32| {
+                map.pixel(*x, y)
+                    .is_some_and(|p| p.red() > 200 && p.green() > 200)
+            };
+            (50..950).filter(clear).count()
+        };
+        // (Two of dash to one of gap, and the round ends of the dashes take some of that.)
+        assert!((90..400).contains(&paper(150)), "{colours}: {}", paper(150));
+        assert_eq!(paper(50), 0, "{colours}: the other line is unbroken");
+    }
+}
+
+/// Changing one variable or layer returns that and what followed it, and how many others there
+/// are; all of them on request, or when nothing is changed.
+#[test]
+fn a_change_returns_what_changed() {
+    let mut s = Session::new();
+    let names = |v: &Value, key: &str| -> Vec<String> {
+        (v[key].as_array().into_iter().flatten())
+            .filter_map(|x| x["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 900 }, { "name": "H", "value": 2000 }, { "name": "Half", "value": "W/2" }] }),
+    );
+    let v = ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 1000 }] }),
+    );
+    assert_eq!(names(&v, "variables"), ["W", "Half"], "{v}");
+    assert_eq!(v["unchanged"], 1);
+    let v = ok(&mut s, "set_variables", json!({}));
+    assert_eq!(names(&v, "variables").len(), 3, "{v}");
+    let v = ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 1000 }], "all": true }),
+    );
+    assert_eq!(names(&v, "variables").len(), 3, "{v}");
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "A" }, { "name": "B" }, { "name": "C" }] }),
+    );
+    let v = ok(
+        &mut s,
+        "layers",
+        json!({ "update": [{ "layer": "B", "name": "Bases" }] }),
+    );
+    assert_eq!(names(&v, "layers"), ["Bases"], "{v}");
+    assert_eq!(v["unchanged"], 3, "{v}");
+    let v = ok(&mut s, "layers", json!({ "current": "C" }));
+    assert_eq!(
+        names(&v, "layers").len(),
+        2,
+        "the new current layer and the last: {v}"
+    );
+    assert_eq!(names(&ok(&mut s, "layers", json!({})), "layers").len(), 4);
+    let v = ok(
+        &mut s,
+        "layers",
+        json!({ "reorder": [{ "layer": "A", "to": "top" }] }),
+    );
+    assert_eq!(
+        names(&v, "layers").last().map(String::as_str),
+        Some("A"),
+        "{v}"
+    );
+}
+
+/// An area whose fourth side is two lines end to end on another layer fills; in a drawing that
+/// finds areas layer by layer it is refused, and the refusal says how to have it.
+#[test]
+fn an_area_closed_by_two_layers_fills_or_says_how() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Existing" }, { "name": "New" }] }),
+    );
+    let (left, right) = (15811.4, 16195.575);
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "layer": "Existing", "items": [
+            { "type": "line", "from": [left, 0], "to": [left, 2533.65] },
+            { "type": "line", "from": [left, 2533.65], "to": [left, 2552.7] },
+            { "type": "line", "from": [left, 2533.65], "to": [15000, 2533.65] }
+        ] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "layer": "New", "items": [
+            { "type": "polyline", "points": [[left, 2552.7], [right, 2552.7], [right, 0], [left, 0]] }
+        ] }),
+    );
+    let fill = json!({ "at": [16000, 1000], "kind": "solid" });
+    ok(&mut s, "set_rules", json!({ "areas_by_layer": true }));
+    let e = err(&mut s, "add_fill", fill.clone());
+    assert!(e.contains("areas_by_layer"), "{e}");
+    ok(&mut s, "set_rules", json!({ "areas_by_layer": false }));
+    let v = ok(&mut s, "add_fill", fill);
+    let area = v["area_mm2"].as_f64().unwrap_or(0.0);
+    assert!((area - (right - left) * 2552.7).abs() < 1.0, "{v}");
+}
+
+/// Geometry drawn from a corner that an offset made gets a point of its own there, as it does
+/// from a wall's: the offset's follow its source.
+#[test]
+fn geometry_never_shares_a_point_something_else_makes() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 0], "to": [0, 1000] }] }),
+    );
+    let ed = &mut s.editor;
+    let line = ed.doc.iter().find(|(_, e)| !e.kind.is_point()).unwrap().0;
+    ed.offset(line, 100.0, drift_core::DVec2::new(500.0, 500.0))
+        .unwrap();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [100, 0], "to": [600, 0] }] }),
+    );
+    let doc = &s.editor.doc;
+    for p in doc.generated_entities() {
+        assert!(doc.users_of(p).all(|c| doc.generated().contains(&c)));
+    }
+}

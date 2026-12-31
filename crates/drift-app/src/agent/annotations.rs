@@ -289,11 +289,40 @@ fn labelled(doc: &Document, a: &Annotation, to: DVec2) -> Result<Annotation, Str
     }
 }
 
+/// What a mark's flag says: `2 / MW-103` (the view's number and its sheet's, when it is linked
+/// to one that is on a sheet), or its own label.
+fn reads(doc: &Document, a: &Annotation) -> String {
+    let (label, sheet) = crate::notes::mark_reference(doc, a).unwrap_or_default();
+    match sheet.trim() {
+        "" => label,
+        sheet => format!("{label} / {sheet}"),
+    }
+}
+
+/// What to say of `ids` that are linked to a view on no sheet: their flags have nothing to read.
+fn unplaced(doc: &Document, ids: &[AnnotationId]) -> Option<String> {
+    let views: std::collections::BTreeSet<drift_core::ViewId> = (ids.iter())
+        .filter_map(|id| match doc.annotation(*id)? {
+            Annotation::Section { view, .. } | Annotation::Elevation { view, .. } => *view,
+            _ => None,
+        })
+        .filter(|v| doc.placements(*v).next().is_none())
+        .collect();
+    let names: Vec<String> = views.iter().map(|v| format!("v{}", v.0)).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} is on no sheet yet, so the mark's flag reads a dash: place it (sheets place)",
+            names.join(", ")
+        )
+    })
+}
+
 fn describe(doc: &Document, id: AnnotationId) -> Option<Value> {
     let a = doc.annotation(id)?;
     if matches!(a, Annotation::Note { .. }) {
         return None;
     }
+    let a_mark = a;
     let e = |id: &EntityId| json!(id.to_string());
     let mut o = Map::new();
     o.insert("id".into(), json!(id.to_string()));
@@ -357,6 +386,7 @@ fn describe(doc: &Document, id: AnnotationId) -> Option<Value> {
             if let Some(v) = view {
                 put("view", json!(format!("v{}", v.0)));
             }
+            put("reads", json!(reads(doc, a_mark)));
         }
         Annotation::Elevation {
             at,
@@ -373,6 +403,7 @@ fn describe(doc: &Document, id: AnnotationId) -> Option<Value> {
             if let Some(v) = view {
                 put("view", json!(format!("v{}", v.0)));
             }
+            put("reads", json!(reads(doc, a_mark)));
         }
         Annotation::Grid {
             line, name, heads, ..
@@ -623,7 +654,11 @@ pub(super) fn annotations(s: &mut Session, a: &Value) -> Res {
             s.editor.commit("Annotations");
             let doc = &s.editor.doc;
             let made: Vec<Value> = ids.iter().filter_map(|id| describe(doc, *id)).collect();
-            Ok(json!({ "annotations": made }))
+            let mut out = json!({ "annotations": made });
+            if let Some(said) = unplaced(doc, &ids) {
+                out["note"] = json!(said);
+            }
+            Ok(out)
         }
         "update" => {
             let id = id_of(&s.editor.doc, a.get("id").ok_or("update needs `id`")?)?;
@@ -641,7 +676,11 @@ pub(super) fn annotations(s: &mut Session, a: &Value) -> Res {
                 return Err(e.to_string());
             }
             ed.commit("Change annotation");
-            Ok(json!({ "annotations": [describe(&ed.doc, id)] }))
+            let mut out = json!({ "annotations": [describe(&ed.doc, id)] });
+            if let Some(said) = unplaced(&ed.doc, &[id]) {
+                out["note"] = json!(said);
+            }
+            Ok(out)
         }
         "delete" => {
             let ids: Vec<AnnotationId> = args::array(a, "ids")?

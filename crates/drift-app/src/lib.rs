@@ -581,6 +581,8 @@ struct Drawing {
     types_table: Option<app::types_table::TypesTable>,
     /// The Keynotes window and the picker of one, while they are open.
     keynotes_window: Option<app::keynotes_ui::KeynotesWindow>,
+    /// The Categories window, while it is open.
+    categories_window: Option<app::categories_ui::CategoriesWindow>,
     keynote_picker: Option<app::keynotes_ui::KeynotePicker>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,
@@ -1036,6 +1038,8 @@ pub struct DriftApp {
     refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
+    /// Which kinds of annotation Export PNG and Copy as PNG draw (the dialog's choices).
+    png_shows: output::Annotated,
     /// Hatches go into Illustrator files as pattern swatches, not as lines.
     ai_swatches: bool,
     /// The Export PNG dialog, while open.
@@ -1370,6 +1374,7 @@ impl DriftApp {
             status_error_next: None,
             refused: None,
             model_annotations: true,
+            png_shows: output::Annotated::ALL,
             ai_swatches: true,
             png_dialog: None,
             png_mode: Default::default(),

@@ -94,6 +94,32 @@ pub fn schema() -> Value {
     })
 }
 
+/// `run_script` as one of a batch's calls: its changes are part of the batch's one undo step,
+/// and the files it saves are written once the whole batch has succeeded.
+pub(super) fn in_batch(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> super::Res {
+    let out = call(s, a);
+    if out.is_error {
+        // (Where in the script, and how to fix it, go in the batch's one message.)
+        let mut said = match &out.json["error"] {
+            Value::String(e) => e.clone(),
+            e => e.to_string(),
+        };
+        if let Some(more) = out.json.as_object().map(|o| {
+            let rest = o.iter().filter(|(k, _)| *k != "error");
+            rest.map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<serde_json::Map<_, _>>()
+        }) && !more.is_empty()
+        {
+            said = format!("{said} {}", Value::Object(more));
+        }
+        return Err(said);
+    }
+    if out.image.is_some() {
+        *image = out.image;
+    }
+    Ok(out.json)
+}
+
 fn failed(json: Value) -> ToolOutput {
     ToolOutput {
         json,
@@ -276,7 +302,8 @@ fn run_at(
 ) -> ToolOutput {
     let before = s.editor.history.recorded();
     let was = s.point_places();
-    s.to_write = Some(Vec::new());
+    // (In a batch, the files of the calls before it are held already.)
+    let outer = s.to_write.replace(Vec::new());
     let result = {
         let new = blank(&s.editor.doc);
         let mut r = run::Runner::new(s);
@@ -355,9 +382,14 @@ fn run_at(
         })
     };
     // The files it saves: once all of it has run, and not on a dry run.
-    let held = s.to_write.take();
+    let held = std::mem::replace(&mut s.to_write, outer);
     let result = result.and_then(|v| {
         if !check {
+            if let Some(outer) = &mut s.to_write {
+                // (Written when the whole batch has succeeded.)
+                outer.extend(held.unwrap_or_default());
+                return Ok(v);
+            }
             s.to_write = held;
             s.write_held().map_err(|e| {
                 let st = statements

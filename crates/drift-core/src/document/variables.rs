@@ -331,6 +331,20 @@ impl Document {
             self.touch_key(Key::Offset(id));
             self.offsets.insert(id, o);
         }
+        // Sweeps' reveals.
+        let sweeps: Vec<(SweepId, Sweep)> = self
+            .sweeps
+            .iter()
+            .filter_map(|(id, s)| {
+                let mut t = s.clone();
+                t.reveal.expr = t.reveal.expr.as_deref().map(rename);
+                (t != *s).then_some((*id, t))
+            })
+            .collect();
+        for (id, s) in sweeps {
+            self.touch_key(Key::Sweep(id));
+            self.sweeps.insert(id, s);
+        }
         // What arrays are set by.
         let arrays: Vec<(ArrayId, Array)> = self
             .arrays
@@ -374,7 +388,7 @@ impl Document {
     }
 
     /// What uses variable `id`: names of other variables, and ids of dimensions, walls,
-    /// openings, offsets and arrays (as they are now, not as another kind they were).
+    /// openings, offsets, sweeps and arrays (as they are now, not as another kind they were).
     pub fn users_of_variable(&self, id: VariableId) -> Vec<String> {
         let Some(name) = self.variables.get(&id).map(|v| v.name.as_str()) else {
             return Vec::new();
@@ -432,6 +446,12 @@ impl Document {
                 .iter()
                 .filter(|(_, o)| o.distance_expr.as_deref().is_some_and(uses))
                 .map(|(o, _)| format!("offset {o}")),
+        );
+        users.extend(
+            self.sweeps
+                .iter()
+                .filter(|(_, s)| s.reveal.expr.as_deref().is_some_and(uses))
+                .map(|(s, _)| format!("sweep {s}")),
         );
         users.extend(
             self.arrays

@@ -116,8 +116,8 @@ pub fn source_starts(doc: &Document, source: &LinkSource) -> Vec<EntityId> {
     }
 }
 
-/// What offsets and arrays made, each with what puts it where it is: an offset's source chain; an
-/// array's source, the points it is tied to and the path it goes along.
+/// What offsets, arrays and sweeps made, each with what puts it where it is: an offset's source
+/// chain; an array's source, the points it is tied to and the path it goes along; a sweep's path.
 pub struct Makers {
     of: HashMap<EntityId, usize>,
     from: Vec<Vec<EntityId>>,
@@ -141,6 +141,9 @@ impl Makers {
                 .chain(a.ties.points())
                 .chain(a.layout.path().iter().copied());
             add(&mut a.made.entities(), from.collect());
+        }
+        for (_, s) in doc.sweeps() {
+            add(&mut s.made.entities(), s.source.clone());
         }
         out
     }

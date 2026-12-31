@@ -202,7 +202,11 @@ impl PngPrompt {
         if (preview.all.as_ref()).is_some_and(|a| a.whole_drawing != whole_drawing) {
             *preview = PngPreview::default();
         }
-        let size = egui::vec2(ui.available_width(), height - ROW);
+        // (The row under it and the gap between them are of its height too.)
+        let size = egui::vec2(
+            ui.available_width(),
+            height - ROW - ui.spacing().item_spacing.y,
+        );
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), "Preview")
@@ -227,6 +231,12 @@ impl PngPrompt {
 }
 
 impl PngPreview {
+    /// Forget the pictures drawn: the page they were of was made again. Where it is looked
+    /// at stays.
+    pub fn forget(&mut self) {
+        (self.all, self.part, self.drawn) = (None, None, None);
+    }
+
     /// Whether something else is held down, a slider: the picture is drawn more coarsely, so
     /// it keeps up. (A press that changes nothing leaves the sharp one up.)
     fn held(ui: &egui::Ui, response: &egui::Response) -> bool {
@@ -263,7 +273,10 @@ impl PngPreview {
         if held && self.view.is_some() && self.all.is_some() {
             return;
         }
-        let most = points(rect.size()) * Self::sharpness(ui, held);
+        // (No bigger than the largest picture the screen's card takes: a big window on a
+        // big screen asks for more.)
+        let side = ui.input(|i| i.max_texture_side) as f64 - 2.0;
+        let most = (points(rect.size()) * Self::sharpness(ui, held)).min(DVec2::splat(side));
         let fitting = raster::fitting(page, n, most, look.sketch);
         let finest = self.pen_k(&look);
         let stale = self.all.as_ref().is_none_or(|a| {

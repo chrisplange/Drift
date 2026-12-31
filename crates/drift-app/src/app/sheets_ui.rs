@@ -1275,7 +1275,7 @@ impl DriftApp {
     /// Export the model (or the selection) at 1 : 1 as an Illustrator file, a layer for each
     /// of the drawing's.
     pub(crate) fn export_model_ai(&mut self, painter: &egui::Painter) {
-        let Some(d) = self.model_page_for(painter, false, true) else {
+        let Some(d) = self.model_page_for(painter, false, true, None) else {
             self.status_next = Some("Nothing to export: no geometry that prints".into());
             return;
         };
@@ -1312,7 +1312,16 @@ impl DriftApp {
         painter: &egui::Painter,
         whole: bool,
     ) -> Option<Drawing> {
-        self.model_page_for(painter, whole, false)
+        self.model_page_for(painter, whole, false, None)
+    }
+
+    /// [`Self::model_page_of`] for a picture: with the kinds of annotation Export PNG has on.
+    pub(crate) fn model_page_png(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+    ) -> Option<Drawing> {
+        self.model_page_for(painter, whole, false, Some(self.png_shows))
     }
 
     /// [`Self::model_page_of`], or with `ai` for an Illustrator file (see [`Self::pages_for`]).
@@ -1321,14 +1330,20 @@ impl DriftApp {
         painter: &egui::Painter,
         whole: bool,
         ai: bool,
+        kinds: Option<crate::output::Annotated>,
     ) -> Option<Drawing> {
         self.sync_patterns();
         let only = if whole { None } else { self.model_scope() };
         let kept = (ai && self.ai_swatches).then(|| self.hatch_patterns.kept_whole());
         let patterns = kept.as_ref().unwrap_or(&self.hatch_patterns);
-        let annotate = self.model_annotations;
+        // (Model exports go by the one switch; a picture by its own choices.)
+        let kinds = kinds.unwrap_or(if self.model_annotations {
+            crate::output::Annotated::ALL
+        } else {
+            crate::output::Annotated::BARE
+        });
         let page = |ed: &mut Editor| {
-            crate::output::model_page(ed, patterns, painter, only.as_ref(), annotate)
+            crate::output::model_page_showing(ed, patterns, painter, only.as_ref(), kinds)
         };
         // Mid block edit: everything with the block as it now stands; the selection (of the
         // drawing as it is here, where its ids are) as it is, the copy being edited not in it.
@@ -1455,22 +1470,29 @@ impl DriftApp {
         if !whole && let Some(d) = self.picked_views_page(painter) {
             return Some((d, 1.0));
         }
-        let d = self.model_page_of(painter, whole)?;
+        let d = self.model_page_png(painter, whole)?;
         Some((d, self.drawing.editor.doc.draft_style().scale))
     }
 
-    /// Export PNG: first the dialog with its size and background.
-    pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
-        let whole = self.model_page_of(painter, true);
+    /// Export PNG's pages as its choices have them: everything that prints, what is picked,
+    /// and whether that is views picked on a sheet (which show what their views show).
+    fn png_pages(&mut self, painter: &egui::Painter) -> (Option<Drawing>, Option<Drawing>, bool) {
+        let whole = self.model_page_png(painter, true);
         let views = self.picked_views_page(painter);
         let on_sheet = views.is_some();
         let selection = if on_sheet {
             views
         } else if self.model_scope().is_some() {
-            self.model_page_of(painter, false)
+            self.model_page_png(painter, false)
         } else {
             None
         };
+        (whole, selection, on_sheet)
+    }
+
+    /// Export PNG: first the dialog with its size and background.
+    pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
+        let (whole, selection, on_sheet) = self.png_pages(painter);
         if whole.is_none() && selection.is_none() {
             self.status_next = Some("Nothing to export: no geometry that prints".into());
             return;
@@ -1616,6 +1638,12 @@ impl DriftApp {
         ui.add_space(4.0);
         self.png_style_rows(ui);
         ui.add_space(4.0);
+        // (Views picked on a sheet show what their views show.)
+        let of_views = prompt.views && !prompt.whole_drawing;
+        ui.add_enabled_ui(!of_views, |ui| self.png_show_rows(ui))
+            .response
+            .on_disabled_hover_text("A view picked on a sheet shows what the view shows");
+        ui.add_space(4.0);
         let size = match plan {
             Some(p) if p.reduced => format!(
                 "{} × {} px at {:.0} ppi: reduced to the most Drift makes",
@@ -1631,6 +1659,61 @@ impl DriftApp {
             None => "Nothing to draw".into(),
         };
         ui.label(egui::RichText::new(size).small().weak());
+    }
+
+    /// Export PNG's annotations: each kind in the picture or left out of it.
+    fn png_show_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::output::Annotated;
+        ui.horizontal(|ui| {
+            ui.label("Annotations");
+            if ui.small_button("All").clicked() {
+                self.png_shows = Annotated::ALL;
+            }
+            if ui.small_button("None").clicked() {
+                self.png_shows = Annotated {
+                    centres: false,
+                    ..Annotated::BARE
+                };
+            }
+        });
+        let k = &mut self.png_shows;
+        let rows: [(&mut bool, &str, &str); 7] = [
+            (
+                &mut k.dimensions,
+                "Dimensions",
+                "Dimensions, ordinates among them",
+            ),
+            (&mut k.notes, "Notes", "Notes and their leaders"),
+            (&mut k.callouts, "Callouts", "Hole and chamfer callouts"),
+            (
+                &mut k.marks,
+                "Section and elevation marks",
+                "Section lines and elevation marks, with their flags",
+            ),
+            (
+                &mut k.grids,
+                "Grid bubbles",
+                "The names at the ends of grid lines (the lines stay)",
+            ),
+            (
+                &mut k.levels,
+                "Levels and slopes",
+                "Level, coordinate and slope markers",
+            ),
+            (
+                &mut k.centres,
+                "Center marks",
+                "Center marks and center lines",
+            ),
+        ];
+        egui::Grid::new("png_shows").num_columns(2).show(ui, |ui| {
+            for (i, (on, name, hint)) in rows.into_iter().enumerate() {
+                theme::checkbox(ui, on, name).on_hover_text(hint);
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
     }
 
     /// Export PNG's line weights: all of them heavier or lighter, and thin and thick further
@@ -1804,52 +1887,97 @@ impl DriftApp {
         let (mut close, mut go, mut copy) = (false, false, false);
         let (page, n) = prompt.page();
         let plan = page.and_then(|d| crate::agent::raster::png_plan(d, n, self.png_size()));
-        // The picture beside its choices, where there's room.
-        let wide = ctx.content_rect().width() >= 840.0;
-        theme::dialog(ctx, title)
-            .id(egui::Id::new("png_export"))
-            .show(ctx, |ui| {
-                ui.set_width(if wide { 780.0 } else { 400.0 });
-                if theme::dialog_title(ui, title, true) {
+        // The picture beside its choices, where there's room: the window takes most of the
+        // screen, so the picture is big, and is resized by its edges.
+        let screen = ctx.content_rect().size();
+        let wide = screen.x >= 840.0;
+        let shows_were = self.png_shows;
+        let least = egui::vec2(780.0, 520.0);
+        let most = (screen - egui::vec2(24.0, 24.0)).max(least);
+        let mut window = theme::dialog(ctx, title).id(egui::Id::new("png_export"));
+        if wide {
+            window = window
+                .resizable(true)
+                .min_size(least)
+                .max_size(most)
+                .default_size((screen * 0.8).max(least).min(most));
+        }
+        window.show(ctx, |ui| {
+            if !wide {
+                ui.set_width(400.0);
+            }
+            if theme::dialog_title(ui, title, true) {
+                close = true;
+            }
+            let animate = self.animates();
+            let look = PngLook {
+                ground: self.png_ground,
+                sketch: self.png_sketch(),
+                weights: self.png_weights,
+                pen_k: plan.map_or(1.0, |p| p.pen_k),
+                exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
+            };
+            if wide {
+                // The choices keep their width; the picture has the rest, as high as
+                // the window leaves over its buttons.
+                const CHOICES: f32 = 340.0;
+                // (Its buttons go under it; never more than the screen has.)
+                // All that goes beside and under the picture is taken off what the window
+                // has, spacing and all, with some to spare: anything wider or higher than
+                // the window would have it grow to fit, frame after frame.
+                let gap = ui.spacing().item_spacing;
+                let room = ui.available_size().max(least).min(most);
+                let high = (room.y - 64.0 - 3.0 * gap.y - 8.0).max(380.0);
+                let across = (room.x - CHOICES - 8.0 - 3.0 * gap.x - 8.0).max(380.0);
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui(egui::vec2(across, high), |ui| {
+                        ui.vertical(|ui| {
+                            prompt.show_preview(ui, high, look, animate, &mut self.wheel)
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(CHOICES);
+                        ui.set_max_width(CHOICES);
+                        let area = egui::ScrollArea::vertical()
+                            .id_salt("png_choices")
+                            .max_height(high);
+                        theme::scroll(ui, area, |ui| {
+                            ui.set_max_width(CHOICES - 20.0);
+                            self.png_choices(ui, &mut prompt, plan);
+                        });
+                    });
+                });
+            } else {
+                prompt.show_preview(ui, 228.0, look, animate, &mut self.wheel);
+                ui.add_space(6.0);
+                self.png_choices(ui, &mut prompt, plan);
+            }
+            theme::dialog_buttons(ui, |ui| {
+                if ui.add(theme::primary_button("Export…", dark)).clicked() {
+                    go = true;
+                }
+                if ui
+                    .button("Copy")
+                    .on_hover_text(
+                        "Put the picture on the clipboard instead, to paste (Edit → Copy as PNG)",
+                    )
+                    .clicked()
+                {
+                    copy = true;
+                }
+                if ui.button("Cancel").clicked() {
                     close = true;
                 }
-                let animate = self.animates();
-                let look = PngLook {
-                    ground: self.png_ground,
-                    sketch: self.png_sketch(),
-                    weights: self.png_weights,
-                    pen_k: plan.map_or(1.0, |p| p.pen_k),
-                    exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
-                };
-                if wide {
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui(egui::vec2(420.0, 440.0), |ui| {
-                            ui.vertical(|ui| prompt.show_preview(ui, 440.0, look, animate, &mut self.wheel));
-                        });
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| self.png_choices(ui, &mut prompt, plan));
-                    });
-                } else {
-                    prompt.show_preview(ui, 228.0, look, animate, &mut self.wheel);
-                    ui.add_space(6.0);
-                    self.png_choices(ui, &mut prompt, plan);
-                }
-                theme::dialog_buttons(ui, |ui| {
-                    if ui.add(theme::primary_button("Export…", dark)).clicked() {
-                        go = true;
-                    }
-                    if ui
-                        .button("Copy")
-                        .on_hover_text("Put the picture on the clipboard instead, to paste (Edit → Copy as PNG)")
-                        .clicked()
-                    {
-                        copy = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
             });
+        });
+        // Other kinds of annotation chosen: the pages drawn again, and the picture of them.
+        if self.png_shows != shows_were {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let (whole, selection, _) = self.png_pages(&painter);
+            (prompt.whole, prompt.selection) = (whole, selection);
+            prompt.preview.forget();
+        }
         let whole = prompt.whole_drawing;
         if copy {
             let painter = ctx.layer_painter(egui::LayerId::background());
@@ -2480,7 +2608,10 @@ impl DriftApp {
                 });
             });
         if pick_far {
-            self.drawing.editor.selection = report.far.iter().copied().collect();
+            let far = report.far.iter().copied().collect();
+            self.abort_operation();
+            self.ensure_select_tool();
+            self.drawing.editor.selection = far;
             self.drawing.editor.retain_in_scope();
         }
         if check {
@@ -3527,6 +3658,14 @@ impl DriftApp {
                             0 => {}
                             1 => goes.push("Its symbol on a sheet goes with it.".to_owned()),
                             n => goes.push(format!("Its {n} symbols on sheets go with it.")),
+                        }
+                        match doc.sweeps().filter(|(_, s)| s.profile == *b).count() {
+                            0 => {}
+                            1 => {
+                                goes.push("The sweep drawn with it becomes plain lines.".to_owned())
+                            }
+                            n => goes
+                                .push(format!("The {n} sweeps drawn with it become plain lines.")),
                         }
                         goes.join(" ")
                     },

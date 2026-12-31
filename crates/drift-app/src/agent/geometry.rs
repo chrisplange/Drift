@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use drift_core::{Constraint, DVec2, Document, EntityId, EntityKind, LineKind};
+use drift_edit::editor::Editor;
 use serde_json::{Map, Value, json};
 
 use super::args;
@@ -14,19 +15,19 @@ use super::{Res, Session};
 struct Points {
     made: Vec<(DVec2, EntityId)>,
     existing: Vec<(DVec2, EntityId)>,
-    /// The points of walls and openings, which sketch geometry never shares (#313): it gets
-    /// one of its own in the same place.
+    /// The points of walls and openings (#313), and those that offsets, arrays and sweeps make,
+    /// which sketch geometry never shares: it gets one of its own in the same place.
     build: HashSet<EntityId>,
 }
 
 impl Points {
-    fn new(doc: &Document, join: bool) -> Self {
-        let build: HashSet<EntityId> = if doc.has_walls() {
-            let owners = doc.wall_owners();
+    fn new(ed: &Editor, join: bool) -> Self {
+        let doc = &ed.doc;
+        let build: HashSet<EntityId> = if doc.has_made() {
             let points = doc.iter().filter(|(_, e)| e.kind.is_point());
             points
                 .map(|(id, _)| id)
-                .filter(|id| owners.build(*id))
+                .filter(|id| ed.is_build(*id) || ed.is_made(*id))
                 .collect()
         } else {
             HashSet::new()
@@ -327,7 +328,7 @@ pub(super) fn add(s: &mut Session, a: &Value) -> Res {
     let join = args::opt_bool(a, "join")?.unwrap_or(true);
     let ed = &mut s.editor;
     ed.doc.begin();
-    let points = Points::new(&ed.doc, join);
+    let points = Points::new(ed, join);
     let mut build = Build {
         doc: &mut ed.doc,
         points,

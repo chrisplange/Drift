@@ -609,6 +609,15 @@ fn layer_props(l: &mut Layer, v: &Value) -> Result<(), String> {
 
 pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
     let ed = &mut s.editor;
+    let as_now = |doc: &drift_core::Document| -> Vec<(LayerId, Layer, bool)> {
+        let current = doc.current_layer();
+        doc.layers()
+            .map(|(id, l)| (id, l.clone(), id == current))
+            .collect()
+    };
+    let before = as_now(&ed.doc);
+    // The layers the call names, whether or not that changes them.
+    let mut named: Vec<LayerId> = Vec::new();
     ed.doc.begin();
     let mut created = Vec::new();
     let result = (|| -> Result<(), String> {
@@ -626,6 +635,7 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
                 let mut l = ed.doc.layer(id).cloned().ok_or("no such layer")?;
                 layer_props(&mut l, v)?;
                 ed.doc.set_layer(id, l);
+                named.push(id);
             }
         }
         if let Some(assign) = a.get("assign") {
@@ -657,6 +667,7 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
                 }
             }
             ed.put_on_layer(id, &what).map_err(|e| e.to_string())?;
+            named.push(id);
         }
         if let Some(Value::Array(list)) = a.get("reorder") {
             for v in list {
@@ -699,6 +710,7 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
         if let Some(v) = a.get("current") {
             let id = args::layer(&ed.doc, v)?;
             ed.doc.set_current_layer(id).map_err(|e| e.to_string())?;
+            named.push(id);
         }
         Ok(())
     })();
@@ -707,16 +719,30 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
         return Err(e);
     }
     ed.commit("Layers");
+    // The layers the call changed or named; all of them, in draw order, when it changed that
+    // order, asks for them, or changes nothing.
     let doc = &ed.doc;
-    let list: Vec<Value> = doc
-        .layers()
-        .map(|(id, l)| json!({ "id": id.to_string(), "name": l.name, "current": id == doc.current_layer() }))
+    let given = |key: &str| a.get(key).is_some_and(|v| !v.is_null());
+    let changes = ["create", "update", "delete", "assign", "current"]
+        .iter()
+        .any(|k| given(k));
+    let all = !changes || given("reorder") || args::opt_bool(a, "all")?.unwrap_or(false);
+    let list = as_now(doc);
+    let total = list.len();
+    let list: Vec<Value> = (list.into_iter())
+        .filter(|l| all || named.contains(&l.0) || !before.contains(l))
+        .map(|(id, l, current)| json!({ "id": id.to_string(), "name": l.name, "current": current }))
         .collect();
-    Ok(json!({
+    let others = total - list.len();
+    let mut out = json!({
         "created": created.iter().map(|l| l.to_string()).collect::<Vec<_>>(),
         "layers": list,
         "order": "bottom to top: a layer is drawn over those before it",
-    }))
+    });
+    if others > 0 {
+        out["unchanged"] = json!(others);
+    }
+    Ok(out)
 }
 
 /// A fill's style from `kind`, `pattern`, `scale`, `angle`, `color` and `opacity`.
@@ -764,7 +790,15 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     let before: Vec<FillId> = ed.doc.fills().map(|(id, _)| id).collect();
     let result = ed.add_fill_at(at);
     ed.prefs.fill_style = style;
-    let id = result?;
+    let id = result.map_err(|e| match ed.doc.rules().regions_by_layer {
+        // (By then the area may well be closed, only not by one layer's curves.)
+        true => format!(
+            "{e}. This drawing finds closed areas among each layer's curves on their own, so an \
+             outline split between layers closes nothing: set_rules with `areas_by_layer`: false \
+             finds them among every layer's together"
+        ),
+        false => e,
+    })?;
     // An area that is already filled isn't filled twice: its fill takes the new style.
     let restyled = before.contains(&id);
     if let Some(l) = layer

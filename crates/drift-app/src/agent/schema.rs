@@ -105,6 +105,11 @@ fn place() -> Value {
     json!({ "anyOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] })
 }
 
+/// A view on a sheet that another is placed beside.
+fn beside() -> Value {
+    json!({ "description": "place: a view on the sheet to put it beside: its id or name, or its index there", "anyOf": [{ "type": "string" }, { "type": "integer" }] })
+}
+
 fn object(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
@@ -302,7 +307,7 @@ fn unsealed() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "drawing_info",
-            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, sheets and views (their ids and names: the sheets and views tools list them in full), blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
+            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, how many notes there are in the model and on each sheet (people add them by hand too: notes list says what they are), sheets and views (their ids and names: the sheets and views tools list them in full), blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
             schema: object(json!({}), &[]),
             read_only: true,
         },
@@ -349,7 +354,7 @@ fn unsealed() -> Vec<ToolSpec> {
             schema: object(
                 json!({
                     "entities": ids("Only constraints on these entities"),
-                    "type": { "type": "string", "description": "Only this type, e.g. distance or horizontal" }
+                    "type": { "type": "string", "description": "Only this type, as it is listed (parallel, radius, horizontal_distance, ...), or a group: distance (every straight size: distance, horizontal_distance, vertical_distance and point_line), dimension (every dimension) or relation (every relation). An unknown one is refused with the names there are" }
                 }),
                 &[],
             ),
@@ -373,7 +378,7 @@ fn unsealed() -> Vec<ToolSpec> {
 point {at}; line {from, to}; polyline {points, closed}; rectangle {corner, width, height} or {from, to}; \
 polygon {center, radius, sides, rotation} (regular, on a construction circle); circle {center, radius}; \
 arc {center, start, end} (counter-clockwise) or {start, through, end}; ellipse {center, major (end of the major semi-axis), minor_radius}; \
-bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join (but never with a wall's points: geometry drawn from a wall gets its own there). \
+bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join (but never with the points of walls, offsets, arrays or trim: geometry drawn from those gets its own there). \
 Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto_relations). Returns the new ids by role (a rectangle's sides bottom/right/top/left and corners).",
             schema: object(
                 json!({
@@ -475,7 +480,7 @@ Walls and openings relate only to other walls and openings, never to sketch geom
             name: "add_dimensions",
             description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (two points; a point and a line gives the perpendicular distance; two parallel lines the gap between them); \
 horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diameter {curve}; radial_gap {a, b concentric circles/arcs} (the gap between them: the difference of their radii); angle {a, b lines} (counter-clockwise from a to b), or angle {at, a, b points}: about the corner `at`, counter-clockwise from the way to a to the way to b, 0 to 360 (swap a and b for the other side; not on points of walls, offsets, arrays or block copies). \
-`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement). Between a wall or opening and sketch geometry a dimension is always a reference: give no `value`.",
+`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement). Between a wall or opening and sketch geometry a dimension is always a reference: give no `value`. When every view that shows what a dimension measures cuts part of it off at its crop, `cut_off` says which views and the region each would need.",
             schema: object(
                 json!({
                     "dimensions": { "type": "array", "items": { "type": "object", "properties": {
@@ -520,14 +525,15 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "set_variables",
-            description: "Create or change variables (parameters) that dimensions can use, e.g. W = 3600, D = W * 0.75; or remove them. Dimensions linked to a variable follow it.",
+            description: "Create or change variables (parameters) that dimensions can use, e.g. W = 3600, D = W * 0.75; or remove them. Dimensions linked to a variable follow it. Returns the variables set and those whose values followed (`unchanged`: how many others there are); `all`: true returns every one, as a call that changes nothing does.",
             schema: object(
                 json!({
                     "set": { "type": "array", "items": { "type": "object", "properties": {
                         "name": { "type": "string" }, "value": value(),
                         "kind": { "type": "string", "enum": ["length", "angle", "number"] }
                     }, "required": ["name", "value"] } },
-                    "remove": { "type": "array", "items": { "type": "string" } }
+                    "remove": { "type": "array", "items": { "type": "string" } },
+                    "all": { "type": "boolean", "description": "Return every variable, not only those that changed (default false)" }
                 }),
                 &[],
             ),
@@ -655,7 +661,7 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "layers",
-            description: "Create, change or delete layers, move things onto one (`assign`: curves e.., texts t.., fills f.., block copies i.. and walls w..), change the order they are drawn in (`reorder`), or choose the current layer (where new geometry goes). `layers` in the result is in draw order, bottom to top: a layer's fills and text cover what is on the layers before it.",
+            description: "Create, change or delete layers, move things onto one (`assign`: curves e.., texts t.., fills f.., block copies i.. and walls w..), change the order they are drawn in (`reorder`), or choose the current layer (where new geometry goes). `layers` in the result is the layers the call changed or named (`unchanged`: how many others there are), or every layer after `reorder`, with `all`: true, or when nothing is changed. They are in draw order, bottom to top: a layer's fills and text cover what is on the layers before it.",
             schema: object(
                 json!({
                     "create": { "type": "array", "items": { "type": "object", "properties": layer_props.clone(), "required": ["name"] } },
@@ -666,7 +672,8 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
                         "layer": layer.clone(), "above": layer.clone(), "below": layer.clone(),
                         "to": { "type": "string", "enum": ["top", "bottom"] }
                     }, "required": ["layer"] } },
-                    "current": layer
+                    "current": layer,
+                    "all": { "type": "boolean", "description": "Return every layer, not only those that changed (default false)" }
                 }),
                 &[],
             ),
@@ -808,18 +815,24 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         ToolSpec {
             name: "notes",
             description: "Notes: drafting text sized on paper (it prints the same height at any scale), with leaders to what it is about. Not add_text, which is lettering at a real size in the model. Without `sheet` a note is in the model and shows in every view that shows notes; with `sheet` it is on that sheet alone, placed in paper mm from the sheet's bottom left corner. ops: \
-list {sheet?}: each note's id (n.. in the model, a.. on a sheet), text, `at` (where its text is) and leaders, each with what it points `to` and where its `tip` is. \
-add {text, at, leaders?, sheet?, view?}: `at` is where the text goes. `leaders`: each is [x, y], or the id of a point or a curve (the tip then follows that geometry; on a curve it is the spot nearest the text), or {to, end} with `end` one of arrow (default), open_arrow, dot, open_dot, tick, heavy_tick, box, triangle, loop, none. On a sheet, `view` (or `index`) says which view the leaders are seen through: they then point at the model there, by id or by model [x, y]; without it they point at paper [x, y]. \
-update {id, sheet?, text?, at?, leaders? (model notes)} and the look. delete {ids, sheet?}. \
+list {sheet?, view?}: each note's id (n.. in the model, a.. on a sheet), text, `at` (the middle of its text), `bounds` (the box its text takes up) and leaders, each with what it points `to` and where its `tip` is. Notes people added by hand are listed like any other. Without `sheet` it is the model's notes, or those `view` shows, and `on_sheets` says which sheets have notes of their own; with `sheet`, that sheet's, or those that point through `view`. \
+add {text, at, edge?, leaders?, sheet?, view?}: `at` is where the middle of the text goes, or the middle of its left or right `edge`. `leaders`: each is [x, y], or the id of a point or a curve (the tip then follows that geometry; on a curve it is the spot nearest the text), or {to, end} with `end` one of arrow (default), open_arrow, dot, open_dot, tick, heavy_tick, box, triangle, loop, none. On a sheet, `view` (or `index`) says which view the leaders are seen through: they then point at the model there, by id or by model [x, y]; without it they point at paper [x, y]. \
+update {id, sheet?, text?, at?, edge?, leaders? (model notes)} and the look. When the text or its look changes and no `at` is given, one edge of the text stays where it was: the side its lines are aligned by (`align`, left unless it was set) or `edge`, at the height its leader lands at. So a shortened note in a left-aligned column stays in it. \
+align {ids, sheet?, edge?, x?, spacing?}: put notes in one column, in one undo step: their left (default), center or right `edge` in line with the first one's in `ids`, or at `x`. With `spacing` they also go one under the other in the order they are in, from the topmost down, so far apart (paper mm between their texts), or \"even\": equally between the topmost and the lowest. Leaders keep pointing where they did. \
+delete {ids, sheet?}. \
+A model note that every view showing what it points at cuts off at its crop comes back with `cut_off`: which views, and the region each would need. \
 The look, for add and update: `frame` (none, box, rounded, circle, hexagon, slot, triangle), `height` (text height in paper mm; default the drawing's), `align`, `wrap` (paper mm; null: none), `bold`, `italic`, `underline`, `mask` (paper behind the text, so it reads over hatches), `angle`.",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["list", "add", "update", "delete"] },
+                    "op": { "type": "string", "enum": ["list", "add", "update", "align", "delete"] },
                     "sheet": id("A sheet (id \"s2\" or name): the note is on it, not in the model"),
-                    "view": id("add, on a sheet: the view its leaders are seen through, by id or name"),
-                    "index": { "type": "integer", "description": "add, on a sheet: which view on the sheet, from 0, in place of `view`" },
+                    "view": id("add, on a sheet: the view its leaders are seen through, by id or name. list: only the notes it shows, or that point through it"),
+                    "index": { "type": "integer", "description": "add and list, on a sheet: which view on the sheet, from 0, in place of `view`" },
+                    "edge": { "type": "string", "enum": ["left", "center", "right"], "description": "add, update: what of the text `at` places (default its middle); update without `at`: what stays where it is. align: what is lined up (default left)" },
+                    "x": { "type": "number", "description": "align: where the edges go (default: where the first note's is)" },
+                    "spacing": { "anyOf": [{ "type": "number" }, { "type": "string", "enum": ["even"] }], "description": "align: paper mm between one text and the next, or \"even\"" },
                     "id": id("update: n.. (model) or a.. (sheet)"),
-                    "ids": ids("delete: note ids"),
+                    "ids": ids("delete, align: note ids"),
                     "text": { "type": "string" },
                     "at": coord(),
                     "leaders": { "type": "array", "items": { "anyOf": [
@@ -852,7 +865,7 @@ centreline {a, b}: midway between two lines, or through the centres of two circl
 hole_callout {curve, suffix?, label_at?}: `4× Ø6 THRU`, counting the holes of that size; `suffix` defaults to THRU (\"\" for none). \
 chamfer_callout {line, label_at?}: `2 × 45°` on a chamfer's line. \
 ordinate {origin, point, axis: x|y, label_at?}: the X or Y distance of a point from an origin point; those from one origin line up. \
-section {from, to, via?, label?, sheet?, flip?, view?}: a section mark, its cutting line from `from` to `to` (jogged through `via`), looking to the left of that way, or the right with `flip`; `label` defaults to the next letter. Linked to a `view`, its flags read that view's number and sheet. \
+section {from, to, via?, label?, sheet?, flip?, view?}: a section mark, its cutting line from `from` to `to` (jogged through `via`), looking to the left of that way, or the right with `flip`; `label` defaults to the next letter. Linked to a `view`, its flags read that view's number and sheet, and `reads` in the result is what they say (\"2 / A-103\"). \
 elevation {at, angle, label?, sheet?, view?}: an elevation mark looking along `angle` (degrees counter-clockwise from +x); `label` defaults to the next number. \
 grid {line, name?, bubbles?}: make a line a grid line, named after the last one that runs its way (A, B, ... across 1, 2, ...); `bubbles`: both, start, end or none. \
 level {at, datum?}: the height of a point above the datum point (default the origin). coordinates {at, base?}: a point's X and Y from the base point. slope {line, near?, show?}: how steep a line is, as ratio, percent or degrees. For these three `at` is [x, y], a point id, or a curve id (the spot nearest `near`); `label_offset` is where the text stands from there in paper mm, and `prefix`, `suffix` and `text` (in place of the value) go round it. \
@@ -883,7 +896,7 @@ update {id, ...}: only what is given, of what that kind has. delete {ids}.",
             name: "views",
             description: "Views of the model: a named crop of it at a scale, which sheets show (sheets place puts one on a sheet). ops: \
 list: every view with its id (v..), name, scale, `region` (its crop in the model), what it shows and leaves out, and the sheets it is on. \
-create {region, name?, scale?, shows?}: a view of `region`; `scale` like \"1:12\" or \"1\\\" = 1'-0\\\"\" (default: the last view's, or the drawing's). A view at the drawing's scale shows the model's dimensions and notes; one at another scale starts with them off, since they are laid out for the drawing's scale (`shows` turns them on). \
+create {region, name?, scale?, shows?, place?}: a view of `region`; `scale` like \"1:12\" or \"1\\\" = 1'-0\\\"\" (default: the last view's, or the drawing's). A view at the drawing's scale shows the model's dimensions and notes; one at another scale starts with them off, since they are laid out for the drawing's scale (`shows` turns them on). `place` puts it on a sheet in the same undo step, as sheets place does: {sheet, at | right_of | left_of | above | below, line_up?, ...}. \
 update {view, name?, region?, scale?, shows?, hidden_layers?}: only what is given changes, on every sheet the view is on. `shows`: {dimensions, notes, construction, fills, text, opening_marks}, each true or false. `hidden_layers`: the layers this view leaves out (all of them, in place of those it left out before). \
 hide / show {view, ids}: leave single things out of this view alone, or show them again: curves (e..), texts (t..), fills (f..), block copies (i..), walls (w..), openings (o..) and dimensions (c..). The model and other views keep them (set_dimension `hidden` hides a dimension everywhere). \
 delete {view}: the view goes, off every sheet it is on. \
@@ -900,6 +913,14 @@ A view is named by its id or by its name where only one has that name.",
                         "construction": { "type": "boolean" }, "fills": { "type": "boolean" },
                         "text": { "type": "boolean" }, "opening_marks": { "type": "boolean" }
                     }), &[]),
+                    "place": object(json!({
+                        "sheet": id("The sheet (id \"s2\" or name)"),
+                        "at": { "description": "The middle of its frame, [x, y] in paper mm (default: a free spot)", "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                        "right_of": beside(), "left_of": beside(), "above": beside(), "below": beside(),
+                        "gap": { "type": "number" }, "line_up": { "type": "boolean" },
+                        "model_point": coord(), "to_model_point": coord(),
+                        "title": { "type": "boolean" }, "border": { "type": "boolean" }
+                    }), &["sheet"]),
                     "hidden_layers": { "type": "array", "items": { "type": "string" }, "description": "update: layer ids or names" },
                     "ids": ids("hide, show: e.., t.., f.., i.., w.., o.., c..")
                 }),
@@ -910,12 +931,12 @@ A view is named by its id or by its name where only one has that name.",
         ToolSpec {
             name: "sheets",
             description: "Sheets (the pages that print) and the views placed on them. Paper coordinates are millimetres from the sheet's bottom left corner, y up; a placed view's `at` is the middle of its frame, and its frame is its view's region at its scale. ops: \
-list: every sheet with its id (s..), name, paper, `size`, `view_area` (the part clear of the border and title block), title block fields, and its views in order: `index` (from 0), view, `at`, `size`, `frame` [min_x, min_y, max_x, max_y], scale, region, title, border. \
+list: every sheet with its id (s..), name, paper, `size`, `view_area` (the part clear of the border and title block), title block fields, and its views in order: `index` (from 0), view, `at`, `size`, `frame` [min_x, min_y, max_x, max_y], scale, region, title, border; and how many `notes` of its own it has. \
 create {name?, paper?, portrait?, fields?}: a new sheet, numbered after the last and like it in paper and title block. `paper`: A4 to A0, ANSI-A to ANSI-E, or [width, height] in mm. \
 update {sheet, name?, paper?, portrait?, fields?}: `fields` are the title block's {title, number, author, checked, date, company, material, status}. \
-place {sheet, view, at?, title?, border?}: put a view on the sheet with its middle at `at` (default: a free spot); `title` writes its name and scale under it (default true). A frame that doesn't fit the drawing area is placed and said so. \
+place {sheet, view, at? | right_of? | left_of? | above? | below?, gap?, line_up?, title?, border?}: put a view on the sheet with its middle at `at` (default: a free spot), or beside a view that is there, `gap` paper mm from it (default 20) with their bottom edges and titles (beside) or left edges (above, below) in line. `line_up`: true also brings the two drawings level (beside; the titles stay in line, as align's `titles` has it) or plumb (above, below), by the same point of the model or by `model_point` and `to_model_point` as align takes them. `title` writes its name and scale under it (default true). A frame that doesn't fit the drawing area is placed and said so. \
 move {sheet, view or index, at | by, title?, border?}: move a placed view to `at` or by `by`; its own sheet notes go with it, and the dimensions through it follow. \
-align {sheet, view or index, to_view or to_index, how}: move the first to line up with the second, which stays. `how`: left, center, right, top, middle, bottom line up the frames; level and plumb line up the drawings, so that the same point of the model is at one height (level: side by side, as an elevation beside its section with their floor lines in line) or one x (plumb: one above the other). For views at different scales, or of different parts of the model, give `model_point` (a point of the model in the first view) and `to_model_point` (the point it should be level or plumb with in the second). \
+align {sheet, view or index, to_view or to_index, how, titles?}: move the first to line up with the second, which stays. `how`: left, center, right, top, middle, bottom line up the frames; level and plumb line up the drawings, so that the same point of the model is at one height (level: side by side, as an elevation beside its section with their floor lines in line) or one x (plumb: one above the other). For views at different scales, or of different parts of the model, give `model_point` (a point of the model in the first view) and `to_model_point` (the point it should be level or plumb with in the second). `titles`: true with level puts the two views' titles at one height too: neither drawing moves for it, but the crop of the one whose title is higher is made longer at the bottom (`longer` says which and its new region; never the other's shorter, which could cut its drawing). \
 remove {sheet, view or index}: take a view off the sheet (the view itself stays). \
 delete {sheet}. \
 A sheet is named by its id or its name; a view on it by the view's id or name, or by `index` when the same view is on the sheet twice. Look at the result with render and `sheet`.",
@@ -939,6 +960,10 @@ A sheet is named by its id or its name; a view on it by the view's id or name, o
                     "to_view": id("align: the view to line up with"),
                     "to_index": { "type": "integer", "description": "align: in place of `to_view`" },
                     "how": { "type": "string", "enum": ["left", "center", "right", "top", "middle", "bottom", "level", "plumb"] },
+                    "titles": { "type": "boolean", "description": "align, level: the views' titles at one height too (default false)" },
+                    "right_of": beside(), "left_of": beside(), "above": beside(), "below": beside(),
+                    "gap": { "type": "number", "description": "place, beside a view: paper mm between the frames (default 20)" },
+                    "line_up": { "type": "boolean", "description": "place, beside a view: bring the drawings level or plumb too (default false, or true with `model_point`)" },
                     "model_point": coord(), "to_model_point": coord()
                 }),
                 &["op"],
@@ -1058,7 +1083,7 @@ delete {sheet, ids}.",
         },
         ToolSpec {
             name: "batch",
-            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}. A batch can't save (save_drawing after it); an export in it is written when it runs and isn't undone if a later call fails.",
+            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}; run_script can be one of them. A batch can't save (save_drawing after it); an export in it is written when it runs and isn't undone if a later call fails.",
             schema: object(
                 json!({
                     "calls": { "type": "array", "items": { "type": "object", "properties": {

@@ -224,6 +224,10 @@ impl Editor {
                 let offset = doc.offset(id);
                 offset.is_some_and(|o| made(&mut o.made.curves.values()))
             }
+            ViewThing::Sweep(id) => {
+                let sweep = doc.sweep(id);
+                sweep.is_some_and(|s| made(&mut s.made.curves.values()))
+            }
             ViewThing::Mark(r) => self.view_marks(v, true).contains(&r),
         }
     }
@@ -253,6 +257,13 @@ impl Editor {
                     .offset(x)
                     .into_iter()
                     .flat_map(|x| x.made.curves.values());
+                curves.filter_map(drawn).collect()
+            }
+            ViewThing::Sweep(s) => {
+                let curves = doc
+                    .sweep(s)
+                    .into_iter()
+                    .flat_map(|s| s.made.curves.values());
                 curves.filter_map(drawn).collect()
             }
             ViewThing::Copy(i) => {

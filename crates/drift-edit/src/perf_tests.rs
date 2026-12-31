@@ -2130,6 +2130,107 @@ fn perf_offsets() {
     let _ = first_line;
 }
 
+/// A hundred cased openings (#1013), each jambs and a segmental head with a casing of six lines:
+/// made again from nothing changed, one corner moved and committed, and twenty drag frames of
+/// one corner and of a whole opening. New lines with this PR: no base to compare with. And the
+/// same drag frames with the trim detached: what following costs.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_sweeps() {
+    use drift_core::{Block, BlockItem, LineKind, Shape, Side, Sweep};
+    println!();
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let steps = [0.0, 8.0, 20.0, 45.0, 55.0, 70.0];
+    let items = steps.windows(2).enumerate().map(|(k, w)| BlockItem {
+        shape: Shape::Line {
+            a: v(w[0], 5.0 + k as f64),
+            b: v(w[1], 5.0 + k as f64),
+        },
+        style: LineKind::Solid,
+        appearance: Default::default(),
+        under: false,
+        hidden: false,
+    });
+    let casing = ed.doc.add_block(Block {
+        name: "Casing".into(),
+        items: items.collect(),
+        profile: true,
+        ..Block::default()
+    });
+    let mut first = None;
+    for i in 0..100 {
+        let at = v(f64::from(i % 10) * 1500.0, f64::from(i / 10) * 3000.0);
+        let [a, b, c, d, m] = [
+            v(0.0, 0.0),
+            v(0.0, 2000.0),
+            v(800.0, 2000.0),
+            v(800.0, 0.0),
+            v(400.0, 1700.0),
+        ]
+        .map(|p| ed.doc.add_point(at + p));
+        let path = vec![
+            ed.doc.add_line(a, b).unwrap(),
+            ed.doc.add_arc(m, c, b).unwrap(),
+            ed.doc.add_line(c, d).unwrap(),
+        ];
+        first.get_or_insert([a, b, c, d, m]);
+        ed.doc
+            .add_sweep(Sweep::new(path, Side::Left, casing))
+            .unwrap();
+    }
+    assert!(ed.commit("Casings"));
+    println!(
+        "  {} sweeps, {} entities ({} made by sweeps)",
+        ed.doc.sweeps().count(),
+        ed.doc.len(),
+        ed.doc.generated_entities().len()
+    );
+    let mut check = ed.doc.clone();
+    report(
+        "regenerate every sweep (nothing changed)",
+        time(8, |_| {
+            let r = drift_geom::sweeps::regenerate(&mut check);
+            assert!(!r.changed);
+        }),
+    );
+    let opening = first.unwrap();
+    let foot = opening[0];
+    let at = ed.doc.point(foot).unwrap();
+    report(
+        "move one foot and commit",
+        time(8, |i| {
+            ed.doc.begin();
+            ed.doc.set_point(foot, at + v(0.0, (i % 2) as f64)).unwrap();
+            assert!(ed.commit("Move"));
+        }),
+    );
+    let frames = |ed: &mut Editor, label: &str, ids: &[EntityId]| {
+        let dragged: Vec<_> = ids
+            .iter()
+            .flat_map(|p| drift_solver::Param::point(*p))
+            .collect();
+        ed.doc.begin();
+        report(
+            label,
+            time(8, |i| {
+                for k in 0..20 {
+                    let d = v(0.0, (i % 2) as f64 + 0.05 * f64::from(k));
+                    assert!(ed.drag(ids, d, &dragged));
+                }
+            }),
+        );
+        ed.doc.rollback();
+        ed.sync();
+    };
+    frames(&mut ed, "20 drag frames of one foot", &[foot]);
+    frames(&mut ed, "20 drag frames of a whole opening", &opening);
+    let all: Vec<_> = ed.doc.sweeps().map(|(id, _)| id).collect();
+    ed.detach_sweeps(&all);
+    frames(&mut ed, "the same of one foot, trim detached", &[foot]);
+    frames(&mut ed, "the same of the opening, trim detached", &opening);
+}
+
 /// #265 (review): frames of moving a picked region inside an open group: (a) a block edit of
 /// a block-sized drawing, (b) an open group holding the whole drawing of `DRIFT_PDF` (made
 /// with `add_group`). A frame is the drag, the editor's sync and the picked region, as the

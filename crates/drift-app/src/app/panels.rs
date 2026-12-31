@@ -767,8 +767,8 @@ const MENUS: [&str; 10] = [
 const MENU_ELSEWHERE: [Command; 1] = [Command::Tool(drift_edit::tools::ToolKind::Measure)];
 
 /// Commands kept in the group of the one before them, where the rail would part them:
-/// Detach offset belongs with Offset.
-const KEEP_WITH_PREVIOUS: [Command; 1] = [Command::DetachOffset];
+/// Detach offset belongs with Offset, and Detach sweep with Sweep.
+const KEEP_WITH_PREVIOUS: [Command; 2] = [Command::DetachOffset, Command::DetachSweep];
 
 /// Annotate's "Tag all": a tag for each thing of one kind that a view shows.
 const TAG_MENU: [Command; 7] = {
@@ -1420,7 +1420,10 @@ impl DriftApp {
                     ],
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
-                    .on_hover_text("Model exports include dimensions and notes");
+                    .on_hover_text(
+                        "Model exports include dimensions and notes (Export PNG has its own \
+                         choices, kind by kind)",
+                    );
                 theme::checkbox(ui, &mut self.ai_swatches, "Hatches as Illustrator patterns")
                     .on_hover_text(
                         "Each hatch in an Illustrator file is one shape filled with a pattern \

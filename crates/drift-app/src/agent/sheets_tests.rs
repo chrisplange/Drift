@@ -497,3 +497,179 @@ fn a_locked_view_stays_where_it_is() {
         assert!(e.contains("locked"), "{op}: {e}");
     }
 }
+
+/// An ANSI D sheet the long way round, with its number, name and title block, in one call.
+#[test]
+fn an_ansi_d_landscape_sheet_is_made_with_its_title_block_filled_in() {
+    let mut s = Session::new();
+    let steps = s.editor.history.recorded();
+    let v = ok(
+        &mut s,
+        "sheets",
+        json!({ "op": "create", "name": "Sections", "paper": "ANSI-D", "portrait": false,
+                "fields": { "number": "A-103", "title": "Cabinet sections", "status": "For review", "author": "AB" } }),
+    );
+    assert_eq!(s.editor.history.recorded(), steps + 1, "one undo step");
+    let sheet = &v["sheet"];
+    assert_eq!(
+        (&sheet["name"], &sheet["portrait"]),
+        (&json!("Sections"), &json!(false))
+    );
+    let size = &sheet["size"];
+    assert!(
+        (num(&size[0]) - 863.6).abs() < 1.0 && (num(&size[1]) - 558.8).abs() < 1.0,
+        "34 x 22 in: {size}"
+    );
+    let f = &sheet["fields"];
+    assert_eq!(
+        [&f["number"], &f["title"], &f["status"], &f["author"]],
+        ["A-103", "Cabinet sections", "For review", "AB"]
+            .map(|t| json!(t))
+            .each_ref()
+    );
+    let v = ok(
+        &mut s,
+        "sheets",
+        json!({ "op": "update", "sheet": sheet["id"], "name": "Sections and elevations", "fields": { "status": "Issued" } }),
+    );
+    let sheet = &v["sheet"];
+    assert_eq!(sheet["name"], "Sections and elevations");
+    assert_eq!(
+        (&sheet["fields"]["status"], &sheet["fields"]["number"]),
+        (&json!("Issued"), &json!("A-103"))
+    );
+}
+
+/// A view is made and put beside another in one undo step, with their floor lines level and
+/// their titles at one height, though its region starts higher over the floor.
+#[test]
+fn a_view_is_made_and_placed_beside_another_in_one_step() {
+    let mut s = Session::new();
+    cabinet(&mut s);
+    ok(
+        &mut s,
+        "views",
+        json!({ "op": "create", "name": "Front", "region": [-100, -150, 1000, 2100], "scale": "1:20",
+                "place": { "sheet": "Sheet 1", "at": [150, 250] } }),
+    );
+    let steps = s.editor.history.recorded();
+    // The side stands on y = 300, and its region starts 50 under that.
+    let v = ok(
+        &mut s,
+        "views",
+        json!({ "op": "create", "name": "Side", "region": [1400, 250, 2200, 2400], "scale": "1:20",
+                "place": { "sheet": "Sheet 1", "right_of": "Front", "gap": 30,
+                           "model_point": [1500, 300], "to_model_point": [0, 0] } }),
+    );
+    assert_eq!(s.editor.history.recorded(), steps + 1, "one undo step");
+    let views = &v["placed"]["sheet"]["views"];
+    let frame = |k: usize, i: usize| num(&views[k]["frame"][i]);
+    assert!(near(frame(1, 0) - frame(0, 2), 30.0), "{views}");
+    assert!(
+        near(frame(0, 1), frame(1, 1)),
+        "the titles are level: {views}"
+    );
+    // A floor's height on the paper: the frame's bottom and so far up it.
+    let floor = |k: usize, y: f64| frame(k, 1) + (y - num(&views[k]["region"][1])) / 20.0;
+    assert!(near(floor(0, 0.0), floor(1, 300.0)), "{views}");
+    // Its crop was made longer for it, and its top stayed.
+    assert_eq!(v["placed"]["longer"]["name"], "Side", "{v}");
+    assert_eq!(
+        v["view"]["region"],
+        json!([1400.0, 150.0, 2200.0, 2400.0]),
+        "{v}"
+    );
+    ok(&mut s, "undo", json!({}));
+    assert_eq!(
+        s.editor.doc.views().count(),
+        1,
+        "the view and its place went together"
+    );
+    // What can't be done leaves no view behind.
+    let e = err(
+        &mut s,
+        "views",
+        json!({ "op": "create", "region": [0, 0, 10, 10], "place": { "sheet": "Sheet 1", "right_of": "Nowhere" } }),
+    );
+    assert!(
+        e.contains("place") && s.editor.doc.views().count() == 1,
+        "{e}"
+    );
+    let e = err(
+        &mut s,
+        "views",
+        json!({ "op": "create", "region": [0, 0, 10, 10], "place": { "sheet": "Sheet 1", "at": [1, 1], "above": "Front" } }),
+    );
+    assert!(e.contains("give one of"), "{e}");
+}
+
+/// Lining two drawings up with `titles` keeps their titles in line, whichever of the two views
+/// reaches lower: a crop is made longer, never shorter.
+#[test]
+fn drawings_are_lined_up_with_their_titles() {
+    for lower in [0, 1] {
+        let mut s = Session::new();
+        cabinet(&mut s);
+        let under = |k: usize| if k == lower { 200.0 } else { 40.0 };
+        for (name, region, at) in [
+            ("Front", [-100.0, -under(0), 1000.0, 2100.0], [150, 250]),
+            (
+                "Side",
+                [1400.0, 300.0 - under(1), 2200.0, 2400.0],
+                [300, 220],
+            ),
+        ] {
+            ok(
+                &mut s,
+                "views",
+                json!({ "op": "create", "name": name, "region": region, "scale": "1:20",
+                        "place": { "sheet": "Sheet 1", "at": at } }),
+            );
+        }
+        let before = ok(&mut s, "sheets", json!({ "op": "list" }));
+        let steps = s.editor.history.recorded();
+        let v = ok(
+            &mut s,
+            "sheets",
+            json!({ "op": "align", "sheet": "Sheet 1", "view": "Side", "to_view": "Front", "how": "level",
+                    "model_point": [1500, 300], "to_model_point": [0, 0], "titles": true }),
+        );
+        assert_eq!(s.editor.history.recorded(), steps + 1, "one undo step");
+        let views = &v["sheet"]["views"];
+        let get = |views: &Value, k: usize, key: &str, i: usize| num(&views[k][key][i]);
+        let floor = |views: &Value, k: usize, y: f64| {
+            get(views, k, "frame", 1) + (y - get(views, k, "region", 1)) / 20.0
+        };
+        assert!(
+            near(get(views, 0, "frame", 1), get(views, 1, "frame", 1)),
+            "{views}"
+        );
+        assert!(
+            near(floor(views, 0, 0.0), floor(views, 1, 300.0)),
+            "{views}"
+        );
+        // The first drawing hasn't moved on the paper.
+        let was = &before["sheets"][0]["views"];
+        assert!(near(floor(views, 0, 0.0), floor(was, 0, 0.0)), "{views}");
+        let longer = if lower == 0 { "Side" } else { "Front" };
+        assert_eq!(v["longer"]["name"], longer, "{v}");
+        for (k, y) in [(0, 0.0), (1, 300.0)] {
+            assert!(near(get(views, k, "region", 1), y - 200.0), "{views}");
+        }
+    }
+    let mut s = Session::new();
+    cabinet(&mut s);
+    for x in [100, 300] {
+        ok(
+            &mut s,
+            "views",
+            json!({ "op": "create", "region": [0, 0, 900, 2000], "place": { "sheet": "Sheet 1", "at": [x, 200] } }),
+        );
+    }
+    let e = err(
+        &mut s,
+        "sheets",
+        json!({ "op": "align", "sheet": "Sheet 1", "index": 1, "to_index": 0, "how": "top", "titles": true }),
+    );
+    assert!(e.contains("level"), "{e}");
+}

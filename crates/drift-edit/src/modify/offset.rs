@@ -64,6 +64,9 @@ impl Editor {
         if chain.iter().any(|(c, _)| self.offset_of(*c).is_some()) {
             return Err(invalid("Detach the offset first"));
         }
+        if chain.iter().any(|(c, _)| self.sweep_of(*c).is_some()) {
+            return Err(invalid(crate::sweeps::FOLLOWS));
+        }
         let side = drift_geom::offsets::side_of(&self.doc, &chain, at);
         // (Checked now, so an offset that can't be made is refused rather than made empty.)
         self.offset_shapes(&chain, closed, side.sign() * distance)?;

@@ -31,6 +31,8 @@ pub struct Sighted {
     pub again: usize,
     /// Why one wasn't, by its name.
     pub notes: Vec<String>,
+    /// What on those drawn again couldn't be kept: dimensions and the like.
+    pub lost: Vec<String>,
 }
 
 impl Sighted {
@@ -88,6 +90,24 @@ impl Editor {
             })
     }
 
+    /// What of the drawing would be lost by drawing the model where the drawing and the file ask
+    /// for it, at the marks (where there are any) and as sights, or why it can't be.
+    pub fn lost_by_drawing(
+        &self,
+        model: &Model,
+        file: &ModelFile,
+        extras: &Extras,
+    ) -> Result<Vec<String>, String> {
+        let mut trial = Editor::new(self.doc.clone());
+        trial.prefs = self.prefs.clone();
+        let mut lost = Vec::new();
+        if trial.draws_at_marks() {
+            lost = trial.update_at_marks(model, file)?.lost;
+        }
+        lost.extend(trial.update_sights(model, file, extras).lost);
+        Ok(lost)
+    }
+
     /// Draw each sight the file asks for: again in place where it was drawn before, and for the
     /// first time where it wasn't. One step; one that can't be drawn is said, and the others are
     /// drawn all the same.
@@ -107,7 +127,10 @@ impl Editor {
                 Some((id, old)) => {
                     let from = sight.changed(&old).unwrap_or(old);
                     let to = model.redraw_framed(&from, file, from.unit_mm, sight.frame.as_ref());
-                    to.and_then(|to| self.update_model(id, &to)).map(|_| false)
+                    to.and_then(|to| self.update_model(id, &to)).map(|report| {
+                        done.lost.extend(report.lost);
+                        false
+                    })
                 }
                 None => model.first_sight(file, METER, &sight).and_then(|mut to| {
                     if sight.in_place {

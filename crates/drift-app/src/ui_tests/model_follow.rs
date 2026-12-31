@@ -604,3 +604,86 @@ fn what_was_added_in_blender_and_what_its_cameras_see_are_drawn_with_the_rest() 
     assert!(!offered(&h));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// The record of views at a mark outlasts the mark and the views: what the cameras see is drawn
+/// all the same, asked for or by itself.
+#[test]
+fn cameras_are_drawn_after_the_marks_and_their_views_are_gone() {
+    for (name, by_itself) in [
+        ("follow-gone-asked", false),
+        ("follow-gone-by-itself", true),
+    ] {
+        let Some((mut h, path, mark)) = harness(name) else {
+            return;
+        };
+        comes(&mut h, &path, &walls(Some(5.0)), 1);
+        h.get_by_label("Update views").click();
+        h.run_steps(8);
+        let ed = &mut h.state_mut().drawing.editor;
+        let (record, m) = ed.doc.models().next().unwrap();
+        assert!(m.at_marks());
+        let lines: Vec<_> = m.views.iter().flat_map(|v| &v.curves).collect();
+        let lines: Vec<_> = lines.iter().filter_map(|c| c.id).collect();
+        let view = m.views[0].view.unwrap();
+        ed.doc.begin();
+        ed.doc.delete(lines);
+        ed.doc.remove_view(view);
+        ed.doc.remove_annotation(mark);
+        ed.commit("Delete view");
+        assert!(ed.doc.models().any(|(id, _)| id == record));
+        assert!(!ed.draws_at_marks());
+        h.state_mut().model_by_itself = by_itself;
+        comes(&mut h, &path, &furnished(1.0), 2);
+        assert_eq!(offered(&h), !by_itself);
+        if !by_itself {
+            h.get_by_label("Update views").click();
+            h.run_steps(8);
+        }
+        let (text, error) = said(&h);
+        assert!(!error, "{text}");
+        let doc = &h.state().drawing.editor.doc;
+        assert!(doc.models().any(|(_, m)| m.camera == "South"), "{text}");
+        assert!(doc.views().any(|(_, v)| v.name == "South"));
+        assert!(!offered(&h));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+/// With no mark ever drawn at, cameras are drawn by themselves too; and not where a dimension on
+/// one would be lost: that is asked.
+#[test]
+fn cameras_are_drawn_by_themselves_with_no_mark() {
+    let Some((mut h, path, mark)) = harness("follow-cameras-alone") else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    ed.commit("No mark");
+    h.state_mut().model_by_itself = true;
+    comes(&mut h, &path, &furnished(1.0), 1);
+    let (text, error) = said(&h);
+    assert!(text.starts_with("Drew from") && !error, "{text}");
+    // A dimension of the table in the plan, and then the table is gone but for something else.
+    let ed = &mut h.state_mut().drawing.editor;
+    let (_, m) = ed.doc.models().find(|(_, m)| m.in_place).unwrap();
+    let line = m.views[0].curves.iter().find_map(|c| c.id).unwrap();
+    let ends: Vec<_> = ed.doc.get(line).unwrap().kind.points().collect();
+    ed.doc.begin();
+    let c = Constraint::Distance {
+        a: ends[0],
+        b: ends[1],
+        value: 1.0,
+    };
+    let id = ed.doc.add_constraint(c).unwrap();
+    ed.doc.set_driven(id, true).unwrap();
+    assert!(ed.commit("Dimension"));
+    let other = furnished(1.0).replace("o Table", "o Stool");
+    let other = other.lines().map(|l| match l.strip_prefix("v 2.5 ") {
+        Some(rest) => format!("v 1.3 {rest}\n"),
+        None => format!("{l}\n"),
+    });
+    comes(&mut h, &path, &other.collect::<String>(), 2);
+    let kept = h.state().drawing.editor.doc.constraint(id).is_some();
+    assert!(kept, "nothing is lost unasked");
+}

@@ -107,7 +107,7 @@ fn a_review_deletes_and_joins_by_id() {
     // An id that isn't in the trace: refused, and nothing is changed.
     let why = err(
         &mut s,
-        json!({ "action": "apply", "delete": [dimension[0], 99] }),
+        json!({ "action": "apply", "revision": seen["revision"], "delete": [dimension[0], 99] }),
     );
     assert!(why.contains("no curve 99"), "{why}");
     assert_eq!(s.editor.tracing.preview.as_ref().unwrap().shapes.len(), all);
@@ -119,7 +119,7 @@ fn a_review_deletes_and_joins_by_id() {
     let gone: Vec<u64> = dimension.iter().chain(&lettering).copied().collect();
     let (done, _) = ok(
         &mut s,
-        json!({ "action": "apply", "delete": gone, "join": [top] }),
+        json!({ "action": "apply", "revision": seen["revision"], "delete": gone, "join": [top] }),
     );
     assert_eq!(done["deleted"], 7, "{done}");
     assert_eq!(done["joined"], json!([1]), "{done}");
@@ -171,13 +171,13 @@ fn a_review_makes_a_pair_symmetric() {
     let about = json!([[140, 0], [140, 220]]);
     let why = err(
         &mut s,
-        json!({ "action": "apply", "size": [320, 220],
+        json!({ "action": "apply", "revision": seen["revision"], "size": [320, 220],
                 "symmetric": [{ "line": about, "pairs": [[left[0], bottom[0]]] }] }),
     );
     assert!(why.contains("aren't mirror images"), "{why}");
     let (done, _) = ok(
         &mut s,
-        json!({ "action": "apply", "size": [320, 220],
+        json!({ "action": "apply", "revision": seen["revision"], "size": [320, 220],
                 "symmetric": [{ "line": about, "pairs": [[left[0], right[0]]] }] }),
     );
     assert_eq!(done["mirrored"], 1, "{done}");
@@ -298,8 +298,18 @@ fn live_a_picture_waits_for_the_user_and_a_request_stays_pending() {
         call_live(doc, tool, &args, None).0
     };
     // Not allowed yet: neither the picture nor a review of it is given, and nothing changes.
-    for action in ["get", "review"] {
-        let out = live(&mut ed, "trace_image", json!({ "action": action }));
+    // (Nor is its trace, which the user may be looking at: that is the picture's lines.)
+    let own = ed.trace_picture(id, &Default::default()).unwrap();
+    ed.show_trace(id, own.clone(), TraceOrigin::Traced);
+    let was = ed.tracing.preview.clone().unwrap();
+    for args in [
+        json!({ "action": "get" }),
+        json!({ "action": "review" }),
+        json!({ "action": "apply", "revision": was.revision }),
+        json!({ "action": "apply", "revision": was.revision, "delete": [1] }),
+        json!({ "action": "put", "size": [320, 220], "paths": ["M0 0 L50 50"] }),
+    ] {
+        let out = live(&mut ed, "trace_image", args);
         assert!(out.is_error && out.image.is_none(), "{}", out.json);
         let why = out.json["error"].as_str().unwrap();
         assert!(
@@ -307,7 +317,13 @@ fn live_a_picture_waits_for_the_user_and_a_request_stays_pending() {
             "{why}"
         );
     }
-    assert!(ed.tracing.preview.is_none() && ed.history.recorded() == 1);
+    let still = ed.tracing.preview.clone().unwrap();
+    assert_eq!(
+        (still.shapes, still.origin, still.revision),
+        (own, TraceOrigin::Traced, was.revision)
+    );
+    assert_eq!(ed.history.recorded(), 1);
+    ed.tracing.preview = None;
 
     // The user asks (Trace…, Ask the assistant): allowed for this drawing, and pending.
     ed.tracing.shared = true;
@@ -327,7 +343,7 @@ fn live_a_picture_waits_for_the_user_and_a_request_stays_pending() {
     let done = live(
         &mut ed,
         "trace_image",
-        json!({ "action": "apply", "delete": [1] }),
+        json!({ "action": "apply", "revision": seen.json["revision"], "delete": [1] }),
     );
     assert!(!done.is_error, "{}", done.json);
     assert!(done.json.get("pending").is_none(), "{}", done.json);
@@ -373,4 +389,191 @@ fn trace_image_is_listed() {
     assert!(!spec.read_only);
     let actions = &spec.schema["properties"]["action"]["enum"];
     assert_eq!(actions, &json!(["get", "put", "review", "apply", "keep"]));
+}
+
+/// What an assistant was shown is what it edits: ids of a trace that has changed since are
+/// refused, as is an apply that doesn't say which trace it means. A trace Drift is still
+/// making is traced for the review, not shown empty.
+#[test]
+fn an_apply_is_of_the_trace_that_was_reviewed() {
+    let (mut s, id) = with_scan();
+    // (As the app leaves it while its own trace is under way.)
+    s.editor.show_trace(id, Vec::new(), TraceOrigin::Traced);
+    s.editor.tracing.preview.as_mut().unwrap().tracing = true;
+    let (seen, _) = ok(&mut s, json!({ "action": "review" }));
+    assert_eq!(seen["curves"].as_array().unwrap().len(), 12, "{seen}");
+    let why = err(&mut s, json!({ "action": "apply", "delete": [1] }));
+    assert!(why.contains("give the `revision`"), "{why}");
+    // The user traces it again (other settings): the same ids are other curves now.
+    let again = s.editor.trace_picture(id, &Default::default()).unwrap();
+    s.editor.tracing.set_shapes(again);
+    let why = err(
+        &mut s,
+        json!({ "action": "apply", "revision": seen["revision"], "delete": [1] }),
+    );
+    assert!(why.contains("has changed since"), "{why}");
+    assert_eq!(s.editor.tracing.preview.as_ref().unwrap().shapes.len(), 12);
+    // Each apply gives the revision the next is of.
+    let (seen, _) = ok(&mut s, json!({ "action": "review" }));
+    let (done, _) = ok(
+        &mut s,
+        json!({ "action": "apply", "revision": seen["revision"], "delete": [1] }),
+    );
+    assert_ne!(done["revision"], seen["revision"]);
+    ok(
+        &mut s,
+        json!({ "action": "apply", "revision": done["revision"], "delete": [1] }),
+    );
+    assert_eq!(s.editor.tracing.preview.as_ref().unwrap().shapes.len(), 10);
+}
+
+/// Joins that can't be one edge are refused, not bent to fit; a curve joined is kept by any
+/// of its ids, and can't be deleted in the same breath.
+#[test]
+fn a_join_is_of_curves_that_nearly_meet() {
+    let (mut s, _) = with_scan();
+    let (seen, _) = ok(&mut s, json!({ "action": "review" }));
+    let curves = &seen["curves"];
+    let revision = &seen["revision"];
+    let top = ids(curves, |_, y| y < 40.0);
+    let bottom = ids(curves, |_, y| (120.0..140.0).contains(&y));
+    let dimension = ids(curves, |_, y| (165.0..175.0).contains(&y));
+    assert_eq!(
+        (top.len(), bottom.len(), dimension.len()),
+        (2, 1, 1),
+        "{curves}"
+    );
+    let all = s.editor.tracing.preview.as_ref().unwrap().shapes.clone();
+    // The box's foot and the dimension line: 40 pixels apart, and not in a row.
+    let why = err(
+        &mut s,
+        json!({ "action": "apply", "revision": revision, "join": [[bottom[0], dimension[0]]] }),
+    );
+    assert!(why.contains("too far apart"), "{why}");
+    let why = err(
+        &mut s,
+        json!({ "action": "apply", "revision": revision, "join": [top], "delete": [top[1]] }),
+    );
+    assert!(why.contains("both joined and deleted"), "{why}");
+    assert_eq!(s.editor.tracing.preview.as_ref().unwrap().shapes, all);
+    // Kept by the second of the two it was: the one line is what stays.
+    let (done, _) = ok(
+        &mut s,
+        json!({ "action": "apply", "revision": revision, "join": [top], "keep_only": [top[1]] }),
+    );
+    let left = done["curves"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{done}");
+    assert!(
+        (left[0]["length"].as_f64().unwrap() - 200.0).abs() < 3.0,
+        "{done}"
+    );
+}
+
+/// Path data that isn't path data is said to be, with what was wrong: no bug, and nothing
+/// that isn't a place on the picture gets into the drawing.
+#[test]
+fn bad_paths_are_refused_with_the_reason() {
+    let (mut s, _) = with_scan();
+    let put = |s: &mut Session, d: &str| {
+        err(
+            s,
+            json!({ "action": "put", "size": [320, 220], "paths": [d] }),
+        )
+    };
+    for (d, says) in [
+        ("M10 10 L\u{2212}5 5", "is not a number"),
+        ("M é", "is not a number"),
+        ("M1e999 0 L0 0", "is not a number"),
+        ("M1e300 0 L0 0 L5 90", "far outside the picture"),
+        ("M0 0 Z 5 5 L 1 1", "`Z` takes no numbers"),
+        ("M0 0 A5 5 0 0 1 9 9", "an arc (A)"),
+        ("M0 0 L1", "takes its numbers 2 at a time"),
+        ("10 10 L5 5", "starts with a command"),
+    ] {
+        let why = put(&mut s, d);
+        assert!(why.contains(says) && !why.contains("bug"), "{d}: {why}");
+    }
+    assert!(s.editor.tracing.preview.is_none());
+    // Too many curves to be a drawing of anything.
+    let many = format!("M0 0 {}", "l1 0 l-1 0 ".repeat(1001));
+    assert!(put(&mut s, &many).contains("more than 2000 curves"));
+    // And what is fine: relative commands, repeats, a smooth curve after a curve.
+    let (ok_put, _) = ok(
+        &mut s,
+        json!({ "action": "put", "size": [320, 220],
+                "paths": ["m20 20 h100 v50 h-100 z M200 40 c10-20 30-20 40 0 s30 20 40 0"] }),
+    );
+    assert_eq!(ok_put["curves"], 6, "{ok_put}");
+}
+
+/// A request is answered by an answer about its picture, not about another; and a call
+/// that fails leaves the trace being looked at as it was, a batch's included.
+#[test]
+fn an_answer_is_about_its_own_picture_and_a_failed_call_changes_nothing() {
+    let (mut s, first) = with_scan();
+    let picture = drift_io::picture::read_picture(&scan()).unwrap();
+    let second = (s.editor)
+        .place_picture("other.png", picture, DVec2::new(300.0, 0.0), 160.0)
+        .unwrap();
+    s.editor.tracing.asked = Some(first);
+    let other = second.to_string();
+    let paths = json!(["M20 20 H120 V70 H20 Z"]);
+    let (put, _) = ok(
+        &mut s,
+        json!({ "action": "put", "picture": other, "size": [320, 220], "paths": paths }),
+    );
+    assert_eq!(put["pending"], format!("trace image {first}"), "{put}");
+    let was = s.editor.tracing.preview.clone().unwrap();
+    // A batch whose second call fails: the put before it is undone with it.
+    let out = s.call(
+        "batch",
+        &json!({ "calls": [
+            { "tool": "trace_image", "args": { "action": "put", "picture": first.to_string(),
+                                                "size": [320, 220], "paths": ["M0 0 L50 50"] } },
+            { "tool": "delete", "args": { "ids": ["e999"] } },
+        ] }),
+    );
+    assert!(out.is_error, "{}", out.json);
+    let now = s.editor.tracing.preview.clone().unwrap();
+    assert_eq!(
+        (now.picture, now.shapes, now.revision),
+        (second, was.shapes, was.revision)
+    );
+    assert_eq!(s.editor.tracing.asked, Some(first));
+    // Answered for the first: no longer pending.
+    let (put, _) = ok(
+        &mut s,
+        json!({ "action": "put", "size": [320, 220], "paths": paths }),
+    );
+    assert_eq!(put["picture"], first.to_string());
+    assert!(put.get("pending").is_none(), "{put}");
+}
+
+/// A picture with a clear background is given on white, and a long thin one's own size is
+/// taken back as its size.
+#[test]
+fn a_picture_is_given_on_white_and_its_own_size_fits() {
+    let mut s = Session::new();
+    let (w, h) = (2000u32, 15u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for x in 100..1900 {
+        let i = ((7 * w + x) * 4) as usize;
+        rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+    }
+    let file = drift_io::picture::png_file(w, h, &rgba, None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    (s.editor)
+        .place_picture("thin.png", picture, DVec2::ZERO, 500.0)
+        .unwrap();
+    let (got, image) = ok(&mut s, json!({ "action": "get" }));
+    let image = drift_io::picture::read_picture(&image.unwrap()).unwrap();
+    assert_eq!(
+        &image.rgba[..4],
+        &[255, 255, 255, 255],
+        "the background is white"
+    );
+    ok(
+        &mut s,
+        json!({ "action": "put", "size": got["size"], "paths": ["M100 4 L900 4"] }),
+    );
 }

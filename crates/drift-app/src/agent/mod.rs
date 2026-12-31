@@ -247,7 +247,10 @@ impl Session {
     pub fn call(&mut self, name: &str, args: &Value) -> ToolOutput {
         // A bug in a tool must not close the window (or the server) and lose the drawing:
         // what the call had begun is undone, and the assistant told.
-        match drift_platform::crash::catch(|| self.call_unguarded(name, args)) {
+        // (The trace being looked at isn't in the undo history: a call that fails, or hits a
+        // bug, leaves it as it was too.)
+        let tracing = self.editor.tracing.clone();
+        let mut out = match drift_platform::crash::catch(|| self.call_unguarded(name, args)) {
             Ok(out) => out,
             Err(message) => {
                 if self.editor.doc.in_transaction() {
@@ -265,7 +268,23 @@ impl Session {
                     is_error: true,
                 }
             }
+        };
+        if out.is_error && self.live.as_ref().is_none_or(|live| live.lent.is_none()) {
+            self.editor.tracing = tracing;
         }
+        // The user asked an assistant to trace a picture (#983): every answer says so until
+        // one answers it (trace_image put or apply), or the picture goes.
+        let tracing = &mut self.editor.tracing;
+        if tracing
+            .asked
+            .is_some_and(|id| self.editor.doc.underlay(id).is_none())
+        {
+            tracing.asked = None;
+        }
+        if let (Some(id), Some(json)) = (tracing.asked, out.json.as_object_mut()) {
+            json.insert("pending".into(), json!(format!("trace image {id}")));
+        }
+        out
     }
 
     /// [`Session::call`], unguarded.
@@ -289,7 +308,7 @@ impl Session {
         if name == "run_script" {
             return script::call(self, args);
         }
-        let mut out = match self.dispatch(name, args, &mut image) {
+        match self.dispatch(name, args, &mut image) {
             Ok(json) => ToolOutput {
                 json,
                 image,
@@ -300,20 +319,7 @@ impl Session {
                 image: None,
                 is_error: true,
             },
-        };
-        // The user asked an assistant to trace a picture (#983): every answer says so until
-        // one answers it (trace_image put or apply), or the picture goes.
-        let tracing = &mut self.editor.tracing;
-        if tracing
-            .asked
-            .is_some_and(|id| self.editor.doc.underlay(id).is_none())
-        {
-            tracing.asked = None;
         }
-        if let (Some(id), Some(json)) = (tracing.asked, out.json.as_object_mut()) {
-            json.insert("pending".into(), json!(format!("trace image {id}")));
-        }
-        out
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, image: &mut Option<Vec<u8>>) -> Res {

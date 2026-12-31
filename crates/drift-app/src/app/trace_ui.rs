@@ -73,6 +73,9 @@ pub(crate) struct Tracing {
     pub(crate) started: u32,
     /// Not traced yet: where to have it traced is being asked (Ask each time).
     choosing: bool,
+    /// Its trace was under way when its drawing left the front, and is to be started again
+    /// now that it is back.
+    resume: bool,
 }
 
 impl DriftApp {
@@ -89,6 +92,7 @@ impl DriftApp {
             waiting: None,
             started: 0,
             choosing: false,
+            resume: false,
         }
     }
 
@@ -113,6 +117,10 @@ impl DriftApp {
                 panel.choosing = true;
                 self.trace = Some(panel);
                 (self.drawing.editor).show_trace(id, Vec::new(), TraceOrigin::Traced);
+                // (Not traced yet: an assistant asked meanwhile is given a trace, not none.)
+                if let Some(preview) = &mut self.drawing.editor.tracing.preview {
+                    preview.tracing = true;
+                }
             }
         }
     }
@@ -162,17 +170,20 @@ impl DriftApp {
         let Some(trace) = &mut self.trace else { return };
         trace.waiting = None;
         trace.choosing = false;
+        trace.resume = false;
         trace.started += 1;
         let ed = &mut self.drawing.editor;
         // (Until it comes, what was there stays, as Drift's own from here on.)
         if let Some(preview) = &mut ed.tracing.preview {
             preview.origin = TraceOrigin::Traced;
+            preview.tracing = true;
         }
         let job = match ed.trace_job(trace.id, &trace.options) {
             Ok(job) => job,
             Err(why) => {
+                ed.tracing.set_shapes(Vec::new());
                 if let Some(preview) = &mut ed.tracing.preview {
-                    preview.shapes.clear();
+                    preview.tracing = false;
                 }
                 trace.refused = Some(why);
                 return;
@@ -182,8 +193,9 @@ impl DriftApp {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ctx;
+            ed.tracing.set_shapes(job.run());
             if let Some(preview) = &mut ed.tracing.preview {
-                preview.shapes = job.run();
+                preview.tracing = false;
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -202,13 +214,14 @@ impl DriftApp {
     /// A trace that came from its thread: the preview, unless an assistant's has taken its
     /// place meanwhile.
     fn traced(&mut self, shapes: Vec<Shape>) {
-        if let (Some(trace), Some(preview)) =
-            (&self.trace, &mut self.drawing.editor.tracing.preview)
+        let tracing = &mut self.drawing.editor.tracing;
+        if let (Some(trace), Some(preview)) = (&self.trace, &mut tracing.preview)
             && trace.of == self.drawing.id
             && preview.picture == trace.id
             && preview.origin == TraceOrigin::Traced
         {
-            preview.shapes = shapes;
+            preview.tracing = false;
+            tracing.set_shapes(shapes);
         }
     }
 
@@ -227,6 +240,9 @@ impl DriftApp {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 trace.refused = Some("The picture couldn't be traced".into());
                 trace.waiting = None;
+                if let Some(preview) = &mut self.drawing.editor.tracing.preview {
+                    preview.tracing = false;
+                }
             }
         }
     }
@@ -261,7 +277,12 @@ impl DriftApp {
             return None;
         };
         if self.trace.as_ref().is_none_or(|t| t.id != id) {
-            self.trace = Some(self.trace_panel(id));
+            let mut panel = self.trace_panel(id);
+            // (Its drawing left the front while it was being traced, and whoever waited for
+            // the trace went with it: traced again, when its panel is next drawn.)
+            panel.resume = (self.drawing.editor.tracing.preview.as_ref())
+                .is_some_and(|p| p.tracing && p.origin == TraceOrigin::Traced);
+            self.trace = Some(panel);
         }
         let preview = self.drawing.editor.tracing.preview.as_ref()?;
         let trace = self.trace.as_mut()?;
@@ -269,6 +290,7 @@ impl DriftApp {
         if preview.origin != TraceOrigin::Traced {
             trace.waiting = None;
             trace.choosing = false;
+            trace.resume = false;
         }
         Some((trace, preview))
     }
@@ -277,10 +299,8 @@ impl DriftApp {
     fn drop_trace(&mut self) {
         self.trace = None;
         let tracing = &mut self.drawing.editor.tracing;
-        if let Some(preview) = tracing.preview.take()
-            && tracing.asked == Some(preview.picture)
-        {
-            tracing.asked = None;
+        if let Some(preview) = tracing.preview.take() {
+            tracing.answered(preview.picture);
         }
     }
 
@@ -324,6 +344,9 @@ impl DriftApp {
                 self.trace_pressed(ui.ctx(), id, now);
             }
             return;
+        }
+        if self.trace.as_ref().is_some_and(|t| t.resume) {
+            self.retrace(ui.ctx());
         }
         theme::section(ui, "Trace");
         let asked = self.drawing.editor.tracing.asked == Some(id);
@@ -401,7 +424,9 @@ impl DriftApp {
                 let n = preview.shapes.len();
                 let said = match (&trace.refused, preview.origin) {
                     (Some(why), _) => why.clone(),
-                    (None, _) if trace.waiting.is_some() => "Tracing…".to_owned(),
+                    (None, _) if trace.waiting.is_some() || preview.tracing => {
+                        "Tracing…".to_owned()
+                    }
                     (None, _) if n == 0 => "Nothing was found to trace.".to_owned(),
                     (None, TraceOrigin::Redraw) => format!(
                         "{n} curves, redrawn by the assistant: not a trace. Proportions are \
@@ -441,7 +466,7 @@ impl DriftApp {
                 theme::row(ui, "Block name", |ui| {
                     theme::row_field(ui, egui::TextEdit::singleline(&mut trace.name));
                 });
-                let any = n > 0 && trace.waiting.is_none();
+                let any = n > 0 && trace.waiting.is_none() && !preview.tracing;
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(any, |ui| {

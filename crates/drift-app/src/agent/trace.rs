@@ -25,6 +25,12 @@ use super::{Res, Session, args};
 const LONGEST: u32 = 1024;
 /// How much of itself the picture shows under its trace.
 const FADED: f64 = 0.35;
+/// The longest side of a line image an assistant hands back (it is traced where the call
+/// is answered), and the most text it may come as.
+const LINES_SIDE: u32 = 2048;
+const LINES_BYTES: usize = 24 << 20;
+/// The most curves a redraw may be.
+const PATHS_MOST: usize = 2000;
 /// The colours a review's curves take in turn, so that neighbours can be told apart.
 const INKS: [Rgb; 5] = [
     Rgb([200, 30, 45]),
@@ -106,7 +112,7 @@ fn allowed(s: &Session, id: UnderlayId) -> Result<(), String> {
     if s.live.is_some() && !s.editor.tracing.shared {
         return Err(format!(
             "the user hasn't allowed this drawing's pictures to be sent to an assistant, so \
-             {id} was not given and nothing was changed. Ask them to pick the picture in \
+             nothing of {id} or its trace was given and nothing was changed. Ask them to pick the picture in \
              Drift, press Trace… in its Inspector and then Ask the assistant; then call again"
         ));
     }
@@ -164,7 +170,10 @@ impl Given {
                         n += 1;
                     }
                 }
-                rgba.extend(sum.map(|t| (t / n.max(1)) as u8));
+                // (Over white, as the tracer sees it: a clear background isn't black.)
+                let [r, g, b, alpha] = sum.map(|t| t / n.max(1));
+                rgba.extend([r, g, b].map(|c| ((c * alpha + 255 * (255 - alpha)) / 255) as u8));
+                rgba.push(255);
             }
         }
         let given = Self {
@@ -210,11 +219,18 @@ fn from_image(p: DVec2, size: DVec2, place: &PicturePlace) -> DVec2 {
     DVec2::new(p.x * k, (size.y - p.y) * k)
 }
 
+/// Whether an image of `size` is of the proportions of one `w` × `h`: to 3%, or to the
+/// pixel its sides were rounded to.
+fn same_proportions(size: DVec2, w: f64, h: f64) -> bool {
+    (size.y - size.x * h / w).abs() <= (0.03 * size.y).max(1.0)
+        || (size.x - size.y * w / h).abs() <= (0.03 * size.x).max(1.0)
+}
+
 /// The `size` a call's coordinates are in, which must be of the picture's proportions.
 fn size_of(a: &Value, place: &PicturePlace) -> Result<DVec2, String> {
     let size = args::vec2_at(a, "size")?;
     let [w, h] = place.pixels.map(f64::from);
-    if size.x < 1.0 || size.y < 1.0 || (size.x / size.y - w / h).abs() > 0.03 * (w / h) {
+    if !size.is_finite() || size.x < 1.0 || size.y < 1.0 || !same_proportions(size, w, h) {
         return Err(format!(
             "`size` {} × {} is not of the picture's proportions ({w} × {h}): give the size \
              get or review returned",
@@ -226,17 +242,33 @@ fn size_of(a: &Value, place: &PicturePlace) -> Result<DVec2, String> {
 
 fn put(s: &mut Session, a: &Value) -> Res {
     let id = picture(s, a)?;
+    // (Nothing of the picture is given here, but the trace the user is looking at would be
+    // replaced: that too waits for their leave.)
+    allowed(s, id)?;
     let place = s.editor.picture_place(id)?;
     let lines = args::opt_str(a, "lines_png")?;
     let paths = a.get("paths").filter(|v| !v.is_null());
     let (shapes, origin) = match (lines, paths) {
         (Some(text), None) => {
+            if text.len() > LINES_BYTES {
+                return Err(format!(
+                    "`lines_png` is too big: send a line image no longer than {LINES_SIDE} \
+                     pixels a side"
+                ));
+            }
             let bytes = decode(text).ok_or("`lines_png` is not base64")?;
             let lines = drift_io::picture::read_picture(&bytes)
                 .map_err(|e| format!("`lines_png` can't be read as a picture: {e}"))?;
+            if lines.width.max(lines.height) > LINES_SIDE || lines.width.min(lines.height) == 0 {
+                return Err(format!(
+                    "the line image is {} × {}: send one no longer than {LINES_SIDE} pixels a \
+                     side",
+                    lines.width, lines.height
+                ));
+            }
             let [w, h] = place.pixels.map(f64::from);
             let (lw, lh) = (f64::from(lines.width), f64::from(lines.height));
-            if (lw / lh - w / h).abs() > 0.03 * (w / h) {
+            if !same_proportions(DVec2::new(lw, lh), w, h) {
                 return Err(format!(
                     "the line image is {lw} × {lh}, not of the picture's proportions ({w} × {h})"
                 ));
@@ -273,6 +305,26 @@ fn put(s: &mut Session, a: &Value) -> Res {
                     .as_str()
                     .ok_or("each of `paths` is SVG path data, as text")?;
                 let path = path_data(d).map_err(|e| format!("paths[{i}]: {e}"))?;
+                // (Drawn on the picture, or near it: not a number gone wrong.)
+                let on =
+                    |p: &DVec2| p.is_finite() && p.cmpge(-size).all() && p.cmple(size * 2.0).all();
+                let points = |shape: &Shape| match *shape {
+                    Shape::Line { a, b } => vec![a, b],
+                    Shape::Bezier { p } => p.to_vec(),
+                    _ => Vec::new(),
+                };
+                if !path.iter().all(|shape| points(shape).iter().all(on)) {
+                    return Err(format!(
+                        "paths[{i}] goes far outside the picture ({} × {}): its coordinates \
+                         are pixels of `size`",
+                        size.x, size.y
+                    ));
+                }
+                if drawn.len() + path.len() > PATHS_MOST {
+                    return Err(format!(
+                        "`paths` is more than {PATHS_MOST} curves: draw it more simply"
+                    ));
+                }
                 drawn.extend((path.iter()).map(|shape| {
                     drift_edit::trace::mapped(shape, |p| from_image(p, size, &place), 1.0)
                 }));
@@ -290,10 +342,11 @@ fn put(s: &mut Session, a: &Value) -> Res {
     }
     let curves = shapes.len();
     s.editor.show_trace(id, shapes, origin);
-    s.editor.tracing.asked = None;
+    s.editor.tracing.answered(id);
     let mut out = json!({
         "picture": id.to_string(),
         "curves": curves,
+        "revision": revision(s),
         "preview": preview_note(s),
     });
     if origin == TraceOrigin::Redraw {
@@ -301,6 +354,11 @@ fn put(s: &mut Session, a: &Value) -> Res {
             json!(["shown to the user as a redraw, not a trace: its proportions are approximate"]);
     }
     Ok(out)
+}
+
+/// The revision of the trace being looked at (see [`drift_edit::trace::TracePreview`]).
+fn revision(s: &Session) -> u64 {
+    s.editor.tracing.preview.as_ref().map_or(0, |p| p.revision)
 }
 
 fn preview_note(s: &Session) -> &'static str {
@@ -329,7 +387,9 @@ fn decode(_: &str) -> Option<Vec<u8>> {
 /// The trace of `id` being looked at, in the picture's own pixels; traced now if there is
 /// none.
 fn preview(s: &mut Session, id: UnderlayId) -> Result<(), String> {
-    if (s.editor.tracing.preview.as_ref()).is_none_or(|p| p.picture != id) {
+    // (One Drift is still tracing has no curves to show yet: traced here and now. Drift's
+    // own, when it comes, is the same picture traced, by a revision of its own.)
+    if (s.editor.tracing.preview.as_ref()).is_none_or(|p| p.picture != id || p.tracing) {
         let shapes = s.editor.trace_picture(id, &TraceOptions::default())?;
         s.editor.show_trace(id, shapes, TraceOrigin::Traced);
     }
@@ -436,6 +496,7 @@ fn review(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     Ok(json!({
         "picture": id.to_string(),
         "size": [given.width, given.height],
+        "revision": revision(s),
         "image": "left: the picture. Right: the trace over the picture faded, each curve \
                   with its id",
         "trace": match origin {
@@ -449,7 +510,7 @@ fn review(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
             "answer with trace_image apply: the ids to `delete` (lettering, dimension and \
              leader lines, a watermark, a shadow's edge, a frame), or `keep_only` the ids \
              that are the object; sets to `join` (one edge the trace broke); pairs that are \
-             `symmetric`. Ids are renumbered after each apply: use the `curves` it returns. \
+             `symmetric`. Give apply this `revision`: ids are renumbered by each apply (use the `curves` and `revision` it returns), and if the user traces it again meanwhile apply is refused. \
              With nothing to change, call apply with nothing so the user knows it was looked at"
         ],
     }))
@@ -473,6 +534,8 @@ fn numbers(v: &Value, what: &str) -> Result<Vec<usize>, String> {
 
 fn apply(s: &mut Session, a: &Value) -> Res {
     let id = picture(s, a)?;
+    // (The answer lists the trace's curves, which are the picture's lines.)
+    allowed(s, id)?;
     if (s.editor.tracing.preview.as_ref()).is_none_or(|p| p.picture != id) {
         return Err(format!(
             "there is no trace of {id} being looked at: call trace_image review first"
@@ -480,6 +543,24 @@ fn apply(s: &mut Session, a: &Value) -> Res {
     }
     let place = s.editor.picture_place(id)?;
     let given = |key: &str| a.get(key).filter(|v| !v.is_null());
+    let now = revision(s);
+    let theirs = given("revision").and_then(Value::as_u64);
+    if theirs != Some(now) {
+        return Err(match theirs {
+            None => "give the `revision` review returned: it says which trace your ids are of"
+                .to_owned(),
+            Some(_) if s.editor.tracing.preview.as_ref().is_some_and(|p| p.tracing) => {
+                "Drift is tracing the picture again: your ids are of the trace before. \
+                 Nothing was changed; review again"
+                    .to_owned()
+            }
+            Some(theirs) => format!(
+                "the trace has changed since revision {theirs} (it is {now} now: the user \
+                 traced it again, or an apply renumbered it), so your ids may be other \
+                 curves'. Nothing was changed; review again"
+            ),
+        });
+    }
     let mut edit = TraceEdit::default();
     if let Some(v) = given("delete") {
         edit.delete = numbers(v, "delete")?;
@@ -514,7 +595,7 @@ fn apply(s: &mut Session, a: &Value) -> Res {
         }
     }
     let done = s.editor.edit_trace(&edit)?;
-    s.editor.tracing.asked = None;
+    s.editor.tracing.answered(id);
     let size = match given("size") {
         Some(_) => size_of(a, &place)?,
         None => DVec2::new(f64::from(place.pixels[0]), f64::from(place.pixels[1])),
@@ -525,6 +606,7 @@ fn apply(s: &mut Session, a: &Value) -> Res {
         "deleted": done.deleted,
         "joined": done.joined,
         "mirrored": done.mirrored,
+        "revision": revision(s),
         "size": [size.x, size.y],
         "curves": list,
         "preview": preview_note(s),
@@ -584,6 +666,9 @@ fn path_data(d: &str) -> Result<Vec<Shape>, String> {
             _ => return Err(format!("unknown path command `{c}`")),
         };
         if take == 0 {
+            if !n.is_empty() {
+                return Err("`Z` takes no numbers".into());
+            }
             if at.distance(start) > 1e-9 {
                 out.push(Shape::Line { a: at, b: start });
             }
@@ -704,12 +789,13 @@ fn path_data(d: &str) -> Result<Vec<Shape>, String> {
                     break;
                 }
             }
-            let n: f64 = (d[from..i].parse()).map_err(|_| {
-                format!(
-                    "`{}` is not a number",
-                    &d[from..(i.max(from + 1)).min(d.len())]
-                )
-            })?;
+            // (Read byte by byte so far, which only went past ASCII: `from` and `i` are on
+            // characters' edges.)
+            let n = d[from..i].parse::<f64>().ok().filter(|n| n.is_finite());
+            let Some(n) = n else {
+                let rest: String = d[from..].chars().take((i - from).max(1)).collect();
+                return Err(format!("`{rest}` is not a number"));
+            };
             numbers.push(n);
         }
     }

@@ -39,6 +39,11 @@ pub struct TracePreview {
     /// Its curves, in the sketch.
     pub shapes: Vec<Shape>,
     pub origin: TraceOrigin,
+    /// Drift's own trace of it is still under way: the curves aren't all there yet.
+    pub tracing: bool,
+    /// A number that changes whenever the curves do: what an assistant was shown is what
+    /// it edits, or its edit is refused.
+    pub revision: u64,
 }
 
 /// Tracing in one drawing: the trace being looked at, and what the AI link may do with its
@@ -51,6 +56,27 @@ pub struct Tracing {
     pub shared: bool,
     /// The picture the user asked an assistant to trace, until the assistant answers.
     pub asked: Option<UnderlayId>,
+    /// The last [`TracePreview::revision`] given out.
+    revisions: u64,
+}
+
+impl Tracing {
+    /// Put `shapes` in the trace being looked at (if there is one): they are other curves
+    /// from here on, by another revision.
+    pub fn set_shapes(&mut self, shapes: Vec<Shape>) {
+        if let Some(preview) = &mut self.preview {
+            self.revisions += 1;
+            preview.shapes = shapes;
+            preview.revision = self.revisions;
+        }
+    }
+
+    /// The picture's request was answered (an answer about another picture leaves it).
+    pub fn answered(&mut self, picture: UnderlayId) {
+        if self.asked == Some(picture) {
+            self.asked = None;
+        }
+    }
 }
 
 /// Where a placed picture lies: between its own pixels (x right, y up from its lower-left
@@ -211,6 +237,9 @@ pub struct TraceEdited {
     pub mirrored: usize,
 }
 
+/// The most curves one join takes (every end is tried against every other).
+const JOIN_MOST: usize = 50;
+
 fn ends(shape: &Shape) -> Option<[DVec2; 2]> {
     match *shape {
         Shape::Line { a, b } => Some([a, b]),
@@ -246,10 +275,18 @@ fn move_end(shape: &mut Shape, which: usize, to: DVec2) {
 /// become one line, end to end; anything else has its ends that nearly meet (within the
 /// set's own gaps) made to meet, so that it is one run once kept.
 fn joined(set: &[Shape], near: f64) -> Result<Vec<Shape>, String> {
+    if set.len() > JOIN_MOST {
+        return Err(format!("a join takes at most {JOIN_MOST} curves"));
+    }
     let all: Option<Vec<[DVec2; 2]>> = set.iter().map(ends).collect();
     let Some(all) = all else {
         return Err("a circle has no ends to join".into());
     };
+    let length = |shape: &Shape| -> f64 {
+        let pts = shape.flatten(near.max(1e-9) / 4.0);
+        pts.windows(2).map(|w| w[0].distance(w[1])).sum()
+    };
+    let lengths: Vec<f64> = set.iter().map(length).collect();
     if set.iter().all(|s| matches!(s, Shape::Line { .. })) {
         // The two ends furthest apart, and every other end near the line between them.
         let points: Vec<DVec2> = all.iter().flatten().copied().collect();
@@ -284,16 +321,22 @@ fn joined(set: &[Shape], near: f64) -> Result<Vec<Shape>, String> {
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut used = std::collections::BTreeSet::new();
     let mut met = 0;
-    for (_, a, b) in pairs {
+    for (gap, a, b) in pairs {
         // (A run of n curves has n - 1 joints, or n if it closes: no more are made.)
         if met + 1 >= set.len().max(2) || used.contains(&a) || used.contains(&b) {
             continue;
         }
+        // Ends that are nowhere near each other aren't one edge broken: moving them to
+        // meet would bend both curves. (A few pixels, or a small part of the shorter.)
+        if gap > (4.0 * near).max(0.15 * lengths[a.0].min(lengths[b.0])) {
+            break;
+        }
         let (p, q) = (all[a.0][a.1], all[b.0][b.1]);
         let arc = |i: usize| matches!(set[i], Shape::Arc { .. });
         let at = match (arc(a.0), arc(b.0)) {
-            (true, true) => continue,
-            (true, false) => p,
+            // (Neither can move: they meet only if they do already.)
+            (true, true) if gap > near / 3.0 => continue,
+            (true, true) | (true, false) => p,
             (false, true) => q,
             (false, false) => (p + q) / 2.0,
         };
@@ -302,6 +345,13 @@ fn joined(set: &[Shape], near: f64) -> Result<Vec<Shape>, String> {
         used.insert(a);
         used.insert(b);
         met += 1;
+    }
+    if met + 1 < set.len() {
+        return Err(
+            "those curves' ends are too far apart to join (or are two arcs, whose ends \
+             can't be moved): only curves that nearly meet, or lines in a row, are joined"
+                .into(),
+        );
     }
     Ok(out)
 }
@@ -353,9 +403,12 @@ impl Editor {
     pub fn show_trace(&mut self, id: UnderlayId, shapes: Vec<Shape>, origin: TraceOrigin) {
         self.tracing.preview = Some(TracePreview {
             picture: id,
-            shapes,
+            shapes: Vec::new(),
             origin,
+            tracing: false,
+            revision: 0,
         });
+        self.tracing.set_shapes(shapes);
         self.selection.clear();
         self.selected_instances.clear();
         self.selected_underlay = Some(id);
@@ -416,8 +469,15 @@ impl Editor {
                 done.mirrored += 1;
             }
         }
+        // Curves that a join made one of, by the place the one took: to keep any of them is
+        // to keep it.
+        let mut became: HashMap<usize, usize> = HashMap::new();
+        let mut in_join = std::collections::BTreeSet::new();
         for set in &edit.join {
             let ids: Vec<usize> = set.iter().map(|i| known(*i)).collect::<Result<_, _>>()?;
+            if ids.iter().any(|i| !in_join.insert(*i)) {
+                return Err("a curve can be in one join".into());
+            }
             let unique: std::collections::BTreeSet<usize> = ids.iter().copied().collect();
             if unique.len() < 2 || unique.len() != ids.len() {
                 return Err("a join takes two or more different curves".into());
@@ -439,17 +499,27 @@ impl Editor {
                 // (One line of several: where the first was; the rest go.)
                 for i in &ids {
                     shapes[*i] = None;
+                    became.insert(*i, ids[0]);
                 }
                 shapes[ids[0]] = made.first().copied();
             }
         }
         let before = shapes.iter().flatten().count();
         for i in &edit.delete {
-            shapes[known(*i)?] = None;
+            let i = known(*i)?;
+            if in_join.contains(&i) {
+                return Err(format!(
+                    "curve {} is both joined and deleted: do one, then the other in a call \
+                     of its own",
+                    i + 1
+                ));
+            }
+            shapes[i] = None;
         }
         if let Some(only) = &edit.keep_only {
-            let keep: std::collections::BTreeSet<usize> =
-                only.iter().map(|i| known(*i)).collect::<Result<_, _>>()?;
+            let keep: std::collections::BTreeSet<usize> = (only.iter())
+                .map(|i| known(*i).map(|i| became.get(&i).copied().unwrap_or(i)))
+                .collect::<Result<_, _>>()?;
             for (i, shape) in shapes.iter_mut().enumerate() {
                 if !keep.contains(&i) {
                     *shape = None;
@@ -457,9 +527,11 @@ impl Editor {
             }
         }
         done.deleted = before - shapes.iter().flatten().count();
+        self.tracing
+            .set_shapes(shapes.into_iter().flatten().collect());
         if let Some(preview) = &mut self.tracing.preview {
-            preview.shapes = shapes.into_iter().flatten().collect();
             preview.origin = TraceOrigin::Reviewed;
+            preview.tracing = false;
         }
         Ok(done)
     }

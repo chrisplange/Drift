@@ -933,7 +933,10 @@ fn an_assistant_is_asked_to_help_trace_a_picture() {
     let seen = live(&mut h, json!({ "action": "review" }));
     assert!(!seen.is_error && seen.image.is_some(), "{}", seen.json);
     assert_eq!(seen.json["pending"], format!("trace image {id}"));
-    let done = live(&mut h, json!({ "action": "apply", "delete": [1] }));
+    let done = live(
+        &mut h,
+        json!({ "action": "apply", "revision": seen.json["revision"], "delete": [1] }),
+    );
     assert!(!done.is_error, "{}", done.json);
     h.run();
     h.get_by_label_contains("tidied by the assistant");

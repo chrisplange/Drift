@@ -224,12 +224,14 @@ sections and elevations from it.
 
 1. Put what you built round the plan in the **Plan** collection, or in a collection of its own.
 2. Select anything of the plan. In the **Drift** tab, under **Send Model to Drift**, if you made a
-   collection of its own, choose it in **With**.
+   collection of its own, choose it in **With**. (With a camera selected the panel is there too, if the
+   scene has one plan.)
 3. Tick **Send Model to Drift** (the box in that panel's header), and save the .blend.
 
 A plan you opened with **Open in Blender** needs no tick where Drift draws views from the model (the
 preference [below](#back-in-drift-sections-and-elevations)) and the drawing has a section or an elevation
-mark: it is sent by itself, until you tick or untick the box, which then stays as you set it.
+mark, or a camera is [sent as a view](#cameras-as-views): it is sent by itself, until you tick or untick
+the box, which then stays as you set it.
 
 From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
 without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
@@ -311,7 +313,8 @@ axonometric, a look down at one room.
 
 1. Select the camera. In **Properties → Object → Drift**, tick **Send as a View**. (A perspective camera
    has no such tick: set its **Type** to **Orthographic** there.)
-2. Save, or click **Send Now**. In Drift, click **Update views**.
+2. Save, or click **Send Now** under **Send Model to Drift**. In Drift, click **Update views**. The
+   drawing needs no mark for this.
 
 Each such camera gets a view to the right of the drawing, called as the camera is, with a view round it to
 put on a sheet. It shows what is in the camera's frame, from where the camera looks: a line that goes on

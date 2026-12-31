@@ -31,6 +31,10 @@ const WINDOWS: &[&str] = &[
     "Preferences",
 ];
 
+/// Those of [`WINDOWS`] that are worked beside the canvas, to look over the drawing and fix
+/// it: its tools and keys go on working while they are open.
+const BESIDE: &[&str] = &["import_report", "sketch_check"];
+
 /// How long the system's file picker is open before the drawing says it is waiting for it, in
 /// seconds: longer than one normally takes to appear.
 const PICKER_NOTICE_S: f64 = 2.0;
@@ -229,9 +233,26 @@ impl DriftApp {
         }
     }
 
-    /// A dialog or window is open: the canvas's keys wait until it is closed.
+    /// A dialog or window is open: the canvas's keys wait until it is closed. (Not for those
+    /// in [`BESIDE`].)
     pub(crate) fn any_dialog_open(&self) -> bool {
-        self.modal_open() || WINDOWS.iter().any(|id| self.window_open(id))
+        self.modal_open()
+            || WINDOWS
+                .iter()
+                .any(|id| !BESIDE.contains(id) && self.window_open(id))
+    }
+
+    /// The canvas has something Esc would end first: a tool in hand or at work, or something
+    /// being typed or chosen over it.
+    fn canvas_takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.tool.is_busy()
+            || self.tool.kind() != ToolKind::Select
+            || self.matching_properties()
+            || self.drawing.typing.is_some()
+            || self.palette.is_some()
+            || self.pie.is_some()
+            || ctx.text_edit_focused()
+            || self.text_was_focused
     }
 
     /// A window is open that isn't modal, and is kept by the app though it is about the drawing
@@ -257,7 +278,7 @@ impl DriftApp {
             && !self.modal_open()
             && WINDOWS
                 .iter()
-                .all(|id| *id == "Sheet setup" || !self.window_open(id))
+                .all(|id| *id == "Sheet setup" || BESIDE.contains(id) || !self.window_open(id))
     }
 
     /// Open Drawing settings, in front of any other window.
@@ -309,16 +330,20 @@ impl DriftApp {
         if egui::Popup::is_any_open(ctx) {
             return;
         }
-        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            return;
-        }
-        // (It leaves a height being typed as it was, too, and nobody else sees it now.)
-        self.drawing.height_text = None;
         let top = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle));
         let front = WINDOWS
             .iter()
             .find(|id| self.window_open(id) && top.is_some_and(|l| l.id == egui::Id::new(**id)))
             .or_else(|| WINDOWS.iter().find(|id| self.window_open(id)));
+        // Beside the canvas, a window waits for Esc until the canvas has no more use for it.
+        if !self.any_dialog_open() && self.canvas_takes_escape(ctx) {
+            return;
+        }
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            return;
+        }
+        // (It leaves a height being typed as it was, too, and nobody else sees it now.)
+        self.drawing.height_text = None;
         if let Some(id) = front {
             self.close_window(id);
         }

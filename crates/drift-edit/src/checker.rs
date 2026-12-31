@@ -394,6 +394,7 @@ impl Editor {
         let tied = self.makes_a_tie();
         self.follow_offsets();
         self.follow_arrays();
+        self.follow_sweeps();
         self.drop_made_angles();
         // (After the offsets: a reference may measure one.)
         self.refresh_driven();

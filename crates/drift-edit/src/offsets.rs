@@ -102,7 +102,8 @@ impl Editor {
     /// Among curves being copied, the offsets copied as records (every source curve is
     /// among them) and the pieces to leave out of the plain copy (theirs, and walls' parts,
     /// which the walls make again). An offset whose source isn't all copied has its pieces
-    /// copied as plain curves: a detached copy.
+    /// copied as plain curves: a detached copy. Sweeps likewise: along a copied path one is
+    /// copied as a sweep, and its lines are left out.
     pub(crate) fn copied_as_records(
         &self,
         curves: &BTreeSet<EntityId>,
@@ -343,7 +344,7 @@ impl Editor {
         self.commit("Show offset distance")
     }
 
-    /// Copies of offsets for copied curves, inside the open transaction: an offset all of
+    /// Copies of offsets (and [sweeps](Self::copy_sweeps_onto)) for copied curves, inside the open transaction: an offset all of
     /// whose source curves were copied (`curves` gives each one's copy) gets a copy along
     /// them, made when the transaction commits. A `mirrored` copy lies on the other side
     /// of its chain (a reflection swaps left and right); a whole circle's or ellipse's
@@ -355,6 +356,7 @@ impl Editor {
     ) {
         let records: Vec<Offset> = self.doc.offsets().map(|(_, o)| o.clone()).collect();
         copy_offsets(&records, &mut self.doc, curves, mirrored);
+        self.copy_sweeps_onto(curves, mirrored);
     }
 }
 
@@ -375,6 +377,9 @@ pub(crate) fn copied_as_records(
             records.insert(id);
             left_out.extend(o.made.entities());
         }
+    }
+    for (_, s) in crate::sweeps::along_copied(doc, curves) {
+        left_out.extend(s.made.entities());
     }
     (records, left_out)
 }

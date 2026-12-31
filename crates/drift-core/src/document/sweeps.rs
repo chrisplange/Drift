@@ -108,6 +108,16 @@ impl Document {
         out
     }
 
+    /// The blocks the open transaction added, changed or removed.
+    pub fn blocks_touched_in_transaction(&self) -> BTreeSet<BlockId> {
+        let keys = self.journal.iter().flat_map(|j| j.keys());
+        keys.filter_map(|k| match k {
+            Key::Block(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
+    }
+
     /// Sweep `id` as it was when the open transaction began.
     pub fn sweep_before_transaction(&self, id: SweepId) -> Option<Sweep> {
         match self.journal.as_ref().and_then(|j| j.get(&Key::Sweep(id))) {

@@ -47,6 +47,7 @@ impl Editor {
         self.apply_wall_thickness()?;
         self.apply_offset_distance()?;
         self.apply_array_amounts()?;
+        self.apply_sweep_reveals()?;
         self.apply_opening_sizes()?;
         self.apply_heights()
     }
@@ -234,6 +235,7 @@ impl Editor {
         if ok {
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
             ok = self.array_refused.take().is_none();
         }
         if !ok {
@@ -245,6 +247,7 @@ impl Editor {
             self.solve_commit();
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
         }
         self.pick_as_scrub_began();
         self.index.update(&self.doc);
@@ -261,7 +264,7 @@ impl Editor {
         &mut self,
         solved: Option<Vec<(EntityId, EntityKind)>>,
     ) -> Option<Vec<(EntityId, EntityKind)>> {
-        if !self.doc.has_arrays() && !self.doc.has_offsets() {
+        if !self.doc.has_arrays() && !self.doc.has_offsets() && !self.doc.has_sweeps() {
             return None;
         }
         let solved = solved.unwrap_or_else(|| {

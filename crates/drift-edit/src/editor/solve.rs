@@ -1093,6 +1093,10 @@ impl Editor {
             self.sync();
             return false;
         }
+        // (After the offsets and arrays: a sweep's path may be theirs.)
+        if self.follow_sweeps() {
+            self.refresh_driven();
+        }
         // (After all that makes geometry.)
         if self.drop_made_angles() > 0 && !self.out.has_message() {
             self.out.inform(crate::sandbox::ANGLES_GONE.to_owned());

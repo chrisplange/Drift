@@ -102,6 +102,29 @@ pub enum SweepPart {
     Cap { last: bool },
 }
 
+impl SweepPart {
+    /// The same part of a sweep along copies of the path's curves, which `curves` gives.
+    pub fn along(self, curves: impl Fn(EntityId) -> Option<EntityId>) -> Option<Self> {
+        Some(match self {
+            SweepPart::Along { line, of, n } => SweepPart::Along {
+                line,
+                of: curves(of)?,
+                n,
+            },
+            SweepPart::CarriedOn { line, of, last } => SweepPart::CarriedOn {
+                line,
+                of: curves(of)?,
+                last,
+            },
+            SweepPart::Mitre { after, n } => SweepPart::Mitre {
+                after: curves(after)?,
+                n,
+            },
+            SweepPart::Cap { last } => SweepPart::Cap { last },
+        })
+    }
+}
+
 /// A generated point of a sweep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SweepPoint {

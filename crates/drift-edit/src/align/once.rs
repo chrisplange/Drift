@@ -2403,6 +2403,7 @@ impl Editor {
             self.follow_walls_within();
             self.follow_offsets();
             self.follow_arrays();
+            self.follow_sweeps();
             if self.doc.iter().map(|(_, e)| e.kind).eq(was) {
                 return Ok(());
             }

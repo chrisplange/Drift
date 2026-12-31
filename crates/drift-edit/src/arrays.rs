@@ -771,14 +771,15 @@ impl Editor {
         self.follow_arrays_live();
     }
 
-    /// Make the arrays again in a drag that has moved or sized their source another way than
+    /// Make the arrays and sweeps again in a drag that has moved or sized their source another way than
     /// [`drag`](Self::drag) does, and tell the index.
     pub(crate) fn follow_arrays_live(&mut self) {
-        if !self.doc.has_arrays() {
+        if !self.doc.has_arrays() && !self.doc.has_sweeps() {
             return;
         }
         let before = self.doc.revision();
         self.follow_arrays();
+        self.follow_sweeps();
         if self.doc.revision() != before {
             self.index
                 .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());

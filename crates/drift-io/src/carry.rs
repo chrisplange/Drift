@@ -207,7 +207,7 @@ fn is_id(s: &str) -> bool {
     let mut bytes = s.bytes();
     bytes
         .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b == b'A')
+        .is_some_and(|b| b.is_ascii_lowercase() || matches!(b, b'A' | b'S'))
         && bytes.len() > 0
         && bytes.all(|b| b.is_ascii_digit())
 }
@@ -505,7 +505,7 @@ mod tests {
     /// What newer data names is an id whatever its kind's letter: an array's is a capital.
     #[test]
     fn every_kind_of_id_is_one() {
-        assert!(["e12", "x900", "A900"].iter().all(|s| is_id(s)));
+        assert!(["e12", "x900", "A900", "S9"].iter().all(|s| is_id(s)));
         assert!(!["A", "B3", "A3b", "12", ""].iter().any(|s| is_id(s)));
     }
 

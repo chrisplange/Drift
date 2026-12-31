@@ -169,7 +169,7 @@ impl Editor {
     /// Picking a wall's face, corner or poché picks the wall: its centreline curves. Points
     /// of its centreline stay points (they are its grips).
     pub(crate) fn walls_for_picks(&self, ids: impl IntoIterator<Item = EntityId>) -> Vec<EntityId> {
-        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
+        if !self.doc.has_made() {
             return ids.into_iter().collect();
         }
         let owners = self.wall_owners();
@@ -180,6 +180,7 @@ impl Editor {
                 Some(Owner::Wall(w)) => out.extend(self.wall_curves(w)),
                 Some(Owner::Opening(o, _)) => out.extend(self.opening_pick_set(o)),
                 Some(Owner::Offset(x)) => out.extend(self.offset_curves(x)),
+                Some(Owner::Sweep(s)) => out.extend(self.sweep_pick_set(s)),
                 Some(Owner::Array(_)) => copies.push(id),
                 _ => out.push(id),
             }
@@ -264,7 +265,7 @@ impl Editor {
     /// faces are refused (its centreline is what to edit), as is making walls of a wall or
     /// making its parts construction. Returns false (with a notice) when refused.
     pub fn guard_owned(&mut self, ids: &[EntityId], op: Op) -> bool {
-        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
+        if !self.doc.has_made() {
             return true;
         }
         let owners = self.wall_owners();
@@ -276,7 +277,13 @@ impl Editor {
         let only_pieces = piece && ids.iter().all(|id| owners.offset(*id).is_some());
         let copy = ids.iter().any(|id| owners.array(*id).is_some());
         let only_copies = copy && ids.iter().all(|id| owners.array(*id).is_some());
+        let trim = ids.iter().any(|id| owners.sweep(*id).is_some());
+        let only_trim = trim && ids.iter().all(|id| owners.sweep(*id).is_some());
         let refused = match op {
+            Op::Cut | Op::Round | Op::Construction | Op::MakeWalls if trim => {
+                Some(crate::sweeps::FOLLOWS.to_owned())
+            }
+            Op::Move if only_trim => Some(crate::sweeps::FOLLOWS.to_owned()),
             Op::Cut | Op::Round | Op::Construction if copy => {
                 Some(crate::arrays::FOLLOWS.to_owned())
             }

@@ -45,6 +45,7 @@ pub mod shared;
 pub mod sheet_annotations;
 pub mod sheet_masters;
 pub mod sheets;
+pub mod sweeps;
 pub mod tables;
 pub mod tags;
 pub mod texts;
@@ -118,6 +119,7 @@ pub use sheets::{
     SheetId, SheetItem, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
     Viewport,
 };
+pub use sweeps::{Sweep, SweepId, SweepMade, SweepPart, SweepPoint};
 pub use tables::{
     OpeningsShown, PaperTable, RowKind, Shows, TableColumn, TableOn, TableRow, TableSource,
 };

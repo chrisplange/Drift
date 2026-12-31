@@ -88,11 +88,12 @@ pub fn rechain(doc: &Document, source: &[EntityId]) -> Option<(Vec<(EntityId, bo
                 } else if closed {
                     walk.len() + p - start
                 } else {
-                    // (Before it: the walk runs the other way.)
-                    0
+                    usize::MAX
                 }
             };
-            let fwd = many.windows(2).all(|w| ahead(w[1]) > ahead(w[0]));
+            // (One behind the first, on an open walk, is never ahead: two are enough to tell.)
+            let fwd =
+                (many.windows(2)).all(|w| ahead(w[1]) > ahead(w[0]) && ahead(w[1]) != usize::MAX);
             !fwd
         }
     };

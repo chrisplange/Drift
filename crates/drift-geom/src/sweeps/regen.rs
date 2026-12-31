@@ -169,16 +169,17 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     let was = s.clone();
     s.source = chain.iter().map(|(c, _)| *c).collect();
     let lines = block_lines(block.drawn(s.set).0);
-    // 2. The curves; a sweep that can't be made keeps what it had.
+    // 2. The curves; a sweep that can't be made keeps what it had when the edit began.
     let made = match sweep(doc, &chain, closed, &lines, &settings(&s)) {
         Ok(made) => made,
         Err(e) => {
             report
                 .notices
                 .push(format!("Sweep {id} can't be made: {e}"));
-            if s != was && doc.set_sweep(id, s).is_ok() {
-                report.changed = true;
-            }
+            let revision = doc.revision();
+            let _ = doc.set_sweep(id, s);
+            doc.put_back_sweep(id);
+            report.changed |= doc.revision() != revision;
             return;
         }
     };

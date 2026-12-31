@@ -58,6 +58,25 @@ impl Copied {
         }
     }
 
+    /// What `t` of `src` is among the copies: its [copy](Self::thing), else, of an offset or a
+    /// sweep copied as plain curves, those.
+    pub fn things_of(&self, src: &Document, t: ViewThing) -> Vec<ViewThing> {
+        if let Some(copy) = self.thing(t) {
+            return vec![copy];
+        }
+        let curves: Vec<EntityId> = match t {
+            ViewThing::Offset(x) => (src.offset(x).into_iter())
+                .flat_map(|o| o.made.curves.values().copied())
+                .collect(),
+            ViewThing::Sweep(s) => (src.sweep(s).into_iter())
+                .flat_map(|s| s.made.curves.values().copied())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let copies = curves.iter().filter_map(|c| self.entities.get(c));
+        copies.map(|c| ViewThing::Curve(*c)).collect()
+    }
+
     /// Whether the copy made nothing.
     pub fn is_empty(&self) -> bool {
         self.entities.is_empty()

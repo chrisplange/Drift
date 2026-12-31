@@ -1495,7 +1495,12 @@ impl Editor {
             }
         }
         if let Some(writeback) = writeback {
+            let profile = writeback.id;
             writeback.apply(&mut doc);
+            // (Finishing is a commit, which the block's sweeps follow.)
+            let of = doc.sweeps().filter(|(_, s)| s.profile == profile);
+            let of = of.map(|(id, _)| id).collect();
+            drift_geom::sweeps::regenerate_some(&mut doc, &of);
         }
         std::borrow::Cow::Owned(doc)
     }

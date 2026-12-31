@@ -33,6 +33,28 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<SweepId>) -> Report {
     report
 }
 
+/// Whether `s` can be made as its path and profile are now.
+pub fn can_be_made(doc: &Document, s: &Sweep) -> bool {
+    let Some((chain, closed)) = path_now(doc, &s.source) else {
+        return false;
+    };
+    let Some(block) = doc.block(s.profile) else {
+        return false;
+    };
+    let lines = block_lines(block.drawn(s.set).0);
+    sweep(doc, &chain, closed, &lines, &settings(s)).is_ok()
+}
+
+fn settings(s: &Sweep) -> Settings {
+    Settings {
+        side: s.side,
+        reveal: s.reveal.value,
+        flip: s.flip,
+        caps: s.caps,
+        mitres: s.mitres,
+    }
+}
+
 /// The lasting numbers of a profile's lines, now at `now` (rising), which were at `was`. As
 /// many as there were are the same lines, moved (another type of it). Else those that haven't
 /// moved are the same, the outer two stay the outer two, and what is between two that are the
@@ -147,15 +169,8 @@ fn regenerate_one(doc: &mut Document, id: SweepId, mut s: Sweep, report: &mut Re
     let was = s.clone();
     s.source = chain.iter().map(|(c, _)| *c).collect();
     let lines = block_lines(block.drawn(s.set).0);
-    let settings = Settings {
-        side: s.side,
-        reveal: s.reveal.value,
-        flip: s.flip,
-        caps: s.caps,
-        mitres: s.mitres,
-    };
     // 2. The curves; a sweep that can't be made keeps what it had.
-    let made = match sweep(doc, &chain, closed, &lines, &settings) {
+    let made = match sweep(doc, &chain, closed, &lines, &settings(&s)) {
         Ok(made) => made,
         Err(e) => {
             report

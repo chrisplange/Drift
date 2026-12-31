@@ -215,8 +215,10 @@ impl Editor {
     fn shared_with_sketch(&self, owners: &Owners) -> BTreeMap<EntityId, Vec<EntityId>> {
         let mut out: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         let mut look = |id: EntityId, kind: &drift_core::EntityKind| {
-            // (An offset's pieces follow their source, and are never solver unknowns.)
-            if kind.is_point() || owners.build(id) || owners.offset(id).is_some() {
+            // (An offset's pieces and a sweep's follow what they are along, and are never solver
+            // unknowns.)
+            let follows = owners.offset(id).is_some() || owners.sweep(id).is_some();
+            if kind.is_point() || owners.build(id) || follows {
                 return;
             }
             let points: BTreeSet<EntityId> = kind.points().filter(|p| owners.build(*p)).collect();

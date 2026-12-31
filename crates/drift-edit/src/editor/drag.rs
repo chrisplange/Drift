@@ -1219,7 +1219,8 @@ impl Editor {
         // (Only parts that solve can fail to land; the rest pay nothing for it.)
         if curves && solving {
             // What walls, openings and offsets made, the walls' centrelines, and the offsets'
-            // sources and sweeps' paths: geometry with a record that remakes it, which a part isn't moved with.
+            // sources: geometry with a record that remakes it, which a part isn't moved with. (Not
+            // sweeps' paths: a sweep is made again from wherever its path lands.)
             let owned: HashSet<EntityId> = if self.doc.has_made() {
                 made.iter()
                     .copied()
@@ -1227,11 +1228,6 @@ impl Editor {
                         self.doc
                             .offsets()
                             .flat_map(|(_, o)| o.source.iter().copied()),
-                    )
-                    .chain(
-                        self.doc
-                            .sweeps()
-                            .flat_map(|(_, s)| s.source.iter().copied()),
                     )
                     .collect()
             } else {
@@ -1794,6 +1790,10 @@ impl Editor {
                 })
             })
             .collect();
+        // (A sweep's arcs are round its path's points, and out of the scope.)
+        if self.doc.has_sweeps() {
+            whole.arcs = self.doc.arcs_using(&whole.moved);
+        }
         whole.arcs.sort_unstable();
         whole.arcs.dedup();
         whole.make_up = self.doc.make_up();

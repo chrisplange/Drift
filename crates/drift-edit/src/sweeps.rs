@@ -7,9 +7,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use drift_core::{
-    Amount, BlockId, Document, EntityId, EntityKind, Kind, LayerId, Sweep, SweepId, ViewThing,
-};
+use drift_core::{Amount, BlockId, Document, EntityId, Kind, LayerId, Sweep, SweepId, ViewThing};
 
 use crate::editor::{EditError, Editor};
 
@@ -113,8 +111,8 @@ impl Editor {
         if let Some(n) = report.notices.first() {
             self.out.notice.get_or_insert_with(|| n.clone());
         }
-        // (Only an older build makes offsets and arrays of a sweep's lines. They come before
-        // the sweeps, whose paths can be theirs.)
+        // (Arrays, and offsets an older build made, come before the sweeps, whose paths can be
+        // theirs; those of a sweep's lines follow them.)
         if report.changed && self.sweeps_are_followed() {
             self.follow_offsets();
             self.follow_arrays();
@@ -195,12 +193,16 @@ impl Editor {
     }
 }
 
-/// The sweeps of `doc` all of whose path is among `curves`: what copying those copies as sweeps.
+/// The sweeps of `doc` that copying `curves` copies as sweeps: all of whose path is among them.
+/// (Not one that can't be made as it is, too wide for its path now: its lines, which are from
+/// before, are copied plain.)
 pub(crate) fn along_copied<'a>(
     doc: &'a Document,
     curves: &'a BTreeSet<EntityId>,
 ) -> impl Iterator<Item = (SweepId, &'a Sweep)> {
-    (doc.sweeps()).filter(|(_, s)| s.source.iter().all(|c| curves.contains(c)))
+    (doc.sweeps())
+        .filter(|(_, s)| s.source.iter().all(|c| curves.contains(c)))
+        .filter(|(_, s)| drift_geom::sweeps::can_be_made(doc, s))
 }
 
 /// A copy in `dst` of `s`, a sweep of `src`, along the copies of its path that `curves` gives, of
@@ -217,20 +219,14 @@ pub(crate) fn copy_sweep(
     layer: &mut dyn FnMut(&mut Document, LayerId) -> LayerId,
 ) -> Option<SweepId> {
     let source: Vec<EntityId> = s.source.iter().map(|c| curves(*c)).collect::<Option<_>>()?;
-    // (A reflection swaps left and right, but not the outside and inside of a whole circle.)
-    let whole = matches!(
-        (source.as_slice(), dst.get(source[0]).map(|e| e.kind)),
-        (
-            [_],
-            Some(EntityKind::Circle { .. } | EntityKind::Ellipse { .. })
-        )
-    );
+    let (side, turned) = match mirrored {
+        true => crate::offsets::mirrored_side(dst, &source, s.side),
+        false => (s.side, false),
+    };
+    let [start, end] = s.caps;
     let copy = Sweep {
-        side: if mirrored && !whole {
-            s.side.flipped()
-        } else {
-            s.side
-        },
+        side,
+        caps: if turned { [end, start] } else { s.caps },
         profile,
         set,
         made: Default::default(),

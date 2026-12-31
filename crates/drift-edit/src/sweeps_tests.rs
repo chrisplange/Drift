@@ -667,3 +667,441 @@ fn a_path_drawn_for_it_is_picked_moved_and_deleted_with_it() {
     ed.delete_selection();
     assert!(!ed.doc.has_sweeps() && path.iter().all(|c| !ed.doc.contains(*c)));
 }
+
+// ----- Found by trying to break it --------------------------------------------------------------
+
+/// A line, an arc run smoothly into, and a line, with or without a casing, and what holds them.
+fn rounded(swept: bool, relate: impl Fn(&mut Document, [EntityId; 5])) -> (Editor, Vec<EntityId>) {
+    let mut doc = Document::new();
+    let block = doc.add_block(casing(60.0));
+    let [a, b, c, d, m] = [
+        v(0., 0.),
+        v(0., 800.),
+        v(200., 1000.),
+        v(1000., 1000.),
+        v(200., 800.),
+    ]
+    .map(|p| doc.add_point(p));
+    let path = vec![
+        doc.add_line(a, b).unwrap(),
+        doc.add_arc(m, c, b).unwrap(),
+        doc.add_line(c, d).unwrap(),
+    ];
+    relate(&mut doc, [a, b, c, d, m]);
+    if swept {
+        doc.add_sweep(Sweep::new(path, Side::Left, block)).unwrap();
+        drift_geom::sweeps::regenerate(&mut doc);
+    }
+    (Editor::new(doc), vec![a, b, c, d, m])
+}
+
+/// Drag `ids` by each of `steps` (from where the drag began) and commit: whether each frame went,
+/// and where the path's points are after it.
+fn dragged(
+    ed: &mut Editor,
+    ids: &[EntityId],
+    steps: &[DVec2],
+    points: &[EntityId],
+) -> Vec<(bool, Vec<DVec2>)> {
+    let params: Vec<_> = (ids.iter())
+        .flat_map(|p| drift_solver::Param::point(*p))
+        .collect();
+    let at = |ed: &Editor| points.iter().map(|p| ed.doc.point(*p).unwrap()).collect();
+    ed.doc.begin();
+    let mut out = Vec::new();
+    for by in steps {
+        let went = ed.drag(ids, *by, &params);
+        out.push((went, at(ed)));
+        if ed.doc.has_sweeps() {
+            let mut doc = ed.doc.clone();
+            assert!(!drift_geom::sweeps::regenerate(&mut doc).changed);
+        }
+    }
+    let went = ed.commit("Drag");
+    out.push((went, at(ed)));
+    out
+}
+
+#[test]
+fn a_rounded_path_is_dragged_as_it_is_without_the_sweep() {
+    let mut x = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = |to: f64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1_u64 << 53) as f64 * to
+    };
+    for case in 0..120 {
+        let which = case % 6;
+        let relate = |doc: &mut Document, [a, b, c, d, _]: [EntityId; 5]| {
+            let mut hold = |c| {
+                doc.add_constraint(c).unwrap();
+            };
+            if which % 2 == 1 {
+                hold(Constraint::VerticalPoints { a, b });
+            }
+            if which >= 2 {
+                hold(Constraint::Distance {
+                    a: c,
+                    b: d,
+                    value: 800.0,
+                });
+            }
+            if which >= 4 {
+                hold(Constraint::HorizontalPoints { a: c, b: d });
+            }
+        };
+        let step = v(random(60.0) - 30.0, random(60.0) - 30.0);
+        // (Out and back.)
+        let steps: Vec<DVec2> = [1., 2., 3., 4., 3., 2., 1., 0.].map(|k| step * k).to_vec();
+        let pick = random(6.0) as usize;
+        let run = |swept: bool| {
+            let (mut ed, points) = rounded(swept, relate);
+            let ids = match points.get(pick) {
+                Some(p) => vec![*p],
+                None => points.clone(),
+            };
+            dragged(&mut ed, &ids, &steps, &points)
+        };
+        assert_eq!(
+            run(true),
+            run(false),
+            "case {case}, point {pick}, by {step}"
+        );
+    }
+}
+
+#[test]
+fn what_is_tied_to_its_path_goes_as_it_does_without_the_sweep() {
+    // A circle touching the path, and a line held on the circle.
+    let run = |swept: bool, by: DVec2| {
+        let (mut ed, path) = {
+            let (ed, _, path) = cased();
+            (ed, path)
+        };
+        ed.doc.begin();
+        if !swept {
+            let all = ed.doc.generated_entities();
+            ed.doc.delete(all);
+        }
+        let m = ed.doc.add_point(v(300.0, 900.0));
+        let ring = ed.doc.add_circle(m, 300.0).unwrap();
+        let [p, q] = [v(600.0, 900.0), v(700.0, 300.0)].map(|p| ed.doc.add_point(p));
+        ed.doc.add_line(p, q).unwrap();
+        for c in [
+            Constraint::Tangent {
+                a: path[0],
+                b: ring,
+            },
+            Constraint::PointOnCurve {
+                point: p,
+                curve: ring,
+            },
+            Constraint::Radius {
+                curve: ring,
+                value: 300.0,
+            },
+        ] {
+            ed.doc.add_constraint(c).unwrap();
+        }
+        assert!(ed.commit("Relate"));
+        let mut points = vec![m, p, q];
+        points.extend(ed.doc.defining_points(path.iter().copied()));
+        let steps = [1.0, 2.0, 3.0].map(|k| by * k);
+        dragged(&mut ed, &[m], &steps, &points)
+    };
+    for by in [
+        v(70.0, 40.0),
+        v(-90.0, 25.0),
+        v(15.0, -120.0),
+        v(200.0, 230.0),
+    ] {
+        assert_eq!(run(true, by), run(false, by), "by {by}");
+    }
+}
+
+/// Points no curve uses.
+fn loose_points(doc: &Document) -> usize {
+    let point = |e: &drift_core::Entity| e.kind.is_point();
+    let all = doc.iter().filter(|(_, e)| point(e));
+    all.filter(|(id, _)| doc.users_of(*id).next().is_none())
+        .count()
+}
+
+#[test]
+fn along_a_round_wall_it_leaves_nothing_behind() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [m, a, b] = [v(0., 0.), v(2000., 0.), v(0., 2000.)].map(|p| ed.doc.add_point(p));
+    let arc = ed.doc.add_arc(m, a, b).unwrap();
+    ed.doc.set_style(arc, LineKind::Construction);
+    let path = drift_core::Path {
+        curves: vec![arc],
+        closed: false,
+    };
+    let path = ed.doc.add_path(path).unwrap();
+    let wall = drift_core::Wall::new(path, 200.0, drift_core::LayerId::DEFAULT);
+    let wall = ed.doc.add_wall(wall).unwrap();
+    assert!(ed.commit("Wall"));
+    let face = *(ed.doc.wall(wall).unwrap().made.curves.values())
+        .find(|c| matches!(ed.doc.shape(**c), Some(Shape::Arc { .. })))
+        .unwrap();
+    ed.doc.begin();
+    let block = ed.doc.add_block(casing(60.0));
+    ed.doc
+        .add_sweep(Sweep::new(vec![face], Side::Left, block))
+        .unwrap();
+    assert!(ed.commit("Sweep"));
+    up_to_date(&ed);
+    let (count, loose) = (ed.doc.len(), loose_points(&ed.doc));
+    for thick in [250.0, 300.0] {
+        ed.doc.begin();
+        let mut w = ed.doc.wall(wall).unwrap().clone();
+        w.thickness = thick;
+        ed.doc.set_wall(wall, w).unwrap();
+        assert!(ed.commit("Thickness"));
+        assert!(
+            !ed.out.has_message(),
+            "{:?} {:?}",
+            ed.out.notice,
+            ed.out.info
+        );
+        up_to_date(&ed);
+        assert_eq!((ed.doc.len(), loose_points(&ed.doc)), (count, loose));
+    }
+    let opened = Editor::new(ed.doc.clone());
+    assert!(!opened.out.has_message());
+    assert_eq!(opened.doc.len(), count);
+}
+
+#[test]
+fn saved_or_printed_in_the_middle_of_editing_its_profile_it_is_as_finished() {
+    let (mut ed, id, _) = cased();
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    ed.doc.begin();
+    let at = drift_core::Instance::new(profile, v(5000.0, 0.0));
+    let copy = ed.doc.add_instance(at).unwrap();
+    ed.commit("Place");
+    ed.edit_block(copy);
+    let end = (ed.doc.iter())
+        .find(|(_, e)| matches!(e.kind, drift_core::EntityKind::Point(p) if (p - v(5060.0, 10.0)).length() < 1e-9))
+        .unwrap()
+        .0;
+    ed.doc.begin();
+    ed.doc.set_point(end, v(5090.0, 10.0)).unwrap();
+    ed.commit("Longer");
+    let saved = ed.doc_as_saved().into_owned();
+    let mut again = saved.clone();
+    assert!(!drift_geom::sweeps::regenerate(&mut again).changed);
+    ed.finish_block_edit();
+    up_to_date(&ed);
+}
+
+#[test]
+fn in_a_block_edited_in_place_its_lines_go_into_the_block() {
+    let (mut ed, id, path) = cased();
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    // A block of one line, open, with a casing put along it.
+    ed.doc.begin();
+    let [a, b] = [v(0.0, 0.0), v(500.0, 0.0)];
+    let item = BlockItem {
+        shape: Shape::Line { a, b },
+        ..casing(1.0).items[0]
+    };
+    let host = ed.doc.add_block(Block {
+        name: "Host".into(),
+        items: vec![item],
+        ..Block::default()
+    });
+    let at = drift_core::Instance::new(host, v(9000.0, 0.0));
+    let copy = ed.doc.add_instance(at).unwrap();
+    ed.commit("Place");
+    ed.edit_block(copy);
+    let line = (ed.doc.iter())
+        .find(|(c, e)| !e.kind.is_point() && !path.contains(c) && !ed.is_made(*c))
+        .unwrap()
+        .0;
+    ed.doc.begin();
+    let own = Sweep::new(vec![line], Side::Left, profile);
+    let own = ed.doc.add_sweep(own).unwrap();
+    assert!(ed.commit("Sweep"));
+    let trim = ed.sweep_curves(own);
+    assert!(trim.iter().all(|c| ed.in_scope(*c)));
+    ed.finish_block_edit();
+    assert_eq!(ed.doc.block(host).unwrap().items.len(), 1 + trim.len());
+    assert_eq!(ed.doc.sweeps().count(), 1);
+}
+
+#[test]
+fn too_wide_for_its_path_it_is_copied_as_plain_lines() {
+    let (mut ed, id, path) = cased();
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    ed.doc.begin();
+    let mut s = ed.doc.sweep(id).unwrap().clone();
+    (s.side, s.set) = (Side::Right, AS_DRAWN);
+    ed.doc.set_sweep(id, s).unwrap();
+    ed.commit("Turn in");
+    ed.doc.begin();
+    ed.doc.set_block(profile, casing(700.0));
+    ed.commit("Too wide");
+    assert!(ed.out.notice.take().is_some());
+    let picked: BTreeSet<EntityId> = (path.iter().copied()).chain(ed.sweep_curves(id)).collect();
+    ed.selection = picked.clone();
+    ed.duplicate_selection();
+    assert_eq!(
+        (ed.doc.sweeps().count(), ed.selection.len()),
+        (1, picked.len())
+    );
+    ed.undo();
+    ed.selection = picked.clone();
+    let text = ed.cut_selection().unwrap();
+    assert!(!ed.doc.has_sweeps());
+    ed.paste(&text, None).unwrap();
+    assert_eq!(ed.selection.len(), picked.len());
+}
+
+#[test]
+fn along_an_offset_copied_too_its_lines_are_not_lost() {
+    let (mut ed, id, path) = cased();
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    let x = ed.offset(path[0], 300.0, v(-900.0, 100.0)).unwrap();
+    let along = drift_geom::offsets::chain_through(&ed.doc, ed.offset_curves(x)[0]).0;
+    let along = along.into_iter().map(|c| c.0).collect();
+    ed.doc.begin();
+    let far = ed
+        .doc
+        .add_sweep(Sweep::new(along, Side::Left, profile))
+        .unwrap();
+    assert!(ed.commit("Sweep"));
+    let curves = |ed: &Editor| ed.doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
+    let count = curves(&ed);
+    ed.selection = (path.iter().copied())
+        .chain(ed.sweep_curves(id))
+        .chain(ed.offset_curves(x))
+        .chain(ed.sweep_curves(far))
+        .collect();
+    ed.duplicate_selection();
+    assert_eq!(curves(&ed), 2 * count);
+}
+
+#[test]
+fn mirrored_arcs_have_it_on_the_same_side_of_the_curve() {
+    // One arc, open and capped at its start only, and a circle drawn as two arcs.
+    for (two, side) in [
+        (false, Side::Left),
+        (false, Side::Right),
+        (true, Side::Left),
+        (true, Side::Right),
+    ] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let block = ed.doc.add_block(casing(60.0));
+        let [m, a, b] = [v(0., 0.), v(500., 0.), v(-500., 0.)].map(|p| ed.doc.add_point(p));
+        let mut path = vec![ed.doc.add_arc(m, a, b).unwrap()];
+        if two {
+            path.push(ed.doc.add_arc(m, b, a).unwrap());
+        }
+        let mut s = Sweep::new(path.clone(), side, block);
+        s.caps = [true, false];
+        let id = ed.doc.add_sweep(s).unwrap();
+        let axis = [v(2000., -500.), v(2000., 500.)].map(|p| ed.doc.add_point(p));
+        let axis = ed.doc.add_line(axis[0], axis[1]).unwrap();
+        assert!(ed.commit("Arcs"));
+        let radii = |ed: &Editor, id: SweepId, at: DVec2| -> Vec<i64> {
+            let mut out: Vec<i64> = ed
+                .sweep_curves(id)
+                .into_iter()
+                .filter_map(|c| match ed.doc.shape(c)? {
+                    Shape::Arc { center, radius, .. } if (center - at).length() < 1e-6 => {
+                        Some(radius.round() as i64)
+                    }
+                    _ => None,
+                })
+                .collect();
+            out.sort_unstable();
+            out
+        };
+        let cap = |ed: &Editor, id: SweepId| {
+            let made = &ed.doc.sweep(id).unwrap().made.curves;
+            let caps = made
+                .iter()
+                .filter(|(k, _)| matches!(k, drift_core::SweepPart::Cap { .. }));
+            let mut caps = caps.map(|(_, c)| ed.doc.shape(*c).unwrap().bounds().min.x);
+            caps.next()
+        };
+        ed.mirror(&path, axis).unwrap();
+        let image = the_other(&ed, id);
+        up_to_date(&ed);
+        assert_eq!(radii(&ed, image, v(4000., 0.)), radii(&ed, id, v(0., 0.)));
+        // (The cap at x = 500 to 560 or 440 is at 3500 to 3440 or 3560.)
+        if !two {
+            let (was, now) = (cap(&ed, id).unwrap(), cap(&ed, image).unwrap());
+            assert!((was + 60.0 + now - 4000.0).abs() < 1e-6, "{was} {now}");
+        }
+    }
+}
+
+#[test]
+fn mirroring_about_a_line_with_trim_along_it_makes_no_more_trim() {
+    let (mut ed, id, path) = cased();
+    ed.doc.begin();
+    let m = ed.doc.add_point(v(300.0, 500.0));
+    let ring = ed.doc.add_circle(m, 50.0).unwrap();
+    ed.commit("Ring");
+    ed.mirror(&[ring], path[0]).unwrap();
+    assert_eq!(ed.doc.sweeps().count(), 1);
+    ed.undo();
+    // The rest of the path and the trim, about the last of it.
+    let mut picked: Vec<EntityId> = path[..2].to_vec();
+    picked.extend(ed.sweep_curves(id));
+    ed.mirror(&picked, path[2]).unwrap();
+    assert_eq!(ed.doc.sweeps().count(), 1);
+}
+
+#[test]
+fn an_array_of_trim_takes_in_a_line_put_into_the_profile() {
+    let (mut ed, id, path) = cased();
+    let ids: Vec<EntityId> = path.iter().copied().chain(ed.sweep_curves(id)).collect();
+    ed.doc.begin();
+    let layout = drift_core::ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: drift_core::Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 2000.0.into(),
+        },
+        clear: false,
+        across: None,
+    };
+    let array = ed
+        .doc
+        .add_array(drift_core::Array {
+            source: ids,
+            blocks: Vec::new(),
+            layout,
+            base: drift_core::ArrayBase::Middle(DVec2::ZERO),
+            ties: Default::default(),
+            skip: Default::default(),
+            made: Default::default(),
+        })
+        .unwrap();
+    assert!(ed.commit("Array"));
+    let copies = |ed: &Editor| ed.doc.array(array).unwrap().made.curves.len();
+    assert_eq!(copies(&ed), 2 * (3 + 10));
+    let was = ed.doc.clone();
+    let profile = ed.doc.sweep(id).unwrap().profile;
+    let mut b = casing(60.0);
+    b.sets.get_mut(&1).unwrap().items.push(BlockItem {
+        shape: Shape::Line {
+            a: v(30.0, 15.0),
+            b: v(80.0, 15.0),
+        },
+        ..b.items[0]
+    });
+    ed.doc.begin();
+    ed.doc.set_block(profile, b);
+    assert!(ed.commit("Step"));
+    assert_eq!(copies(&ed), 2 * (3 + 13));
+    up_to_date(&ed);
+    ed.undo();
+    assert!(ed.doc == was);
+}

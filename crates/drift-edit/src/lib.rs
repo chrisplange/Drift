@@ -37,6 +37,7 @@ mod block_dims;
 pub mod block_files;
 pub mod blocks;
 pub mod build;
+pub mod categories;
 pub mod checker;
 pub mod clipboard;
 pub mod combine;

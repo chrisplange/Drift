@@ -229,6 +229,8 @@ pub(crate) enum Command {
     /// The window with the drawing's keynotes, and the picker that puts one on a sheet.
     Keynotes,
     Keynote,
+    /// The window with the drawing's categories.
+    Categories,
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
@@ -2766,6 +2768,16 @@ fn table() -> Vec<Spec> {
              a file",
         )
         .words("import revit list notes specification"),
+        Spec::new(
+            "file.categories",
+            C::File,
+            K::Categories,
+            "Categories\u{2026}",
+            "The drawing's categories: what its blocks are, whatever layer their copies are on, \
+             and how high",
+        )
+        .aliases(&["CATEGORIES"])
+        .words("type kind furniture casework family object height classify"),
         Spec::new(
             "sheet.table",
             C::Draw,

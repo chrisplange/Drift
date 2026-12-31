@@ -588,6 +588,7 @@ impl DriftApp {
             }
             Command::SheetTable(source) => self.start_table(source),
             Command::Keynotes => self.open_keynotes(),
+            Command::Categories => self.open_categories(),
             Command::Keynote => {
                 let canvas = self.drawing.view.canvas_rect;
                 let at = ctx.pointer_latest_pos().filter(|p| canvas.contains(*p));

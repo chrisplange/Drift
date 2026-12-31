@@ -374,6 +374,12 @@ pub(crate) struct ViewRecord {
     hidden_things: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     thing_looks: Vec<ThingLookRecord>,
+    /// The sweeps among them (54.31), apart: a build that doesn't know a kind of thing lets go
+    /// of it when it writes those lists, and keeps a field it doesn't know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_sweeps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sweep_looks: Vec<ThingLookRecord>,
     /// Fills and hatches, and the model's text, in the view: written only when left out
     /// (additions, #805).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -585,6 +591,20 @@ struct DetailRecord {
 }
 
 pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
+    let is_sweep = |t: &ViewThing| matches!(t, ViewThing::Sweep(_));
+    let hidden = |sweeps: bool| -> Vec<String> {
+        let of = v.hidden_things.iter().filter(|t| is_sweep(t) == sweeps);
+        of.map(ViewThing::to_string).collect()
+    };
+    let looks = |sweeps: bool| -> Vec<ThingLookRecord> {
+        let of = v.thing_looks.iter().filter(|(t, _)| is_sweep(t) == sweeps);
+        of.filter(|(_, l)| !l.is_empty())
+            .map(|(t, l)| ThingLookRecord {
+                of: t.to_string(),
+                look: look_record(l),
+            })
+            .collect()
+    };
     ViewRecord {
         id: id.to_string(),
         name: v.name.clone(),
@@ -597,16 +617,10 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
         layer_looks: look_records(&v.layer_looks),
-        hidden_things: v.hidden_things.iter().map(ViewThing::to_string).collect(),
-        thing_looks: v
-            .thing_looks
-            .iter()
-            .filter(|(_, l)| !l.is_empty())
-            .map(|(t, l)| ThingLookRecord {
-                of: t.to_string(),
-                look: look_record(l),
-            })
-            .collect(),
+        hidden_things: hidden(false),
+        thing_looks: looks(false),
+        hidden_sweeps: hidden(true),
+        sweep_looks: looks(true),
         fills: v.fills,
         texts: v.texts,
         opening_marks: v.opening_marks,
@@ -641,10 +655,10 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
     let hidden_layers = parse_layers(&r.hidden_layers)?;
     let layer_looks = parse_looks(&r.id, &r.layer_looks)?;
     // (A kind of thing this build lacks is passed over, and said: `unknown_things`.)
-    let hidden_things = r.hidden_things.iter();
+    let hidden_things = r.hidden_things.iter().chain(&r.hidden_sweeps);
     let hidden_things = hidden_things.filter_map(|t| ViewThing::parse(t)).collect();
     let mut thing_looks = std::collections::BTreeMap::new();
-    for l in &r.thing_looks {
+    for l in r.thing_looks.iter().chain(&r.sweep_looks) {
         let look = parse_look(&r.id, &l.look)?;
         let of = ViewThing::parse(&l.of).filter(|t| t.takes_look() && !look.is_empty());
         thing_looks.extend(of.map(|t| (t, look)));

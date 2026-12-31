@@ -496,6 +496,8 @@ pub struct Editor {
     pub selected_texts: BTreeSet<drift_core::TextId>,
     pub hovered_text: Option<drift_core::TextId>,
     pub(crate) text_cache: std::cell::RefCell<crate::texts::TextCache>,
+    /// What lies on a fill the theme's line colour doesn't show against, as last found.
+    pub(crate) on_fill: std::cell::RefCell<Option<crate::on_fill::OnFillCache>>,
     /// The drawing's font as loaded, by its family and file.
     #[allow(clippy::type_complexity)]
     pub(crate) font_cache: std::cell::RefCell<
@@ -611,8 +613,15 @@ impl Editor {
             })
             .count();
         let repaired = editor.repair_walls();
-        let offsets_repaired = editor.repair_offsets();
+        let mut offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let sweeps_repaired = editor.repair_sweeps();
+        // (An older build knows a sweep's lines as plain ones, and can have made offsets and
+        // arrays of them: those follow what was put back.)
+        if sweeps_repaired > 0 {
+            offsets_repaired += editor.repair_offsets();
+            editor.repair_arrays();
+        }
         let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
@@ -643,6 +652,12 @@ impl Editor {
         if repaired > 0 {
             notices.push(format!(
                 "Walls were brought up to date: {repaired} faces or corners rebuilt"
+            ));
+        }
+        if sweeps_repaired > 0 {
+            notices.push(format!(
+                "Sweeps were repaired: {sweeps_repaired} lines or corners edited outside the \
+                 sweep were rebuilt"
             ));
         }
         if arrays_repaired > 0 {

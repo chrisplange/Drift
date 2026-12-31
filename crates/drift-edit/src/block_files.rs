@@ -239,6 +239,10 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
     if !offsets.is_empty() {
         ed.detach_offsets(&offsets);
     }
+    let sweeps: Vec<_> = ed.doc.sweeps().map(|(id, _)| id).collect();
+    if !sweeps.is_empty() {
+        ed.detach_sweeps(&sweeps);
+    }
     let arrays: Vec<_> = ed.doc.arrays().map(|(id, _)| id).collect();
     if !arrays.is_empty() {
         ed.detach_arrays(&arrays);

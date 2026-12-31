@@ -525,12 +525,13 @@ impl Editor {
         self.builds().at(id)
     }
 
-    /// Whether a wall, an opening, an offset or an array makes `id`: it is snapped to and measured as a
-    /// reference, never joined (a point snapped there is a new one of its own).
+    /// Whether a wall, an opening, an offset, an array or a sweep makes `id`: it is snapped to and
+    /// measured as a reference, never joined (a point snapped there is a new one of its own).
     pub fn is_made(&self, id: EntityId) -> bool {
         self.build_at(id).is_some_and(BuildHit::generated)
             || self.offset_of(id).is_some()
             || self.array_of(id).is_some()
+            || self.sweep_of(id).is_some()
     }
 
     /// Add `c`, a relation a snap implies, unless it is on walls' generated geometry that

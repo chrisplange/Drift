@@ -418,26 +418,28 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Every entity a wall owns ([`Self::wall_geometry`]).
+    /// Every entity a wall or a sweep owns ([`Self::wall_geometry`]).
     fn walled(&self) -> HashSet<EntityId> {
-        if !self.doc.has_walls() {
+        if !self.doc.has_walls() && !self.doc.has_sweeps() {
             return HashSet::new();
         }
         let owners = self.wall_owners();
         owners
             .of
             .iter()
-            .filter(|(_, o)| o.wall().is_some())
+            .filter(|(_, o)| o.wall().is_some() || matches!(o, drift_core::Owner::Sweep(_)))
             .map(|(id, _)| *id)
             .collect()
     }
 
     /// Whether an entity is a wall's own geometry (its centreline, faces, ends, corners and
     /// jambs, or an opening's symbol): walls draw their pieces along each other and along
-    /// the lines they were made from, so these never count as overlapping.
+    /// the lines they were made from, so these never count as overlapping. Nor a sweep's: its
+    /// first line can lie on its path.
     fn wall_geometry(&self) -> impl Fn(EntityId) -> bool + Clone + 'static {
-        let owners = self.doc.has_walls().then(|| self.wall_owners());
-        move |id| owners.as_ref().is_some_and(|o| o.wall(id).is_some())
+        let any = self.doc.has_walls() || self.doc.has_sweeps();
+        let owners = any.then(|| self.wall_owners());
+        move |id| (owners.as_ref()).is_some_and(|o| o.wall(id).is_some() || o.sweep(id).is_some())
     }
 
     /// The earlier curves `id` is drawn over, as the index has the shapes.
@@ -663,6 +665,10 @@ impl Editor {
                 return set;
             }
         }
+        // A line of a sweep picks the sweep.
+        if let Some(s) = self.sweep_of(id) {
+            return self.sweep_pick_set(s);
+        }
         // A copy's curve picks its array: every copy (in the open one, that copy).
         if self.array_of(id).is_some() {
             return self.whole_copies([id]);
@@ -683,7 +689,7 @@ impl Editor {
     /// Widen the selection to whole groups (except the open one).
     pub fn expand_groups(&mut self) {
         // (Walls' faces picked by a box are their walls; an offset's pieces, the offset.)
-        if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
+        if self.doc.has_made() {
             let faces: Vec<EntityId> = self
                 .selection
                 .iter()
@@ -725,6 +731,7 @@ impl Editor {
         // check, as in `pick_set`.)
         let mut built = HashMap::new();
         let mut offsets = HashMap::new();
+        let mut sweeps = HashSet::new();
         let mut copies = Vec::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
@@ -746,6 +753,12 @@ impl Editor {
                     .entry(x)
                     .or_insert_with(|| gather(self.offset_pick_set(x), &mut out))
             {
+                continue;
+            }
+            if let Some(s) = self.sweep_of(id) {
+                if sweeps.insert(s) {
+                    out.extend(self.sweep_pick_set(s));
+                }
                 continue;
             }
             if self.array_of(id).is_some() {

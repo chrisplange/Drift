@@ -323,6 +323,7 @@ impl Editor {
                 .instances()
                 .filter(|(_, i)| i.block == id)
                 .map(|(_, i)| i.set)
+                .chain(self.doc.sets_swept(id))
                 .collect();
             let Some(mut block) = self.doc.block(id).cloned() else {
                 continue;

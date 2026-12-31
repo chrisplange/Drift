@@ -687,6 +687,9 @@ pub struct AnnoSpace {
     pub knockout: bool,
     /// What of the model is seen, through a view's crop: grid lines' bubbles come in to it.
     pub window: Option<Window>,
+    /// Whether a dimension linked to a formula is marked with a Σ: on the model canvas,
+    /// where the drawing is worked on, and never on paper (a sheet, a print, an export).
+    pub formula_marks: bool,
 }
 
 /// The part of the model a view shows.
@@ -744,6 +747,7 @@ impl AnnoSpace {
             world_per_paper: positive_scale(n),
             knockout: true,
             window: None,
+            formula_marks: false,
         }
     }
 
@@ -756,6 +760,7 @@ impl AnnoSpace {
             world_per_paper: positive_scale(n),
             knockout: true,
             window: None,
+            formula_marks: false,
         }
     }
 
@@ -781,6 +786,7 @@ impl AnnoSpace {
             world_per_paper: n,
             knockout: true,
             window: None,
+            formula_marks: false,
         }
     }
 
@@ -1685,7 +1691,7 @@ pub struct DimOwn {
 /// drawing's style says so; marked Σ if
 /// linked to an expression), prefix, suffix, tolerance and alternate units.
 pub fn dimension_label(doc: &Document, id: Option<ConstraintId>, c: &Constraint) -> DimText {
-    dimension_label_own(doc, id, c, None)
+    dimension_label_own(doc, id, c, None, true)
 }
 
 /// [`dimension_label`], for a dimension with a style and note of its own (`own`), if any.
@@ -1694,6 +1700,7 @@ pub(crate) fn dimension_label_own(
     id: Option<ConstraintId>,
     c: &Constraint,
     own: Option<&DimOwn>,
+    formula_mark: bool,
 ) -> DimText {
     let units = doc.units();
     let style = own.map_or_else(|| dimension_style(doc, id), |o| o.style);
@@ -1748,8 +1755,9 @@ pub(crate) fn dimension_label_own(
         style.alternate(&units, value).map(|a| format!(" {a}"))
     };
     let alt = alt.unwrap_or_default();
-    let mark = if !driven && id.is_some_and(|id| doc.expression(id).is_some()) {
-        // Linked to an expression (as SolidWorks marks equation-driven dimensions).
+    let mark = if formula_mark && !driven && id.is_some_and(|id| doc.expression(id).is_some()) {
+        // Linked to an expression (as SolidWorks marks equation-driven dimensions): where
+        // the drawing is worked on, not on paper.
         "Σ"
     } else {
         ""
@@ -2702,6 +2710,7 @@ pub fn layout_dimension_own(
         style,
         own,
         space.world_per_paper,
+        space.formula_marks,
     ))
 }
 
@@ -2800,6 +2809,7 @@ pub fn layout_gap(
         style,
         None,
         space.world_per_paper,
+        space.formula_marks,
     ))
 }
 
@@ -2865,6 +2875,7 @@ pub fn layout_sweep(
         style,
         None,
         space.world_per_paper,
+        space.formula_marks,
     ))
 }
 
@@ -2883,6 +2894,7 @@ fn finish_layout(
     style: DimStyle,
     own: Option<&DimOwn>,
     world_per_paper: f64,
+    formula_mark: bool,
 ) -> DimLayout {
     let s = |p: DVec2| map.to_screen(p);
     let mut shape = shape;
@@ -2943,7 +2955,7 @@ fn finish_layout(
         }
     }
     let driven = id.is_some_and(|id| doc.is_driven(id));
-    let text = dimension_label_own(doc, id, c, own);
+    let text = dimension_label_own(doc, id, c, own, formula_mark);
     let linear = matches!(shape, DimShape::Linear { .. });
     let gaps = label_gaps(linear, &style);
     let galleys = label_galleys(painter, &text, style.text, Color32::WHITE, gaps);
@@ -6555,6 +6567,39 @@ mod tests {
         // A faded colour is left faded.
         let faded = AnnotationColors::new(false).faded().hovered;
         assert_eq!(legible(faded, Color32::WHITE), faded);
+    }
+
+    /// A dimension linked to a formula is marked with a Σ on the model canvas, and not on
+    /// paper: a sheet, a print or an export carries no editing marks.
+    #[test]
+    fn a_formula_mark_is_on_the_canvas_and_never_on_paper() {
+        let painter = painter();
+        let mut doc = Document::new();
+        let [a, b] = [0.0, 100.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let c = Constraint::Distance { a, b, value: 100.0 };
+        let id = doc.add_constraint(c).unwrap();
+        doc.set_expression(id, Some("50 + 50".into()));
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                turn: Default::default(),
+                center: DVec2::new(50.0, 0.0),
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let text = |space: &AnnoSpace| {
+            let at = Some(DVec2::new(0.0, 20.0));
+            let dim = layout_dimension(&painter, &doc, Some(id), &c, at, space).unwrap();
+            dim.label.plain()
+        };
+        let canvas = AnnoSpace {
+            formula_marks: true,
+            ..AnnoSpace::canvas(&map, 1.0, doc.draft_style().text_height)
+        };
+        assert!(text(&canvas).starts_with('Σ'), "{}", text(&canvas));
+        for paper in [AnnoSpace::sheet(&map, 1.0), AnnoSpace::print(&map, 1.0)] {
+            assert!(!text(&paper).contains('Σ'), "{}", text(&paper));
+        }
     }
 
     /// A horizontal dimension 100 mm long, on paper at 1:1 with its line 20 mm over what it

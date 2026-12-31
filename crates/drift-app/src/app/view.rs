@@ -260,6 +260,8 @@ impl DriftApp {
         } else {
             annotations::AnnoSpace::canvas(map, style.scale, style.text_height)
         };
+        // (A view worked in on its sheet is paper, which carries no editing marks.)
+        space.formula_marks = !self.in_view();
         // Inside a view, its crop.
         let entered = self.entered_placed();
         space.window = entered.map(|v| annotations::Window {

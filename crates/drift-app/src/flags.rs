@@ -21,11 +21,6 @@ pub fn flag_radius(font: f32) -> f32 {
     font * 1.15 + 3.0
 }
 
-/// The clear gap between the end of a section's cutting line and its flag's circle.
-pub fn line_gap(r: f32) -> f32 {
-    (0.25 * r).max(3.0)
-}
-
 /// The angle at the centre between the way the mark looks and each point where a side of the
 /// wedge touches the circle: a tangent from the tip meets the radius at a right angle, so
 /// its cosine is the radius over the tip's distance.
@@ -406,10 +401,10 @@ pub fn flag(
     marks.extend(aside);
 }
 
-/// Lay out a section's cutting line through `points` (none in the same place as the next): a
-/// thin line, with a short heavy stroke in from each end and both ways from each corner. `r`
-/// is the radius of its flags. Gives each end, and the way out of the line there.
-pub fn cutting_line(points: &[Pos2], r: f32, marks: &mut Vec<Mark>) -> [(Pos2, Vec2); 2] {
+/// Lay out a section's cutting line through `points` (none in the same place as the next): one
+/// line of one weight from end to end, which its flags stand on. Gives each end, and the way
+/// out of the line there.
+pub fn cutting_line(points: &[Pos2], marks: &mut Vec<Mark>) -> [(Pos2, Vec2); 2] {
     let way = |a: Pos2, b: Pos2| {
         let d = (b - a).normalized();
         if d.is_finite() { d } else { vec2(1.0, 0.0) }
@@ -424,23 +419,6 @@ pub fn cutting_line(points: &[Pos2], r: f32, marks: &mut Vec<Mark>) -> [(Pos2, V
     } else {
         points.to_vec()
     }));
-    // A stroke of `len` from `at` towards `to`, no more than a third of the way there.
-    let mut heavy = |at: Pos2, to: Pos2, len: f32| {
-        let d = way(at, to);
-        let len = len.min((to - at).length() * 0.3);
-        let w = d.rot90() * 1.1;
-        marks.push(Mark::Solid(vec![
-            at + w,
-            at + d * len + w,
-            at + d * len - w,
-            at - w,
-        ]));
-    };
-    for (k, w) in points.windows(2).enumerate() {
-        let at_end = |end: bool| r * if end { 1.4 } else { 0.7 };
-        heavy(w[0], w[1], at_end(k == 0));
-        heavy(w[1], w[0], at_end(k + 2 == points.len()));
-    }
     let n = points.len();
     let (out_first, out_last) = if n < 2 {
         (vec2(-1.0, 0.0), vec2(1.0, 0.0))
@@ -1081,20 +1059,13 @@ mod tests {
             panic!("the cutting line first");
         };
         assert_eq!(line.len(), 4);
-        // A heavy stroke at each end, and two at each corner, each starting on it.
-        assert_eq!((strokes(&straight).len(), strokes(&jogged).len()), (2, 6));
-        for corner in &line[1..3] {
-            let on = strokes(&jogged)
-                .iter()
-                .filter(|s| (s[0] + (s[3] - s[0]) * 0.5).distance(*corner) < 0.01)
-                .count();
-            assert_eq!(on, 2, "both ways from {corner:?}");
-        }
-        // The flags are the straight one's: the same way round, clear of the line's ends, the
-        // far one stepped over with its end.
+        // One weight from end to end: no heavy stroke at an end or a corner.
+        assert_eq!((strokes(&straight).len(), strokes(&jogged).len()), (0, 0));
+        // The flags are the straight one's: the same way round, each standing on its end of
+        // the line, the far one stepped over with its end.
         let (was, now) = (flags(&straight), flags(&jogged));
         assert_eq!((was.len(), now.len()), (2, 2));
-        let reach = r + line_gap(r);
+        let reach = r;
         for (k, end) in [line[0], line[3]].into_iter().enumerate() {
             let out = if k == 0 { -reach } else { reach };
             assert!(

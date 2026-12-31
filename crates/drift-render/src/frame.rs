@@ -562,12 +562,19 @@ impl Builder<'_> {
             DofState::Full | DofState::Unknown => p.solid,
         };
         let custom = item.color.map(|[r, g, b]| [r, g, b, 0xff]);
-        // Weights show at about twice their printed size on a 96 dpi screen, so they read
-        // clearly; thin lines draws everything one pixel wide.
+        // A weight is as wide as it prints at the drawing's scale, at this zoom: what a
+        // sheet shows of the same drawing, so the two agree (and with the dashes, which go
+        // by the same scale). Never thinner than a line with no weight, so zoomed out every
+        // line still shows. Where the canvas isn't told the scale, about twice its printed
+        // size on a 96 dpi screen. Thin lines draws everything one pixel wide.
         let weighted = if self.viewport.thin_lines {
             0.5 * ppp
         } else if item.weight > 0 {
-            (f64::from(item.weight) / 100.0 * 96.0 / drift_core::units::MM_PER_INCH).max(0.8) * ppp
+            let mm = f64::from(item.weight) / 100.0;
+            match self.px_per_paper {
+                Some(k) => (mm * k / 2.0).max(0.8 * ppp),
+                None => (mm * 96.0 / drift_core::units::MM_PER_INCH).max(0.8) * ppp,
+            }
         } else {
             0.8 * ppp
         };
@@ -966,6 +973,56 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(grid_info(&camera, true).minor, 12.7); // 1/2"
+    }
+
+    /// A line's weight is as wide on the canvas as it prints at the drawing's scale, at the
+    /// canvas's zoom (as a sheet shows it); zoomed out it is never thinner than a line with
+    /// no weight; and thin lines has every line one pixel wide.
+    #[test]
+    fn weights_are_as_wide_as_they_print_at_the_zoom() {
+        let line = SketchItem::new(drift_core::Shape::Line {
+            a: DVec2::new(-100.0, 0.0),
+            b: DVec2::new(100.0, 0.0),
+        })
+        .with_look(None, 50, LineType::Continuous);
+        let half = |scale: f64, viewport: Viewport| {
+            let camera = Camera {
+                turn: Default::default(),
+                center: DVec2::ZERO,
+                scale,
+            };
+            let frame = build_frame(
+                std::slice::from_ref(&line),
+                &camera,
+                viewport,
+                &Palette::dark(),
+            );
+            f64::from(frame.segments[0].half_width)
+        };
+        let at = |n: f64| Viewport {
+            dash_world: Some(n),
+            ..viewport()
+        };
+        // 1:10 at 2 points per model mm: a paper mm is 20 points, so 0.5 mm is 10 wide.
+        assert!((half(2.0, at(10.0)) - 5.0).abs() < 1e-4);
+        // Twice the zoom, twice as wide; a retina screen has twice the pixels.
+        assert!((half(4.0, at(10.0)) - 10.0).abs() < 1e-4);
+        let retina = Viewport {
+            pixels_per_point: 2.0,
+            ..at(10.0)
+        };
+        assert!((half(2.0, retina) - 10.0).abs() < 1e-4);
+        // Zoomed far out: as a line with no weight.
+        assert!((half(0.001, at(10.0)) - 0.8).abs() < 1e-4);
+        let thin = Viewport {
+            thin_lines: true,
+            ..at(10.0)
+        };
+        assert!((half(4.0, thin) - 0.5).abs() < 1e-4);
+        // Not told the scale: twice its printed size at 96 dpi, at any zoom.
+        let fixed = 0.5 * 96.0 / 25.4;
+        assert!((half(2.0, viewport()) - fixed).abs() < 1e-4);
+        assert!((half(40.0, viewport()) - fixed).abs() < 1e-4);
     }
 
     /// With annotations at print size, a dashed line's dashes are as long on screen as they

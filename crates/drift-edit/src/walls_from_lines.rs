@@ -116,6 +116,12 @@ impl Editor {
         let mut lines = Vec::new();
         let mut arrayed = None;
         for &id in picked {
+            // (Nor a sweep's lines, or what one follows.)
+            if self.sweep_of(id).is_some()
+                || (self.doc.sweeps()).any(|(_, s)| s.source.contains(&id))
+            {
+                continue;
+            }
             // (What an array copies, or made, isn't used up.)
             if let Some(why) = self.array_in_the_way([id]) {
                 arrayed = Some(why);

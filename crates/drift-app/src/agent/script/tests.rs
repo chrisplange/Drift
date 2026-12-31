@@ -703,22 +703,75 @@ vertical a.start b.start
     assert!(close(line_len(&s, &id(&v, "b")), 3000.0));
 }
 
+/// A script and other calls make one undo step together, and a script that fails takes the
+/// calls before it with it, saying where in the script it went wrong.
 #[test]
-fn run_script_cannot_nest_in_a_batch() {
+fn a_script_is_one_of_a_batchs_calls() {
     let mut s = Session::new();
+    let steps = s.editor.history.recorded();
     let out = s.call(
         "batch",
-        &json!({ "calls": [{ "tool": "run_script", "args": { "script": "point p at 0,0" } }] }),
+        &json!({ "calls": [
+            { "tool": "set_variables", "args": { "set": [{ "name": "W", "value": "900 mm" }] } },
+            { "tool": "run_script", "args": { "script": "rect r W x 400 at 0,0 fixed" } },
+            { "tool": "add_text", "args": { "text": "SHELF", "at": [0, 500] } }
+        ] }),
     );
-    assert!(out.is_error);
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(s.editor.history.recorded(), steps + 1, "one undo step");
+    let made = &out.json["results"][1]["result"];
     assert!(
-        out.json["error"]
-            .as_str()
-            .unwrap()
-            .contains("can't be used inside a batch"),
-        "{}",
-        out.json
+        made["names"]["r"].is_object() || !made["names"].is_null(),
+        "{made}"
     );
+    assert_eq!(s.editor.doc.texts().count(), 1);
+    let curves = s.editor.doc.iter().count();
+    let out = s.call(
+        "batch",
+        &json!({ "calls": [
+            { "tool": "add_text", "args": { "text": "GONE", "at": [0, 700] } },
+            { "tool": "run_script", "args": { "script": "point p at 0,0\nhorizontal nothing" } }
+        ] }),
+    );
+    assert!(out.is_error, "{}", out.json);
+    let e = out.json["error"].as_str().unwrap_or_default();
+    assert!(
+        e.contains("calls[1] (run_script)") && e.contains("\"line\":2"),
+        "{e}"
+    );
+    assert_eq!(
+        (s.editor.doc.texts().count(), s.editor.doc.iter().count()),
+        (1, curves)
+    );
+    let out = s.call("undo", &json!({}));
+    assert!(!out.is_error && s.editor.doc.is_empty(), "{}", out.json);
+    // (Nor can a batch be one of its own calls.)
+    let out = s.call(
+        "batch",
+        &json!({ "calls": [{ "tool": "batch", "args": { "calls": [] } }] }),
+    );
+    assert!(out.is_error, "{}", out.json);
+}
+
+/// A block a script in a batch saves to a file is written only once the whole batch has
+/// succeeded.
+#[test]
+fn a_batched_scripts_files_wait_for_the_batch() {
+    let dir = std::env::temp_dir().join(format!("drift-batch-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let mut s = Session::new().with_root(dir.clone());
+    let path = dir.join("post.drift");
+    let script = format!(
+        "rect p 100 x 100 at 0,0\nblock post of p\nsave post to \"{}\"",
+        path.display().to_string().replace('\\', "/")
+    );
+    let run = json!({ "tool": "run_script", "args": { "script": script } });
+    let bad = json!({ "tool": "delete", "args": { "ids": ["e9999"] } });
+    let out = s.call("batch", &json!({ "calls": [run, bad] }));
+    assert!(out.is_error && !path.exists(), "{}", out.json);
+    let out = s.call("batch", &json!({ "calls": [run] }));
+    assert!(!out.is_error && path.exists(), "{}", out.json);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

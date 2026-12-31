@@ -233,3 +233,63 @@ fn a_bad_item_fails_the_whole_call() {
     );
     assert!(e.contains("notes tool"), "{e}");
 }
+
+/// A mark linked to a view says what its flag reads: the view's number and its sheet's.
+#[test]
+fn a_linked_mark_says_what_its_flag_reads() {
+    let mut s = Session::new();
+    plate(&mut s);
+    for number in ["A-101", "A-103"] {
+        ok(
+            &mut s,
+            "sheets",
+            json!({ "op": "create", "name": number, "fields": { "number": number } }),
+        );
+    }
+    for name in ["Plan", "Side Section"] {
+        ok(
+            &mut s,
+            "views",
+            json!({ "op": "create", "name": name, "region": [0, 0, 200, 100], "place": { "sheet": "A-103" } }),
+        );
+    }
+    ok(
+        &mut s,
+        "views",
+        json!({ "op": "create", "name": "Loose", "region": [0, 0, 200, 100] }),
+    );
+    let v = ok(
+        &mut s,
+        "annotations",
+        json!({ "op": "add", "items": [
+            { "type": "section", "from": [100, -20], "to": [100, 120], "view": "Side Section" },
+            { "type": "elevation", "at": [-50, 50], "angle": 0, "view": "Plan" },
+            { "type": "section", "from": [50, -20], "to": [50, 120], "label": "B", "sheet": "7" },
+            { "type": "elevation", "at": [-50, 80], "angle": 0, "label": "4" }
+        ] }),
+    );
+    let reads: Vec<&Value> = (v["annotations"].as_array().into_iter().flatten())
+        .map(|a| &a["reads"])
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            &json!("2 / A-103"),
+            &json!("1 / A-103"),
+            &json!("B / 7"),
+            &json!("4")
+        ],
+        "{v}"
+    );
+    assert!(v["note"].is_null(), "{v}");
+    // To a view that is on no sheet, there is nothing for it to read, and it says so.
+    let v = ok(
+        &mut s,
+        "annotations",
+        json!({ "op": "update", "id": v["annotations"][0]["id"], "view": "Loose" }),
+    );
+    assert!(
+        v["note"].as_str().is_some_and(|n| n.contains("no sheet")),
+        "{v}"
+    );
+}

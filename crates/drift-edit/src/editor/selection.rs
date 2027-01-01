@@ -198,6 +198,7 @@ impl Editor {
             .iter()
             .filter_map(|id| made.entities.get(id).copied())
             .collect();
+        self.pick_trim_of_paths();
         for o in &openings {
             let picks = self.build_picks(BuildObject::Opening(*o));
             self.selection.extend(picks);

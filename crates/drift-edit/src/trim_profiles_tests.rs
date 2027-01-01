@@ -286,3 +286,46 @@ fn stock_is_told_by_its_name_and_size_together() {
         Some("Stock 75 × 20")
     );
 }
+
+#[test]
+fn a_parametric_profile_keeps_its_types_and_a_linked_one_is_not_opened() {
+    let mut ed = metric();
+    // A section with its width a dimension, made a block.
+    let lines = outline(&mut ed, &[v(0., 0.), v(0., 20.), v(60., 20.), v(60., 0.)]);
+    ed.doc.begin();
+    for (k, l) in lines.iter().enumerate() {
+        let c = match k % 2 {
+            0 => drift_core::Constraint::Vertical { line: *l },
+            _ => drift_core::Constraint::Horizontal { line: *l },
+        };
+        ed.doc.add_constraint(c).unwrap();
+    }
+    ed.commit("Held");
+    ed.selection = lines.iter().copied().collect();
+    let copy = ed.make_block_at("Section", Some(v(0., 0.))).unwrap();
+    let block = ed.doc.instance(copy).unwrap().block;
+    assert!(ed.doc.block(block).unwrap().sketch.is_some());
+    ed.choose_trim_profile(TrimProfile::Block(block, AS_DRAWN));
+    let id = run(&mut ed, &[v(0., 500.), v(1000., 500.)]);
+    near(height(&ed, id), 60.0);
+    ed.edit_profile(block).unwrap();
+    assert_eq!(ed.doc.instances().count(), 2);
+    ed.close_open_group();
+    // Only the copy put there for it goes; the block is as it was.
+    assert_eq!(
+        ed.doc.instances().map(|(i, _)| i).collect::<Vec<_>>(),
+        [copy]
+    );
+    assert!(ed.doc.block(block).unwrap().sketch.is_some());
+    near(height(&ed, id), 60.0);
+    // One that follows a file can't be changed here.
+    let mut linked = ed.doc.block(block).unwrap().clone();
+    linked.link = Some(drift_core::blocks::BlockLink::default());
+    ed.doc.begin();
+    ed.doc.set_block(block, linked);
+    ed.commit("Linked");
+    let was = ed.doc.clone();
+    assert!(ed.edit_profile(block).is_none());
+    assert!(ed.out.notice.take().is_some());
+    assert!(ed.doc == was && ed.block_edit.is_none());
+}

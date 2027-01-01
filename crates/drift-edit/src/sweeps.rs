@@ -93,6 +93,18 @@ impl Editor {
             .collect()
     }
 
+    /// Just copied, trim is picked by more than the path drawn for it: by its lines too.
+    pub(crate) fn pick_trim_of_paths(&mut self) {
+        let of: Vec<SweepId> = (self.doc.sweeps())
+            .filter(|(_, s)| s.own_path && s.source.iter().all(|c| self.selection.contains(c)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in of {
+            let all = self.sweep_pick_set(id);
+            self.selection.extend(all);
+        }
+    }
+
     /// Miters are picked with both the runs they join: not once one of those isn't.
     pub(crate) fn drop_lone_miters(&mut self) {
         for (id, runs) in self.picked_runs() {

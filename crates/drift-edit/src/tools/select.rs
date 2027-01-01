@@ -410,6 +410,9 @@ pub(super) struct Rest {
     /// The points relations keep level or plumb with what moves: lining up with one would
     /// say nothing, and only hold the move where it began.
     tied: std::collections::HashSet<EntityId>,
+    /// What trim along the moving curves is made of: it goes with them from the first, where it
+    /// would catch the move on itself, and where that puts it again, for ever.
+    trim: std::collections::HashSet<EntityId>,
 }
 
 /// How far a point may drift (in mm) and still count as where it was: well under anything
@@ -420,6 +423,7 @@ impl Rest {
     pub(super) fn of(doc: &drift_core::Document, moving: &BTreeSet<EntityId>) -> Self {
         let mut rest = Self {
             tied: tied_to(doc, moving),
+            trim: trim_on(doc, moving),
             ..Self::default()
         };
         for (id, e) in doc.iter() {
@@ -450,6 +454,9 @@ impl Rest {
         let Some(e) = doc.get(id) else {
             return false;
         };
+        if self.trim.contains(&id) {
+            return true;
+        }
         if e.kind.is_point() {
             return self.point_moved(doc, id);
         }
@@ -491,7 +498,8 @@ impl Rest {
             if !near {
                 continue;
             }
-            if moving.contains(&id) || self.tied.contains(&id) || self.point_moved(doc, id) {
+            let goes = moving.contains(&id) || self.tied.contains(&id) || self.trim.contains(&id);
+            if goes || self.point_moved(doc, id) {
                 moving_here = true;
             } else {
                 // A point that stays put sits here: a guide from it is a real one.
@@ -500,6 +508,21 @@ impl Rest {
         }
         moving_here
     }
+}
+
+/// What the sweeps along curves with a point among `moving` made.
+fn trim_on(
+    doc: &drift_core::Document,
+    moving: &BTreeSet<EntityId>,
+) -> std::collections::HashSet<EntityId> {
+    let goes = |c: &EntityId| {
+        let mut on = doc.get(*c).into_iter().flat_map(|e| e.kind.points());
+        on.any(|p| moving.contains(&p))
+    };
+    (doc.sweeps())
+        .filter(|(_, s)| s.source.iter().any(goes))
+        .flat_map(|(_, s)| s.made.entities().collect::<Vec<_>>())
+        .collect()
 }
 
 /// The points relations keep level, or plumb, with one of `moving`, however many steps away.
@@ -1621,6 +1644,14 @@ impl Tool for SelectTool {
         }
         let d = grab.offset();
         let length = |l: f64| p.units.format_readout(l);
+        // (Trim is kept to its way by itself: how far it has gone is all there is to say.)
+        if let Some(trim) = &grab.trim {
+            let gone = match trim.how {
+                TrimMove::Corner { .. } => trim.now - grab.base,
+                _ => grab.applied,
+            };
+            return Some(length(gone.length()));
+        }
         let lock = grab
             .lock
             .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
@@ -1676,6 +1707,14 @@ impl Tool for SelectTool {
             };
         }
         if let Some(grab) = &self.grab {
+            if let Some(trim) = grab.trim.as_ref().filter(|_| grab.lock.is_some()) {
+                let what = match trim.how {
+                    TrimMove::Reveal { .. } => "Setting the trim's reveal",
+                    TrimMove::Bend => "Bending the trim",
+                    _ => "Moving the trim",
+                };
+                return format!("{what} · type a distance · Esc to cancel");
+            }
             let lock = match grab.lock {
                 Some(_) => format!("{}: type a distance", grab.lock_hint()),
                 None => grab.lock_hint().into(),

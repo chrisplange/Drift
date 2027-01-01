@@ -753,10 +753,12 @@ impl Editor {
             .iter()
             .map(|id| drift_core::AnnotationRef::Annotation(*id))
             .collect();
-        Ok(self.selection.len()
+        let n = self.selection.len()
             + self.selected_instances.len()
             + made.texts.len()
-            + made.annotations.len())
+            + made.annotations.len();
+        self.pick_trim_of_paths();
+        Ok(n)
     }
 }
 

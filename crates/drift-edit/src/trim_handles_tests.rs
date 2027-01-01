@@ -1032,3 +1032,289 @@ fn a_miter_is_picked_with_its_two_runs_and_ctrl_takes_a_run_off() {
     click(&mut ed, v(400.0, b.max.y), ctrl);
     assert_eq!(ed.selection, ed.runs_set(id, &[path[0]].into()));
 }
+
+// ----- One run, changed every other way ----------------------------------------------------------
+
+/// Everything there is of sweeps is there, made as it would be made now.
+fn whole(ed: &Editor) {
+    let mut again = ed.doc.clone();
+    let r = drift_geom::sweeps::regenerate(&mut again);
+    assert_eq!((r.rebuilt, r.created, r.deleted), (0, 0, 0));
+}
+
+#[test]
+fn a_run_put_on_a_layer_or_restyled_stays_so_and_the_rest_as_it_was() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let old = ed.doc.current_layer();
+    let layer = ed.add_layer("Trim");
+    ed.set_current_layer(old);
+    let path = pick_run(&mut ed, id, 0);
+    let run = ed.selection.clone();
+    let steps = ed.history.recorded();
+    ed.move_selection_to_layer(layer);
+    assert_eq!(ed.history.recorded(), steps + 1);
+    let on = |ed: &Editor, c: EntityId| ed.doc.get(c).unwrap().layer;
+    let check = |ed: &Editor| {
+        for c in ed.sweep_pick_set(id) {
+            assert_eq!(on(ed, c) == layer, run.contains(&c), "{c:?}");
+        }
+        whole(ed);
+    };
+    check(&ed);
+    assert_eq!(ed.selection, run);
+    // Its look too, and both last as the trim is made again.
+    let red = drift_core::Appearance {
+        color: Some(drift_core::Rgb([200, 0, 0])),
+        ..Default::default()
+    };
+    ed.doc.begin();
+    for c in &run {
+        ed.doc.set_appearance(*c, red).unwrap();
+    }
+    ed.commit("Red");
+    let from = outer_leg(&ed).at;
+    drag(&mut ed, from, from - v(90.0, 0.0));
+    ed.edit_sweeps(&[id], "Reveal", |s| s.reveal = drift_core::Amount::new(4.0))
+        .unwrap();
+    check(&ed);
+    for c in ed.sweep_curves(id) {
+        assert_eq!(ed.doc.get(c).unwrap().appearance == red, run.contains(&c));
+    }
+    // A copy of it looks the same; the layer locked holds it, and only it.
+    ed.selection = run.clone();
+    ed.duplicate_selection();
+    let copy = ed.doc.sweeps().last().unwrap().0;
+    assert!(
+        ed.sweep_curves(copy)
+            .iter()
+            .all(|c| on(&ed, *c) == layer || {
+                // (Its second cap is new: there was a miter there.)
+                ed.doc
+                    .sweep(copy)
+                    .unwrap()
+                    .made
+                    .curves
+                    .iter()
+                    .any(|(p, e)| e == c && matches!(p, SweepPart::Cap { .. }))
+            })
+    );
+    ed.undo();
+    let shut = drift_core::Layer {
+        locked: true,
+        ..ed.doc.layer(layer).unwrap().clone()
+    };
+    ed.doc.begin();
+    ed.doc.set_layer(layer, shut);
+    ed.commit("Lock");
+    let was = bounds(&ed, id);
+    ed.selection = ed.sweep_pick_set(id);
+    assert!(ed.trim_handles(TOL).is_empty());
+    drag(&mut ed, v(was.min.x, 700.0), v(was.min.x - 50.0, 700.0));
+    assert!((bounds(&ed, id).min.x - was.min.x).abs() < 1e-6);
+    let _ = path;
+}
+
+#[test]
+fn a_view_that_hides_trim_hides_what_is_cut_from_it() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let crop = Bounds {
+        min: v(-500., -500.),
+        max: v(3000., 3000.),
+    };
+    let view = ed
+        .doc
+        .add_view(drift_core::View::new("Elevation", crop, 10.0));
+    // One run picked names the trim, as one thing.
+    pick_run(&mut ed, id, 1);
+    let things = ed.picked_things();
+    assert!(
+        things.contains(&drift_core::ViewThing::Sweep(id)),
+        "{things:?}"
+    );
+    assert!(ed.hide_in_view(view, &things, true));
+    let seen = |ed: &Editor| {
+        let v = ed.doc.view(view).unwrap();
+        let out = ed.left_out(&v.hidden_layers, &v.hidden_things);
+        let all = ed.doc.sweeps().flat_map(|(id, _)| ed.sweep_curves(id));
+        all.filter(|c| !out.hides(*c)).count()
+    };
+    assert_eq!(seen(&ed), 0);
+    ed.delete_selection();
+    assert_eq!(ed.doc.sweeps().count(), 2);
+    assert_eq!(seen(&ed), 0, "both that are left");
+    ed.undo();
+    assert_eq!(seen(&ed), 0);
+    ed.selection = ed.sweep_pick_set(id);
+    assert!(ed.detach_sweeps(&[id]));
+    let v = ed.doc.view(view).unwrap();
+    let out = ed.left_out(&v.hidden_layers, &v.hidden_things);
+    assert!(ed.selection.iter().all(|c| out.hides(*c)));
+}
+
+#[test]
+fn a_run_is_moved_turned_and_scaled_by_the_keys() {
+    use crate::tools::ToolKey;
+    for key in [ToolKey::G, ToolKey::R, ToolKey::Scale] {
+        for k in 0..3 {
+            let mut ed = Editor::default();
+            ed.prefs.auto_relations = false;
+            let id = {
+                ed.choose_trim_profile(TrimProfile::Starter(Starter::Casing));
+                let mut tool = ToolKind::Sweep.create();
+                for at in [v(0., 0.), v(0., 2000.), v(800., 2000.), v(800., 0.)] {
+                    let p = Pointer::new(at, TOL);
+                    tool.handle(Input::Hover(p), &mut ed);
+                    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+                }
+                tool.handle(Input::Finish, &mut ed);
+                ed.doc.sweeps().last().unwrap().0
+            };
+            pick_run(&mut ed, id, k);
+            let was = ed.doc.clone();
+            let mut tool = ToolKind::Select.create();
+            let from = Pointer::new(v(1500., 900.), TOL);
+            assert!(tool.key(key, Some(&from), &mut ed), "{key:?}");
+            let to = Pointer::new(v(1560., 1650.), TOL);
+            tool.handle(Input::Hover(to), &mut ed);
+            whole(&ed);
+            assert!(tool.cancel(&mut ed));
+            assert!(ed.doc == was, "{key:?} {k}");
+            assert!(tool.key(key, Some(&from), &mut ed));
+            tool.handle(Input::Hover(to), &mut ed);
+            tool.handle(Input::Click(to, Modifiers::default()), &mut ed);
+            assert!(ed.doc != was, "{key:?} {k}");
+            whole(&ed);
+            ed.undo();
+            assert!(ed.doc == was);
+        }
+    }
+}
+
+#[test]
+fn undo_in_the_middle_of_a_drag_and_other_edits_leave_it_sound() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let at = outer_leg(&ed).at;
+    drag(&mut ed, at, at - v(50.0, 0.0));
+    let was = ed.doc.clone();
+    let at = outer_leg(&ed).at;
+    let mut tool = ToolKind::Select.create();
+    tool.handle(
+        Input::DragStart(Pointer::new(at, TOL), Modifiers::default()),
+        &mut ed,
+    );
+    tool.handle(Input::Drag(Pointer::new(at - v(40.0, 0.0), TOL)), &mut ed);
+    // (As the app does: what is half done is called off first.)
+    assert!(tool.cancel(&mut ed));
+    assert!(ed.doc == was);
+    ed.undo();
+    tool.handle(Input::Drag(Pointer::new(at - v(80.0, 0.0), TOL)), &mut ed);
+    tool.handle(
+        Input::DragEnd(Pointer::new(at, TOL), Modifiers::default()),
+        &mut ed,
+    );
+    whole(&ed);
+    assert_eq!(ed.doc.sweeps().count(), 1);
+    assert!(ed.doc.sweep(id).is_some());
+}
+
+#[test]
+fn a_run_detached_is_all_of_it_and_its_temporary_dimensions_do_no_harm() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    pick_run(&mut ed, id, 0);
+    let dims = ed.temp_dims();
+    assert!(dims.len() < 20);
+    let all = ed.sweep_curves(id);
+    assert!(ed.detach_sweeps(&[id]));
+    assert!(!ed.doc.has_sweeps());
+    assert!(all.iter().all(|c| ed.doc.contains(*c)));
+}
+
+#[test]
+fn align_turns_a_free_run_and_takes_a_group_or_a_wall_with_its_trim() {
+    // Turned: a free run goes flush with a slanted line.
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    let mut tool = ToolKind::Sweep.create();
+    ed.choose_trim_profile(TrimProfile::Starter(Starter::Casing));
+    for at in [v(0., 0.), v(0., 2000.), v(800., 2000.)] {
+        let p = Pointer::new(at, TOL);
+        tool.handle(Input::Hover(p), &mut ed);
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    }
+    tool.handle(Input::Finish, &mut ed);
+    let id = ed.doc.sweeps().last().unwrap().0;
+    let on = line(&mut ed, v(-400., 0.), v(-300., 2000.));
+    let (on, outer) = (edge(&ed, on), under(&ed, v(bounds(&ed, id).min.x, 700.0)));
+    assert_eq!(ed.align(&on, &outer, Ask::default()), Ok(Aligned::Moved));
+    let Source::Entity(moved) = outer.of else {
+        panic!()
+    };
+    let now = edge(&ed, moved);
+    let u = (on.b - on.a).normalize();
+    for p in [now.a, now.b] {
+        assert!(u.perp_dot(p - on.a).abs() < 1e-6, "on the line");
+    }
+    whole(&ed);
+    // In a group: the group goes, as by any other line of it.
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let near = line(&mut ed, v(100., 100.), v(100., 300.));
+    ed.selection = ed.sweep_pick_set(id);
+    ed.selection.insert(near);
+    ed.make_group().unwrap();
+    let on = line(&mut ed, v(-400., 0.), v(-400., 900.));
+    let on = edge(&ed, on);
+    let was = bounds(&ed, id);
+    let outer = under(&ed, v(was.min.x, 700.0));
+    assert_eq!(ed.align(&on, &outer, Ask::default()), Ok(Aligned::Moved));
+    close(bounds(&ed, id).min, v(-400.0, was.min.y));
+    close(bounds(&ed, id).max, was.max + v(-400.0 - was.min.x, 0.0));
+    whole(&ed);
+}
+
+#[test]
+fn trim_being_moved_is_not_caught_by_its_own_lines() {
+    use crate::tools::ToolKey;
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    ed.duplicate_selection();
+    let copy = ed.doc.sweeps().last().unwrap().0;
+    assert_ne!(copy, id);
+    assert_eq!(
+        ed.selection,
+        ed.sweep_pick_set(copy),
+        "copied, it is picked"
+    );
+    ed.undo();
+    ed.selection = ed.sweep_pick_set(id);
+    let x = bounds(&ed, id).min.x;
+    let mut tool = ToolKind::Select.create();
+    assert!(tool.key(ToolKey::G, Some(&Pointer::new(v(x, 500.0), TOL)), &mut ed));
+    // Resting on a line of it, and a little off one: where it is once, it is.
+    for at in [
+        v(x, 500.0),
+        v(x + 3.0, 503.0),
+        v(3.0, 900.0),
+        v(x - 2.0, 700.0),
+    ] {
+        let mut places = Vec::new();
+        for _ in 0..4 {
+            let options = SnapOptions {
+                tolerance: TOL,
+                grid: None,
+                from: None,
+            };
+            let mut p = Pointer::new(at, TOL);
+            p.snap = ed.index.snap(at, options, |c| tool.snap_excludes(&ed, c));
+            assert!(p.snap.is_none(), "{at}: caught on itself");
+            tool.handle(Input::Hover(p), &mut ed);
+            places.push(bounds(&ed, id).min);
+        }
+        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
+    }
+    assert!(tool.cancel(&mut ed));
+}

@@ -8,9 +8,11 @@
 mod arcs;
 mod beside;
 pub mod cad;
+mod crop;
 mod cut;
 mod edges;
 mod faces;
+mod holes;
 mod lines;
 mod marks;
 mod matching;
@@ -21,6 +23,7 @@ mod parts;
 mod project;
 mod snap;
 mod solid;
+mod solids;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -33,13 +36,14 @@ mod turn;
 mod update;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use drift_core::{
     Bounds, CurveOrigin, DVec2, DVec3, Document, EntityId, FillId, FillKind, Hatch, Layer, LayerId,
     LineType, LineWeight, Shape, View, ViewId,
 };
 
-pub use beside::{Beside, path_beside};
+pub use beside::{Beside, Extras, FileCamera, cameras_beside, path_beside};
 pub use cut::{Cut, CutLine, Framing, Pane};
 pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
@@ -51,11 +55,11 @@ pub use project::{Camera, Drawn};
 pub use snap::{Caught, Features, Level};
 pub use solid::{Lens, Shot, Solid, Veil};
 pub use turn::Turn;
-pub use update::{ModelFile, Redrawn, RedrawnView, ViewNow};
+pub use update::{Framed, ModelFile, Redrawn, RedrawnView, Sight, ViewNow};
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
-use parts::Solids;
 use project::Stretch;
+use solids::Solids;
 
 /// The model file types that can be read.
 pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
@@ -331,7 +335,10 @@ impl Frame {
 
 /// Draw the views `options` asks for, of a mesh that is all one part.
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
-    let posed = Posed::new(mesh, mesh, options)?;
+    let mut posed = Posed::new(mesh, mesh, options)?;
+    if options.sides.iter().any(|s| s.is_section()) {
+        posed.solids = Solids::new(mesh, &[]).into();
+    }
     Ok(posed.views(&[], options))
 }
 
@@ -342,12 +349,12 @@ impl Model {
         Ok(self.posed(&shown, options)?.views(&self.materials, options))
     }
 
-    /// Ready to draw `shown`, which is all of it or some of its parts.
+    /// Ready to draw `shown`, which is it without the parts `options` leaves out.
     fn posed(&self, shown: &Model, options: &Options) -> Result<Posed, String> {
         let mut posed = Posed::new(&self.mesh, &shown.mesh, options)?;
         posed.parts = shown.part_of();
         if options.sides.iter().any(|s| s.is_section()) {
-            posed.solids = shown.solids();
+            posed.solids = self.solids(shown, &options.left_out);
         }
         Ok(posed)
     }
@@ -358,15 +365,29 @@ struct Posed {
     /// What is drawn.
     mesh: Mesh,
     /// How it is cut, and which part each triangle is of.
-    solids: Solids,
+    solids: Arc<Solids>,
     parts: Vec<u32>,
     /// The size of the whole model, whatever is left out, and where it is from.
     size: DVec3,
     across: f64,
     frame: Frame,
+    /// What its views are cut off at, in the view's own millimeters: a camera's frame.
+    crop: Option<Bounds>,
 }
 
 impl Posed {
+    /// Cut the views off at the frame of a camera of the file.
+    fn framed(&mut self, frame: Option<&Framed>) {
+        self.crop = frame.map(|f| {
+            let middle = Side::Front.camera().flat(self.frame.place(f.at));
+            let half = DVec2::new(f.width, f.height) * (0.5 * self.frame.unit_mm);
+            Bounds {
+                min: middle - half,
+                max: middle + half,
+            }
+        });
+    }
+
     /// Of `shown`, which is all of the model `whole` or some of its parts: its size and its place
     /// are the whole's.
     fn new(whole: &Mesh, shown: &Mesh, options: &Options) -> Result<Self, String> {
@@ -387,11 +408,12 @@ impl Posed {
         }
         Ok(Self {
             mesh,
-            solids: Solids::default(),
+            solids: Arc::default(),
             parts: Vec::new(),
             size: hi - lo,
             across,
             frame,
+            crop: None,
         })
     }
 
@@ -402,6 +424,10 @@ impl Posed {
         let hidden = hidden && !side.is_section() && side != Side::Isometric;
         let cut: Vec<Stretch> = cut.map(Stretch::whole).into_iter().collect();
         let drawn = self.drawn(&camera, &cut, hidden);
+        let drawn = match self.crop {
+            Some(frame) => crop::cropped(drawn, frame),
+            None => drawn,
+        };
         // Its box on the view, whatever is drawn: views of one model line up by it.
         let half = if side == Side::Isometric {
             let corner = |s: DVec3| camera.flat(self.size * 0.5 * s).abs();
@@ -682,6 +708,7 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
                 // (Made a hatch below: a DXF one carries its lines at real size, and this is to be
                 // at paper size, as Drift's own are.)
                 solid: true,
+                swatch: None,
                 pattern: String::new(),
                 scale: 1.0,
                 angle: 0.0,

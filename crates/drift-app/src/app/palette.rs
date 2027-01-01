@@ -485,6 +485,10 @@ impl DriftApp {
                 let walls: Vec<_> = self.drawing.editor.selected_walls().into_iter().collect();
                 self.drawing.editor.explode_walls(&walls);
             }
+            Command::DetachSweep => {
+                let sweeps: Vec<_> = self.drawing.editor.selected_sweeps().into_iter().collect();
+                self.drawing.editor.detach_sweeps(&sweeps);
+            }
             Command::DetachOffset => {
                 let offsets: Vec<_> = self.drawing.editor.selected_offsets().into_iter().collect();
                 self.drawing.editor.detach_offsets(&offsets);
@@ -588,6 +592,7 @@ impl DriftApp {
             }
             Command::SheetTable(source) => self.start_table(source),
             Command::Keynotes => self.open_keynotes(),
+            Command::Categories => self.open_categories(),
             Command::Keynote => {
                 let canvas = self.drawing.view.canvas_rect;
                 let at = ctx.pointer_latest_pos().filter(|p| canvas.contains(*p));

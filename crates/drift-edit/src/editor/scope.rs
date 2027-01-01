@@ -4,7 +4,7 @@
 use super::*;
 
 /// The entities tools may see and change while a group is open: its members, the points of
-/// their curves, and what walls, openings and offsets made of them generate.
+/// their curves, and what walls, openings, offsets, arrays and sweeps made of them generate.
 pub type EditScope = std::rc::Rc<HashSet<EntityId>>;
 
 impl Editor {
@@ -34,7 +34,7 @@ impl Editor {
     }
 
     /// What a group open for editing holds, found now: its members, the points of their
-    /// curves, and what walls, openings and offsets made of them generate.
+    /// curves, and what walls, openings, offsets, arrays and sweeps made of them generate.
     pub(crate) fn group_scope(&self, g: drift_core::GroupId) -> Option<HashSet<EntityId>> {
         let members = &self.doc.group(g)?.members;
         let mut scope: HashSet<EntityId> = members.iter().copied().collect();
@@ -71,6 +71,13 @@ impl Editor {
             .collect();
         scope.extend(self.doc.defining_points(made.iter().copied()));
         scope.extend(made);
+        // (Last: a sweep's path can be any of those.)
+        let trim: Vec<EntityId> = (self.doc.sweeps())
+            .filter(|(_, s)| s.source.iter().all(|c| scope.contains(c)))
+            .flat_map(|(_, s)| s.made.entities())
+            .collect();
+        scope.extend(self.doc.defining_points(trim.iter().copied()));
+        scope.extend(trim);
         Some(scope)
     }
 

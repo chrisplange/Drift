@@ -11,7 +11,7 @@ order. So:
 - Solved positions are stored, so a file opens without re-solving.
 
 Everything the drawing needs travels inside the file: layers, views, sheets, blocks, fills,
-walls with their doors and windows, offsets, imported hatch patterns, underlays (with their
+walls with their doors and windows, offsets, sweeps, imported hatch patterns, underlays (with their
 text), title-block logos, and the fonts the drawing uses
 (where the font's licence allows embedding, and under 12 MB). A font that can't be kept is
 used from the computer it's on, and Drift says so. The drawing's options (see
@@ -141,7 +141,7 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Import | SVG | A title-block logo: **Logo → Choose SVG…** in **File → Drawing settings… → Project**. |
 | Export | PDF | The sheets you choose, true scale, in one file with a bookmark for each sheet, or in a file each. With no sheets, Drift asks how to place the drawing (Print asks the same): 1:1 (true scale) on a page sized to it with a 5 mm margin, its dimensions and notes at paper size (the choice shows the page size), or fitted to A3 (the choice shows the scale that gives). 1:1 is chosen to start with unless its page would be bigger than A0. Each view holds only what shows through its window. |
 | Export | SVG | The sheets you choose, a file each, true scale: a named group per layer (Inkscape layers; Illustrator groups, which **Release to Layers** turns into layers) and joined paths. Each view holds only what shows through its window. |
-| Export | Illustrator (`.ai`) | The sheets you choose, a file each (with no sheets, the drawing at 1 : 1), or the model or selection with **Model as Illustrator…**: a native Illustrator document with the drawing's layers as Illustrator layers, joined paths, fills as compound paths, each layer's hatching on a layer of its own under it (`Walls - HATCH`), copies of blocks and groups as groups with their names, views as clipping masks and text as text, at true size. A drawing over 10 ft (3.048 m) across needs Illustrator 2020 or later, whose large canvas it is drawn on; over 100 ft (30.48 m) it reaches past the artboard, and over 189 ft (57.7 m) Illustrator has no room for it: export a selection or a sheet. When it says the file has text from a previous version, choose **Update**: the text can then be edited. |
+| Export | Illustrator (`.ai`) | The sheets you choose, a file each (with no sheets, the drawing at 1 : 1), or the model or selection with **Model as Illustrator…**: a native Illustrator document with the drawing's layers as Illustrator layers, joined paths, fills as compound paths, each layer's hatching on a layer of its own under it (`Walls - HATCH`), each hatch as one shape filled with a pattern swatch named after its pattern, copies of blocks and groups as groups with their names, views as clipping masks and text as text, at true size. Bring the file back into Drift, saved again by Illustrator or not, and those shapes are hatches again; one whose swatch was redrawn, renamed, mirrored or stretched in Illustrator comes in as a flat grey, and the import says so. A few patterns with no regular repeat (CONCRETE, SAND, STONE, PLASTER, MULCH and three more) go out as lines. To have every hatch as lines, clear **File → Export → Hatches as Illustrator patterns**. A drawing over 10 ft (3.048 m) across needs Illustrator 2020 or later, whose large canvas it is drawn on; over 100 ft (30.48 m) it reaches past the artboard, and over 189 ft (57.7 m) Illustrator has no room for it: export a selection or a sheet. When it says the file has text from a previous version, choose **Update**: the text can then be edited. |
 | Export | DWG, DXF (AutoCAD 2018) | The model at full size, and the sheets as layouts with viewports: true curves, layers in true colour with line types and weights, blocks, fills and hatches (with their patterns), dimensions that can be edited, text in any script. **File → Export → DWG / DXF…**. See [About DWG and DXF](../tutorials/10-sheets-and-output.md#about-dwg-and-dxf). |
 | Export | DXF (R12) | The same dialog: the model at full size in R12's own entities (lines, circles, arcs and polylines; curves as fine polylines, fills as solid triangles, hatches as lines; text), with layers, line types and blocks but no line weights, for laser cutters, CNC and older software. |
 | Export | SVG, PDF (model) | The model, or the selection, at 1 : 1 on a page fitted to it with a 5 mm margin: no sheet, title block or border. A named group per layer and joined paths (SVG). Points, construction and hidden or non-printing layers are left out; **Dimensions and notes** includes them. **File → Export → Model as SVG… / Model as PDF…**. |
@@ -225,6 +225,11 @@ Texts, dimensions, fills, underlays, sheets and other annotations are left out, 
 elevations drawn from the model that comes back.
 
 ## The model file from Blender
+
+After its first lines the file may have more that are comments to any other program: a `# camera:` line
+for each orthographic camera sent as a view (where it stands, its axes, its frame and how far it sees),
+and, in a plan's model, an `# own:` line naming the objects that are the plan's own. See
+[Cameras as views](../tutorials/16-plans-in-blender.md#cameras-as-views).
 
 With **Send Model to Drift** on for a plan in Blender (ticked, or by itself for a plan opened from a Drift
 that draws views from models, once the drawing has a section or an elevation mark), the add-on writes `Plan.drift-model.obj` beside the

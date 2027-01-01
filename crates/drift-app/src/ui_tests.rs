@@ -21,6 +21,8 @@ mod audit_sheets;
 /// Back to sheet, after Zoom to view on a sheet.
 mod back_to_sheet;
 mod block_files;
+/// The drawing's categories: the window that lists them, and a copy's row (#1020).
+mod categories;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.
@@ -510,7 +512,7 @@ fn canvas_keys_wait_while_a_dialog_is_open_and_esc_closes_it() {
 
     type Open = fn(&mut DriftApp);
     type IsOpen = fn(&DriftApp) -> bool;
-    let dialogs: [(&str, Open, IsOpen); 7] = [
+    let dialogs: [(&str, Open, IsOpen); 5] = [
         (
             "Preferences",
             |a| a.show_settings = true,
@@ -526,18 +528,6 @@ fn canvas_keys_wait_while_a_dialog_is_open_and_esc_closes_it() {
             "Keyboard shortcuts",
             |a| a.show_shortcuts = true,
             |a| a.show_shortcuts,
-        ),
-        (
-            "Check sketch",
-            |a| a.open_sketch_check(),
-            |a| a.drawing.sketch_check.is_some(),
-        ),
-        (
-            "Import report",
-            |a| {
-                a.drawing.import_report = Some(crate::app::sheets_ui::ImportSummary::default());
-            },
-            |a| a.drawing.import_report.is_some(),
         ),
         (
             "Drop dialog",
@@ -4923,6 +4913,20 @@ fn the_model_exports_as_svg_and_pdf_from_the_file_menu() {
     assert!(String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 368.504 255.118]"));
 }
 
+/// Hatches are patterns in an Illustrator file until the box in File, Export is cleared.
+#[test]
+fn hatches_in_illustrator_files_are_patterns_until_the_box_is_cleared() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label_contains("Export").click();
+    h.run();
+    assert!(h.state().ai_swatches);
+    h.get_by_label("Hatches as Illustrator patterns").click();
+    h.run();
+    assert!(!h.state().ai_swatches);
+}
+
 #[test]
 fn a_title_block_template_is_loaded_kept_for_new_sheets_and_undone() {
     let Some(mut h) = harness() else { return };
@@ -8332,6 +8336,50 @@ fn check_sketch_finds_and_fixes_gaps() {
     h.step();
     h.step();
     assert!(h.state().drawing.sketch_check.is_none());
+}
+
+/// Check sketch and the import report are worked beside the canvas: tools are picked and
+/// used with them open, and Esc ends the canvas's work before it closes them.
+#[test]
+fn review_windows_leave_the_canvas_its_keys() {
+    let Some(mut h) = harness() else { return };
+    type Open = fn(&mut DriftApp);
+    type IsOpen = fn(&DriftApp) -> bool;
+    let windows: [(&str, Open, IsOpen); 2] = [
+        (
+            "Check sketch",
+            |a| a.open_sketch_check(),
+            |a| a.drawing.sketch_check.is_some(),
+        ),
+        (
+            "Import report",
+            |a| {
+                a.drawing.import_report = Some(crate::app::sheets_ui::ImportSummary::default());
+            },
+            |a| a.drawing.import_report.is_some(),
+        ),
+    ];
+    for (name, open, is_open) in windows {
+        open(h.state_mut());
+        h.run();
+        h.key_press(Key::L);
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Line, "{name}");
+        click_world(&mut h, DVec2::new(-30.0, -20.0));
+        h.run();
+        assert!(h.state().tool.is_busy(), "{name}: the line is started");
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(is_open(h.state()), "{name}: Esc ends the line first");
+        assert!(!h.state().tool.is_busy(), "{name}");
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{name}");
+        assert!(is_open(h.state()), "{name}: and then puts the tool down");
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!is_open(h.state()), "{name}: then closes the window");
+    }
 }
 
 #[test]

@@ -610,6 +610,7 @@ fn new_type(
             items,
             fills,
             failed: None,
+            height: None,
         },
     );
     Ok(ty)
@@ -852,6 +853,7 @@ impl Editor {
                 items,
                 fills,
                 failed: None,
+                height: None,
             },
         );
         Ok(set)
@@ -1026,6 +1028,9 @@ impl Editor {
             .filter(|(_, i)| i.block == block && i.set == ty)
             .map(|(c, i)| (c, Instance { set: to, ..*i }))
             .collect();
+        // (Sweeps of it too, while the block still has both.)
+        self.doc.begin();
+        self.doc.replace_swept_set(block, ty, to);
         self.write_copy_sets(block, b, changed, "Delete type");
         Ok(())
     }
@@ -1051,8 +1056,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Write copies' new sets and their block, dropping the block's unnamed sets no copy
-    /// shows any more.
+    /// Write copies' new sets and their block, dropping the block's unnamed sets no copy or
+    /// sweep shows any more.
     fn write_copy_sets(
         &mut self,
         id: BlockId,
@@ -1067,6 +1072,7 @@ impl Editor {
             .map(|(_, i)| i.set)
             .collect();
         shown.extend(changed.iter().map(|(_, i)| i.set));
+        shown.extend(self.doc.sets_swept(id));
         block
             .sets
             .retain(|set, s| !s.name.is_empty() || shown.contains(set));

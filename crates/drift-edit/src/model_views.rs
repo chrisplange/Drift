@@ -20,7 +20,7 @@ use drift_io::model::{
 };
 
 use crate::editor::Editor;
-use crate::model_marks::{mark_name, view_at_mark};
+use crate::model_marks::{mark_name, view_at_mark, view_of_camera};
 
 /// What the step is called.
 const LABEL: &str = "Update 3D views";
@@ -52,6 +52,14 @@ pub struct ModelReport {
 }
 
 impl ModelReport {
+    /// Add what another update did, to be said with this one's. (Not how many curves it drew.)
+    pub fn take(&mut self, other: ModelReport) {
+        self.lost.extend(other.lost);
+        self.reads.extend(other.reads);
+        self.released.extend(other.released);
+        self.overwritten.extend(other.overwritten);
+    }
+
     /// Whether the views are already as the file has them.
     pub fn is_nothing(&self) -> bool {
         self.changed + self.added + self.gone == 0
@@ -302,6 +310,10 @@ impl<'a> Work<'a> {
             };
             let mut view = self.change_view(doc, &none, now, now.view.at, &mut gone)?;
             view_at_mark(doc, &mut view)?;
+            // (What a camera sees has a view too; what goes over the plan is in the plan.)
+            if view.mark.is_none() && !record.camera.is_empty() && !record.in_place {
+                view_of_camera(doc, &mut view, &record.camera);
+            }
             record.views.push(view);
         }
         doc.delete(gone);

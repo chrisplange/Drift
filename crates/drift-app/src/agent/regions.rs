@@ -17,6 +17,45 @@ use super::args::{num, pt};
 const TWIN_ALIKE: f64 = 0.10;
 const TWIN_NEAR: f64 = 0.02;
 
+/// A closed area is a sliver, no part of the thing, where it is this thin: narrower (its
+/// area over half its boundary's length) than this part of the whole shape's size, and its
+/// area this small beside a circle's with the same boundary. Two edges drawn nearly along
+/// each other (a back's straight edge and a seat's curved one) close strips like that
+/// between them; they are not numbered, listed or filled.
+const SLIVER_WIDE: f64 = 3e-3;
+const SLIVER_ROUND: f64 = 0.06;
+
+/// Whether `region` is a sliver in a shape `size` across.
+fn is_sliver(region: &Region, size: f64) -> bool {
+    let (area, around) = (region.area, region.perimeter);
+    if around <= 0.0 || around.is_nan() {
+        return false;
+    }
+    let round = 4.0 * std::f64::consts::PI * area / (around * around);
+    2.0 * area / around < size * SLIVER_WIDE && round < SLIVER_ROUND
+}
+
+/// The size of what `regions` cover.
+fn size_of(regions: &[Region]) -> f64 {
+    let mut size = drift_core::Bounds::EMPTY;
+    for r in regions {
+        size.include(r.bounds.min);
+        size.include(r.bounds.max);
+    }
+    if size.is_empty() {
+        0.0
+    } else {
+        (size.max - size.min).max_element()
+    }
+}
+
+/// How many slivers `shapes` close: areas [`numbered`] leaves out.
+pub(super) fn slivers(shapes: &[Shape]) -> usize {
+    let regions = drift_geom::regions::regions(shapes);
+    let size = size_of(&regions);
+    regions.iter().filter(|r| is_sliver(r, size)).count()
+}
+
 /// One closed area. Its number is its place in the list, from 1.
 pub(super) struct Numbered {
     pub region: Region,
@@ -31,7 +70,7 @@ pub(super) struct Numbered {
 
 /// A point inside `region`: its centroid where that is inside, else the middle of its
 /// widest stretch along a level through it.
-fn inside(region: &Region) -> DVec2 {
+pub(super) fn inside(region: &Region) -> DVec2 {
     if region.contains(region.centroid) {
         return region.centroid;
     }
@@ -60,9 +99,11 @@ fn inside(region: &Region) -> DVec2 {
     best.map_or(region.centroid, |(_, p)| p)
 }
 
-/// The closed areas `shapes` make, numbered.
+/// The closed areas `shapes` make, numbered: all but the slivers ([`slivers`]).
 pub(super) fn numbered(shapes: &[Shape]) -> Vec<Numbered> {
     let mut regions = drift_geom::regions::regions(shapes);
+    let whole = size_of(&regions);
+    regions.retain(|r| !is_sliver(r, whole));
     regions.sort_by(|a, b| {
         let by = |r: &Region| (r.centroid.x, r.centroid.y);
         b.area

@@ -329,6 +329,9 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
         let (areas, fills) = describe_areas(s, id, changed, show.then_some(image));
         v["regions"] = areas;
         v["fills"] = json!(fills);
+        if let Some(slivers) = sliver_note(s, id) {
+            v["slivers"] = slivers;
+        }
         if show {
             v["picture"] = json!(BLOCK_PICTURE);
         }
@@ -764,6 +767,18 @@ fn plain(ed: &Editor, id: drift_core::BlockId) -> Result<&drift_core::Block, Str
     Ok(b)
 }
 
+/// What a tool says of the slivers a block's curves close, where they close any.
+fn sliver_note(s: &Session, id: drift_core::BlockId) -> Option<Value> {
+    let block = s.editor.doc.block(id)?;
+    let n = super::regions::slivers(&drift_core::BlockItem::outlines(&block.items, false));
+    (n > 0).then(|| {
+        json!({
+            "count": n,
+            "note": "strips far thinner than they are long, closed between two edges drawn nearly along each other: not numbered, listed or filled",
+        })
+    })
+}
+
 /// The closed areas of a block's curves, numbered.
 fn areas_of(block: &drift_core::Block) -> Vec<super::regions::Numbered> {
     super::regions::numbered(&drift_core::BlockItem::outlines(&block.items, false))
@@ -854,6 +869,9 @@ fn regions_of(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     let show = args::opt_bool(a, "picture")?.unwrap_or(true);
     let (areas, fills) = describe_areas(s, id, Vec::new(), show.then_some(image));
     let mut v = json!({ "block": id.to_string(), "name": name, "regions": areas, "fills": fills });
+    if let Some(slivers) = sliver_note(s, id) {
+        v["slivers"] = slivers;
+    }
     if show {
         v["picture"] = json!(BLOCK_PICTURE);
     }
@@ -871,6 +889,9 @@ fn fill(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
         "block": id.to_string(), "name": name, "areas_changed": changed,
         "regions": areas, "fills": fills,
     });
+    if let Some(slivers) = sliver_note(s, id) {
+        v["slivers"] = slivers;
+    }
     if show {
         v["picture"] = json!(BLOCK_PICTURE);
     }

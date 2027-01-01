@@ -542,7 +542,7 @@ impl Editor {
 
     /// `name`, or `name 2`, `name 3`… if a block already has it. The drawing has finitely
     /// many blocks, so one of the names is free and the loop ends.
-    fn free_block_name(&self, name: &str) -> String {
+    pub(crate) fn free_block_name(&self, name: &str) -> String {
         let name = name.trim();
         let mut n = 1;
         loop {
@@ -1495,7 +1495,12 @@ impl Editor {
             }
         }
         if let Some(writeback) = writeback {
+            let profile = writeback.id;
             writeback.apply(&mut doc);
+            // (Finishing is a commit, which the block's sweeps follow.)
+            let of = doc.sweeps().filter(|(_, s)| s.profile == profile);
+            let of = of.map(|(id, _)| id).collect();
+            drift_geom::sweeps::regenerate_some(&mut doc, &of);
         }
         std::borrow::Cow::Owned(doc)
     }
@@ -1577,7 +1582,9 @@ impl Editor {
         self.doc.begin();
         let block = self.doc.block_named(&entry.block.name).unwrap_or_else(|| {
             let block = crate::library::par::localized(&entry.block, self.doc.units());
-            self.doc.add_block(block)
+            let id = self.doc.add_block(block);
+            crate::library::kinds::classify(&mut self.doc, id);
+            id
         });
         self.put_block(block, true);
         self.commit("Change size");
@@ -1694,7 +1701,8 @@ impl Editor {
         let n = missing.len();
         self.doc.begin();
         for b in missing {
-            self.doc.add_block(b);
+            let id = self.doc.add_block(b);
+            crate::library::kinds::classify(&mut self.doc, id);
         }
         self.commit(if n == 1 { "Add block" } else { "Add blocks" });
         n
@@ -1709,6 +1717,7 @@ impl Editor {
         let block = crate::library::par::localized(&entry.block, self.doc.units());
         self.doc.begin();
         let id = self.doc.add_block(block);
+        crate::library::kinds::classify(&mut self.doc, id);
         self.commit("Add block");
         id
     }
@@ -1815,8 +1824,8 @@ impl Editor {
         Ok(())
     }
 
-    /// The blocks with no copies in the drawing, in the model or on a sheet as symbols (not
-    /// one being edited): what
+    /// The blocks with no copies in the drawing, in the model or on a sheet as symbols, that no
+    /// sweep is of (not one being edited): what
     /// [`purge_unused_blocks`](Self::purge_unused_blocks) would delete.
     pub fn unused_blocks(&self) -> Vec<BlockId> {
         let counts = self.copy_counts();
@@ -1825,6 +1834,7 @@ impl Editor {
             .map(|(id, _)| id)
             .filter(|id| counts.get(id).copied().unwrap_or(0) == 0)
             .filter(|id| self.doc.block_symbols(*id) == 0)
+            .filter(|id| self.doc.sets_swept(*id).is_empty())
             .filter(|id| self.block_edit.is_none_or(|e| e.block != *id))
             .collect()
     }

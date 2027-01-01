@@ -244,7 +244,7 @@ thread_local! {
 }
 
 /// The parameter at a curve's end (see [`Shape::point_at`]).
-fn end_of(shape: &Shape) -> f64 {
+pub(crate) fn end_of(shape: &Shape) -> f64 {
     match *shape {
         Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => sweep,
         Shape::Circle { .. } => std::f64::consts::TAU,
@@ -354,7 +354,8 @@ impl Editor {
         let own: Vec<EntityId> = picked
             .iter()
             .copied()
-            .filter(|c| self.build_at(*c).is_none() && self.offset_of(*c).is_none())
+            .filter(|c| self.build_at(*c).is_none())
+            .filter(|c| self.offset_of(*c).is_none() && self.sweep_of(*c).is_none())
             .collect();
         let (mut shapes, left) = self.closed_shapes_among(&own);
         let (made, stray) = self.areas_among(&mut shapes, left);
@@ -500,7 +501,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
+        self.build_at(id).is_some() || self.only_follows(id)
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.
@@ -956,22 +957,33 @@ fn around(b: &Bounds, by: f64) -> Bounds {
 
 /// Whether all of `curve` runs along one or another of `parts`.
 fn runs_along(curve: &Shape, parts: &[&Shape], near: f64) -> bool {
-    let end = end_of(curve);
-    let on = |s: &Shape, p: DVec2| drift_geom::distance(s, p) <= near;
-    let mut stops = vec![0.0, end];
+    stretches(curve, parts, near).into_iter().all(|[from, to]| {
+        let p = curve.point_at((from + to) / 2.0);
+        parts.iter().any(|s| drift_geom::distance(s, p) <= near)
+    })
+}
+
+/// The stretches of `curve`, longer than `near`, that the ends of `parts` on it cut it into:
+/// all of one runs along a part, or none of it does.
+pub(crate) fn stretches(curve: &Shape, parts: &[&Shape], near: f64) -> Vec<[f64; 2]> {
+    let mut stops = vec![0.0, end_of(curve)];
     for s in parts {
         let ends = [s.point_at(0.0), s.point_at(end_of(s))];
         stops.extend(
             (ends.into_iter())
-                .filter(|p| on(curve, *p))
+                .filter(|p| drift_geom::distance(curve, *p) <= near)
                 .map(|p| combine::param_at(curve, p)),
         );
     }
     stops.sort_by(f64::total_cmp);
     stops
         .windows(2)
-        .map(|w| (curve.point_at(w[0]), curve.point_at((w[0] + w[1]) / 2.0)))
-        .all(|(from, p)| from.distance(p) <= near || parts.iter().any(|s| on(s, p)))
+        .map(|w| [w[0], w[1]])
+        .filter(|[from, to]| {
+            let middle = curve.point_at((from + to) / 2.0);
+            curve.point_at(*from).distance(middle) > near
+        })
+        .collect()
 }
 
 /// The curve of `curves` an edge of an area runs along: a chord of an ellipse or a Bézier
@@ -1141,6 +1153,9 @@ impl Replacing {
             .any(|(_, o)| o.source.iter().any(|c| curves.contains(c)))
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
+        }
+        if (ed.doc.sweeps()).any(|(_, s)| s.source.iter().any(|c| curves.contains(c))) {
+            return Err("A sweep follows a picked shape: delete the sweep first".into());
         }
         if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
             return Err(why.into());

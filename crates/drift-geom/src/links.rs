@@ -24,6 +24,8 @@ pub enum Broken {
     NoPlace,
     /// Geometry on a locked layer shares an end of the guide, and would be taken along.
     Locked,
+    /// The source is a copy an array makes, which has no lasting name.
+    Copied,
     /// Its view follows geometry that is drawn on the view's own guides, or on those of a view
     /// that follows them.
     Tied,
@@ -54,6 +56,9 @@ pub fn regenerate(doc: &mut Document) -> Report {
 /// Where the guide of `link` should start and end now, or why it can't follow.
 pub fn wanted(doc: &Document, names: &Names, link: &Link) -> Result<[DVec2; 2], Broken> {
     let view = doc.linked_view(link.view).ok_or(Broken::Gone)?;
+    if (link.source.entities().iter()).any(|e| names.copies.contains(e)) {
+        return Err(Broken::Copied);
+    }
     let since = link.made.map(|g| g.line);
     let p = source_place(doc, names, view, &link.source, since)?;
     let [a, b] = view.guide_ends(p);
@@ -92,11 +97,15 @@ fn near(a: DVec2, b: DVec2) -> bool {
 }
 
 /// The sketch entities `source`'s place comes from, as a solve moves them: a point, an edge's
-/// curve and its points, what an array copies, an offset's source chain (and its own source's, for an offset of an
-/// offset). None for a wall's corner or an opening's jamb: no guide can move a wall.
+/// curve and its points, and what [generated geometry](Makers) is made from. None for a wall's
+/// corner or an opening's jamb: no guide can move a wall.
 pub fn source_roots(doc: &Document, source: &LinkSource) -> BTreeSet<EntityId> {
-    let mut roots = BTreeSet::new();
-    let mut ask: Vec<EntityId> = match *source {
+    Makers::of(doc).roots(doc, source_starts(doc, source))
+}
+
+/// What `source` itself names, for [`Makers::roots`] to go on from.
+pub fn source_starts(doc: &Document, source: &LinkSource) -> Vec<EntityId> {
+    match *source {
         LinkSource::Point(id) => vec![id],
         LinkSource::Edge { curve, .. } => vec![curve],
         LinkSource::OffsetVertex { offset, at, .. } => {
@@ -104,21 +113,59 @@ pub fn source_roots(doc: &Document, source: &LinkSource) -> BTreeSet<EntityId> {
             chain.into_iter().flatten().chain([at]).collect()
         }
         LinkSource::Jamb { .. } | LinkSource::Corner(_) => Vec::new(),
-    };
-    while let Some(id) = ask.pop() {
-        if !roots.insert(id) {
-            continue;
-        }
-        ask.extend(doc.get(id).into_iter().flat_map(|e| e.kind.points()));
-        let from = doc
-            .offsets()
-            .filter(|(_, o)| o.made.entities().any(|m| m == id));
-        ask.extend(from.flat_map(|(_, o)| o.source.iter().copied()));
-        // (An array's copy is where its source puts it.)
-        let copied = (doc.arrays()).filter(|(_, a)| a.made.entities().any(|m| m == id));
-        ask.extend(copied.flat_map(|(_, a)| a.source.iter().copied()));
     }
-    roots
+}
+
+/// What offsets, arrays and sweeps made, each with what puts it where it is: an offset's source
+/// chain; an array's source, the points it is tied to and the path it goes along; a sweep's path.
+pub struct Makers {
+    of: HashMap<EntityId, usize>,
+    from: Vec<Vec<EntityId>>,
+}
+
+impl Makers {
+    pub fn of(doc: &Document) -> Self {
+        let mut out = Self {
+            of: HashMap::new(),
+            from: Vec::new(),
+        };
+        let mut add = |made: &mut dyn Iterator<Item = EntityId>, from: Vec<EntityId>| {
+            out.of.extend(made.map(|id| (id, out.from.len())));
+            out.from.push(from);
+        };
+        for (_, o) in doc.offsets() {
+            add(&mut o.made.entities(), o.source.clone());
+        }
+        for (_, a) in doc.arrays() {
+            let from = (a.source.iter().copied())
+                .chain(a.ties.points())
+                .chain(a.layout.path().iter().copied());
+            add(&mut a.made.entities(), from.collect());
+        }
+        for (_, s) in doc.sweeps() {
+            add(&mut s.made.entities(), s.source.clone());
+        }
+        out
+    }
+
+    /// `ids`, their points, and what they are made from, through offsets of offsets, copies of
+    /// offsets and so on.
+    pub fn roots(
+        &self,
+        doc: &Document,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) -> BTreeSet<EntityId> {
+        let mut roots = BTreeSet::new();
+        let mut ask: Vec<EntityId> = ids.into_iter().collect();
+        while let Some(id) = ask.pop() {
+            if roots.insert(id) {
+                ask.extend(doc.get(id).into_iter().flat_map(|e| e.kind.points()));
+                let maker = self.of.get(&id).and_then(|k| self.from.get(*k));
+                ask.extend(maker.into_iter().flatten());
+            }
+        }
+        roots
+    }
 }
 
 /// [`regenerate`] for the links in `ids` only. A guide already in place to the bit isn't
@@ -283,7 +330,7 @@ pub fn source_point(
 }
 
 /// The source to follow point `id` by. None for a point no lasting name gives back: a point
-/// along a fitted offset curve, a handle, an opening's symbol, a guide's end, a block copy's.
+/// along a fitted offset curve, a handle, an opening's symbol, a guide's end, a block copy's, an array's copy's.
 pub fn point_source(doc: &Document, names: &Names, id: EntityId) -> Option<LinkSource> {
     if !doc.get(id)?.kind.is_point() || doc.is_constant(id) || doc.is_block_ref(id) {
         return None;
@@ -358,6 +405,8 @@ pub struct Names {
     curves: HashMap<WallId, Vec<EntityId>>,
     made: HashMap<CornerKey, EntityId>,
     key_of: HashMap<EntityId, CornerKey>,
+    /// What arrays made: no source.
+    copies: HashSet<EntityId>,
 }
 
 /// What a centreline curve is: its wall, its number there, and the points it runs between
@@ -379,7 +428,7 @@ struct Cut {
 
 impl Names {
     pub fn of(doc: &Document) -> Self {
-        let mut out = Self::default();
+        let mut out = Self::without_corners(doc);
         for (w, wall) in doc.walls() {
             for (k, id) in &wall.made.points {
                 out.made.insert(*k, *id);
@@ -413,12 +462,19 @@ impl Names {
         out
     }
 
-    /// The names `sources` need: none unless one is a wall's corner.
+    fn without_corners(doc: &Document) -> Self {
+        Self {
+            copies: doc.arrays().flat_map(|(_, a)| a.made.entities()).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The names `sources` need: corners' only if one is a wall's corner.
     fn for_sources<'a>(doc: &Document, mut sources: impl Iterator<Item = &'a LinkSource>) -> Self {
         if sources.any(|s| matches!(s, LinkSource::Corner(_))) {
             Self::of(doc)
         } else {
-            Self::default()
+            Self::without_corners(doc)
         }
     }
 

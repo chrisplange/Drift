@@ -4,13 +4,14 @@
 use std::collections::BTreeSet;
 
 use drift_core::{
-    DVec2, EntityId, EntityKind, FillId, FillKind, Hatch, Layer, LineKind, LineType, LineWeight,
-    Rgb, SketchText, TextAlign,
+    DVec2, EntityId, EntityKind, FillId, FillKind, Hatch, Layer, LayerId, LineKind, LineType,
+    LineWeight, Rgb, TextId,
 };
 use drift_solver::Param;
 use serde_json::{Value, json};
 
 use super::args::{self, AnyId};
+use super::text;
 use super::{Res, Session};
 use drift_edit::fills::FillStyle;
 use drift_edit::modify::{Area, CuttingSet};
@@ -29,6 +30,41 @@ fn targets(s: &Session, a: &Value) -> Result<Vec<EntityId>, String> {
         return Err(format!("{id} is on a locked layer"));
     }
     Ok(ids)
+}
+
+/// The curves (and lone points) and the texts among `ids`, to transform together.
+fn picked(s: &Session, a: &Value) -> Result<(Vec<EntityId>, Vec<TextId>), String> {
+    let doc = &s.editor.doc;
+    let (mut ids, mut texts) = (Vec::new(), Vec::new());
+    for v in args::array(a, "ids")? {
+        if text::is_id(v) {
+            let t = text::id(doc, v).map_err(|e| format!("`ids`: {e}"))?;
+            if !texts.contains(&t) {
+                texts.push(t);
+            }
+        } else {
+            ids.push(args::entity(doc, v).map_err(|e| format!("`ids`: {e}"))?);
+        }
+    }
+    if ids.is_empty() && texts.is_empty() {
+        return Err("`ids` is empty".into());
+    }
+    if let Some(id) = ids.iter().find(|id| s.editor.is_locked(**id)) {
+        return Err(format!("{id} is on a locked layer"));
+    }
+    text::unlocked(doc, &texts)?;
+    Ok((ids, texts))
+}
+
+/// The middle of the curves and texts: what a turn or a scale is about when no point is given.
+fn middle(s: &Session, ids: &[EntityId], texts: &[TextId]) -> Option<DVec2> {
+    let boxes = [s.editor.bounds_of(ids), text::bounds(s, texts)];
+    let mut all = drift_core::Bounds::EMPTY;
+    for b in boxes.into_iter().flatten() {
+        all.include(b.min);
+        all.include(b.max);
+    }
+    (!all.is_empty()).then(|| all.center())
 }
 
 pub(super) fn move_point(s: &mut Session, a: &Value) -> Res {
@@ -110,14 +146,24 @@ fn copy(s: &mut Session, ids: &[EntityId]) -> Vec<EntityId> {
 
 pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
     let op = args::str_(a, "op")?;
-    let ids = targets(s, a)?;
+    let (ids, texts) = picked(s, a)?;
+    if !texts.is_empty() && op.ends_with("_array") {
+        return Err(
+            "text can't be arrayed: copy it with a move and `copy`: true, once for each place"
+                .into(),
+        );
+    }
     let want_copy = args::opt_bool(a, "copy")?.unwrap_or(false);
-    let ids = if want_copy && matches!(op, "move" | "rotate" | "scale") {
-        copy(s, &ids)
+    let (ids, texts) = if want_copy && matches!(op, "move" | "rotate" | "scale") {
+        let ids = if ids.is_empty() { ids } else { copy(s, &ids) };
+        (ids, text::copies(s, &texts))
     } else {
-        ids
+        (ids, texts)
     };
     let mut result = json!({ "op": op, "ids": ids_json(&ids) });
+    if !texts.is_empty() {
+        result["texts"] = text::ids_json(&texts);
+    }
     // (Copies of an array whose source isn't among them stay: they aren't said to have gone.)
     let left: Vec<EntityId> = (ids.iter().copied())
         .filter(|id| {
@@ -135,37 +181,46 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             json!("an array's copies follow their source: move the source, or use edit_array");
     }
     match op {
-        "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
+        "move" => {
+            let by = args::vec2_at(a, "by")?;
+            if !ids.is_empty() {
+                shift(s, &ids, by)?;
+            }
+            text::place(s, &texts, &text::Motion::Move(by));
+        }
         "rotate" => {
             movable(s, &ids)?;
             let degrees = super::arrays::degrees(&s.editor, a, "angle")?;
-            let ed = &mut s.editor;
             let about = match args::opt_vec2(a, "about")? {
                 Some(p) => p,
-                None => ed.bounds_of(&ids).ok_or("nothing to rotate")?.center(),
+                None => middle(s, &ids, &texts).ok_or("nothing to rotate")?,
             };
-            let points: BTreeSet<EntityId> = ed.doc.defining_points(ids.iter().copied());
-            let arrays = arrays_among(ed, &ids);
-            ed.doc.begin();
-            let (ok, removed) = ed.rotate_geometry(&ids, &points, about, degrees);
-            if !ok {
-                ed.doc.rollback();
-                ed.sync();
-                return Err("its constraints don't allow it to turn".into());
+            if !ids.is_empty() {
+                let ed = &mut s.editor;
+                let points: BTreeSet<EntityId> = ed.doc.defining_points(ids.iter().copied());
+                let arrays = arrays_among(ed, &ids);
+                ed.doc.begin();
+                let (ok, removed) = ed.rotate_geometry(&ids, &points, about, degrees);
+                if !ok {
+                    ed.doc.rollback();
+                    ed.sync();
+                    return Err("its constraints don't allow it to turn".into());
+                }
+                let pivot = about;
+                ed.place_arrays(
+                    &arrays,
+                    drift_edit::arrays::ArrayMotion::Turn { pivot, degrees },
+                );
+                if drift_edit::editor::is_quarter_turn(degrees) {
+                    ed.restore_after_rotation(&removed, degrees);
+                } else if !removed.is_empty() {
+                    result["relations_removed"] = json!(removed.len());
+                }
+                if !ed.commit("Rotate") {
+                    return Err(ed.out.notice.take().unwrap_or("the turn conflicts".into()));
+                }
             }
-            let pivot = about;
-            ed.place_arrays(
-                &arrays,
-                drift_edit::arrays::ArrayMotion::Turn { pivot, degrees },
-            );
-            if drift_edit::editor::is_quarter_turn(degrees) {
-                ed.restore_after_rotation(&removed, degrees);
-            } else if !removed.is_empty() {
-                result["relations_removed"] = json!(removed.len());
-            }
-            if !ed.commit("Rotate") {
-                return Err(ed.out.notice.take().unwrap_or("the turn conflicts".into()));
-            }
+            text::place(s, &texts, &text::Motion::Turn { about, degrees });
         }
         "scale" => {
             movable(s, &ids)?;
@@ -176,33 +231,55 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             if factor.x <= 0.0 || factor.y <= 0.0 {
                 return Err("`factor` must be positive".into());
             }
-            let ed = &mut s.editor;
+            if !texts.is_empty() && factor.x != factor.y {
+                return Err(
+                    "text scales by one factor: its letters can't be stretched (give `factor` \
+                     as a number)"
+                        .into(),
+                );
+            }
             let about = match args::opt_vec2(a, "about")? {
                 Some(p) => p,
-                None => ed.bounds_of(&ids).ok_or("nothing to scale")?.center(),
+                None => middle(s, &ids, &texts).ok_or("nothing to scale")?,
             };
-            let points = ed.doc.defining_points(ids.iter().copied());
-            let arrays = arrays_among(ed, &ids);
-            ed.doc.begin();
-            if !ed.scale_geometry(&ids, &points, about, factor, true, &arrays) {
-                ed.doc.rollback();
-                ed.sync();
-                return Err("its constraints don't allow that size".into());
+            if !ids.is_empty() {
+                let ed = &mut s.editor;
+                let points = ed.doc.defining_points(ids.iter().copied());
+                let arrays = arrays_among(ed, &ids);
+                ed.doc.begin();
+                if !ed.scale_geometry(&ids, &points, about, factor, true, &arrays) {
+                    ed.doc.rollback();
+                    ed.sync();
+                    return Err("its constraints don't allow that size".into());
+                }
+                if !ed.commit("Scale") {
+                    return Err(ed.out.notice.take().unwrap_or("the scale conflicts".into()));
+                }
             }
-            if !ed.commit("Scale") {
-                return Err(ed.out.notice.take().unwrap_or("the scale conflicts".into()));
-            }
+            let factor = factor.x;
+            text::place(s, &texts, &text::Motion::Scale { about, factor });
         }
         "mirror" => {
             let axis = args::entity_at(&s.editor.doc, a, "axis")?;
-            let made = s.editor.mirror(&ids, axis).map_err(|e| e.to_string())?;
+            // (Mirrored text still reads forwards: its middle lands in the mirror image.)
+            let riders = text::riders(s, &texts);
+            let (made, _, (made_texts, _)) = s
+                .editor
+                .mirror_with(&ids, &[], axis, &riders)
+                .map_err(|e| e.to_string())?;
             if !args::opt_bool(a, "keep_original")?.unwrap_or(true) {
                 let ed = &mut s.editor;
                 ed.doc.begin();
                 ed.doc.delete(ids.iter().copied().filter(|id| *id != axis));
+                for t in &texts {
+                    ed.doc.remove_text(*t);
+                }
                 ed.commit("Delete originals");
             }
             result["created"] = ids_json(&made);
+            if !made_texts.is_empty() {
+                result["created_texts"] = text::ids_json(&made_texts);
+            }
         }
         "linear_array" | "circular_array" | "path_array" => {
             let made = super::arrays::make(s, a, op, &ids)?;
@@ -532,6 +609,15 @@ fn layer_props(l: &mut Layer, v: &Value) -> Result<(), String> {
 
 pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
     let ed = &mut s.editor;
+    let as_now = |doc: &drift_core::Document| -> Vec<(LayerId, Layer, bool)> {
+        let current = doc.current_layer();
+        doc.layers()
+            .map(|(id, l)| (id, l.clone(), id == current))
+            .collect()
+    };
+    let before = as_now(&ed.doc);
+    // The layers the call names, whether or not that changes them.
+    let mut named: Vec<LayerId> = Vec::new();
     ed.doc.begin();
     let mut created = Vec::new();
     let result = (|| -> Result<(), String> {
@@ -549,19 +635,71 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
                 let mut l = ed.doc.layer(id).cloned().ok_or("no such layer")?;
                 layer_props(&mut l, v)?;
                 ed.doc.set_layer(id, l);
+                named.push(id);
             }
         }
         if let Some(assign) = a.get("assign") {
             let id = args::layer(&ed.doc, assign.get("layer").ok_or("assign needs `layer`")?)?;
             // A curve takes its points with it, a shape whose whole outline is named its
-            // fill (#266).
-            let what = drift_edit::editor::LayerMove {
-                entities: args::entities_at(&ed.doc, assign, "ids")?
-                    .into_iter()
-                    .collect(),
-                ..Default::default()
-            };
+            // fill (#266); a wall named by its id goes whole.
+            let mut what = drift_edit::editor::LayerMove::default();
+            for v in args::array(assign, "ids")? {
+                match args::any_id(&ed.doc, v).map_err(|e| format!("`ids`: {e}"))? {
+                    AnyId::Entity(e) => {
+                        what.entities.insert(e);
+                    }
+                    AnyId::Wall(w) => what.entities.extend(ed.wall_curves(w)),
+                    AnyId::Text(t) => {
+                        what.texts.insert(t);
+                    }
+                    AnyId::Fill(f) => {
+                        what.fills.insert(f);
+                    }
+                    AnyId::Instance(i) => {
+                        what.instances.insert(i);
+                    }
+                    AnyId::Constraint(_) | AnyId::Opening(_) => {
+                        return Err(format!(
+                            "`ids`: {v} isn't on a layer of its own (curves, texts, fills, \
+                             block copies and walls are)"
+                        ));
+                    }
+                }
+            }
             ed.put_on_layer(id, &what).map_err(|e| e.to_string())?;
+            named.push(id);
+        }
+        if let Some(Value::Array(list)) = a.get("reorder") {
+            for v in list {
+                let id = args::layer(&ed.doc, v.get("layer").ok_or("reorder needs `layer`")?)?;
+                let others: Vec<LayerId> = (ed.doc.layers().map(|(l, _)| l))
+                    .filter(|l| *l != id)
+                    .collect();
+                let place = |key: &str| -> Result<Option<usize>, String> {
+                    let Some(other) = v.get(key).filter(|o| !o.is_null()) else {
+                        return Ok(None);
+                    };
+                    let other = args::layer(&ed.doc, other)?;
+                    match others.iter().position(|l| *l == other) {
+                        Some(k) => Ok(Some(k)),
+                        None => Err(format!("`{key}`: a layer isn't above or below itself")),
+                    }
+                };
+                let index = match (place("above")?, place("below")?, args::opt_str(v, "to")?) {
+                    (Some(k), None, None) => k + 1,
+                    (None, Some(k), None) => k,
+                    (None, None, Some("top")) => others.len(),
+                    (None, None, Some("bottom")) => 0,
+                    _ => {
+                        return Err(
+                            "reorder needs one of `above` (a layer), `below` (a layer) or `to` \
+                             (top or bottom)"
+                                .into(),
+                        );
+                    }
+                };
+                ed.doc.reorder_layer(id, index);
+            }
         }
         if let Some(Value::Array(list)) = a.get("delete") {
             for v in list {
@@ -572,6 +710,7 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
         if let Some(v) = a.get("current") {
             let id = args::layer(&ed.doc, v)?;
             ed.doc.set_current_layer(id).map_err(|e| e.to_string())?;
+            named.push(id);
         }
         Ok(())
     })();
@@ -580,14 +719,30 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
         return Err(e);
     }
     ed.commit("Layers");
+    // The layers the call changed or named; all of them, in draw order, when it changed that
+    // order, asks for them, or changes nothing.
     let doc = &ed.doc;
-    let list: Vec<Value> = doc
-        .layers()
-        .map(|(id, l)| json!({ "id": id.to_string(), "name": l.name, "current": id == doc.current_layer() }))
+    let given = |key: &str| a.get(key).is_some_and(|v| !v.is_null());
+    let changes = ["create", "update", "delete", "assign", "current"]
+        .iter()
+        .any(|k| given(k));
+    let all = !changes || given("reorder") || args::opt_bool(a, "all")?.unwrap_or(false);
+    let list = as_now(doc);
+    let total = list.len();
+    let list: Vec<Value> = (list.into_iter())
+        .filter(|l| all || named.contains(&l.0) || !before.contains(l))
+        .map(|(id, l, current)| json!({ "id": id.to_string(), "name": l.name, "current": current }))
         .collect();
-    Ok(
-        json!({ "created": created.iter().map(|l| l.to_string()).collect::<Vec<_>>(), "layers": list }),
-    )
+    let others = total - list.len();
+    let mut out = json!({
+        "created": created.iter().map(|l| l.to_string()).collect::<Vec<_>>(),
+        "layers": list,
+        "order": "bottom to top: a layer is drawn over those before it",
+    });
+    if others > 0 {
+        out["unchanged"] = json!(others);
+    }
+    Ok(out)
 }
 
 /// A fill's style from `kind`, `pattern`, `scale`, `angle`, `color` and `opacity`.
@@ -620,7 +775,8 @@ pub(super) fn fill_style(s: &mut Session, a: &Value) -> Result<FillStyle, String
     Ok(FillStyle {
         kind,
         color,
-        opacity: args::opt_f64(a, "opacity")?.unwrap_or(0.35).clamp(0.0, 1.0),
+        // (Opaque, as a fill made in Drift is.)
+        opacity: args::opt_f64(a, "opacity")?.unwrap_or(1.0).clamp(0.0, 1.0),
         weight: None,
     })
 }
@@ -634,7 +790,15 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     let before: Vec<FillId> = ed.doc.fills().map(|(id, _)| id).collect();
     let result = ed.add_fill_at(at);
     ed.prefs.fill_style = style;
-    let id = result?;
+    let id = result.map_err(|e| match ed.doc.rules().regions_by_layer {
+        // (By then the area may well be closed, only not by one layer's curves.)
+        true => format!(
+            "{e}. This drawing finds closed areas among each layer's curves on their own, so an \
+             outline split between layers closes nothing: set_rules with `areas_by_layer`: false \
+             finds them among every layer's together"
+        ),
+        false => e,
+    })?;
     // An area that is already filled isn't filled twice: its fill takes the new style.
     let restyled = before.contains(&id);
     if let Some(l) = layer
@@ -646,6 +810,22 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     let regions = ed.regions();
     let area = drift_geom::regions::region_at(&regions, at).map(|r| r.area);
     let mut out = json!({ "id": id.to_string(), "area_mm2": area.map(args::num) });
+    // An edge on a hidden layer is an edge all the same: say so, and what stops it.
+    let doc = &ed.doc;
+    let mut unseen: Vec<String> = (doc.fill(id).into_iter())
+        .flat_map(|f| f.boundary.iter())
+        .filter_map(|e| doc.get(*e))
+        .filter_map(|e| doc.layer(e.layer).filter(|l| !l.visible))
+        .map(|l| l.name.clone())
+        .collect();
+    unseen.sort();
+    unseen.dedup();
+    if !unseen.is_empty() && !doc.rules().regions_by_layer {
+        out["bounded_by_hidden"] = json!({
+            "layers": unseen,
+            "note": "curves on a hidden layer are among this area's edges: closed areas are found among the curves of every layer, seen or not, so they cut it up. set_rules with `areas_by_layer`: true finds each layer's areas on their own",
+        });
+    }
     if restyled {
         out["restyled"] = json!(true);
         out["note"] = json!(format!(
@@ -700,26 +880,33 @@ pub(super) fn set_scale(s: &mut Session, a: &Value) -> Res {
     )
 }
 
-pub(super) fn add_text(s: &mut Session, a: &Value) -> Res {
-    let text = args::str_(a, "text")?;
-    let at = args::vec2_at(a, "at")?;
-    let height = args::opt_f64(a, "height")?.unwrap_or_else(|| {
-        // Readable when printed: the drafting text height on paper, at the drawing's scale.
-        s.editor.doc.draft_style().text_world_height()
-    });
-    let mut t = SketchText::new(text, at, height);
-    t.angle = args::opt_f64(a, "angle")?.unwrap_or(0.0);
-    t.align = match args::opt_str(a, "align")?.unwrap_or("left") {
-        "left" => TextAlign::Left,
-        "center" | "centre" => TextAlign::Center,
-        "right" => TextAlign::Right,
-        other => return Err(format!("unknown align `{other}`")),
-    };
-    let layer = args::opt_layer(&s.editor.doc, a, "layer")?;
-    let ed = &mut s.editor;
-    let id = ed.add_text(t);
-    if let Some(l) = layer {
-        ed.update_text(id, |t| t.layer = l);
+/// The drawing's rules for closed areas and fills, as the tools name them.
+pub(super) fn rules_json(r: drift_core::DrawingRules) -> Value {
+    json!({
+        "areas_by_layer": r.regions_by_layer,
+        "fills_cover": r.stacked_fills,
+        "follow_divided_fills": r.follow_divided_fills,
+    })
+}
+
+/// Change the drawing's rules for closed areas and fills (Drawing settings in Drift).
+pub(super) fn set_rules(s: &mut Session, a: &Value) -> Res {
+    let by_layer = args::opt_bool(a, "areas_by_layer")?;
+    let cover = args::opt_bool(a, "fills_cover")?;
+    let follow = args::opt_bool(a, "follow_divided_fills")?;
+    if by_layer.is_none() && cover.is_none() && follow.is_none() {
+        return Err(
+            "nothing to change: give `areas_by_layer`, `fills_cover` or `follow_divided_fills`"
+                .into(),
+        );
     }
-    Ok(json!({ "id": id.to_string(), "height": args::num(height) }))
+    let ed = &mut s.editor;
+    ed.change_rules(|r| {
+        r.regions_by_layer = by_layer.unwrap_or(r.regions_by_layer);
+        r.stacked_fills = cover.unwrap_or(r.stacked_fills);
+        r.follow_divided_fills = follow.unwrap_or(r.follow_divided_fills);
+    });
+    // (The fills follow the areas as they are found now.)
+    ed.settle_areas();
+    Ok(json!({ "rules": rules_json(ed.doc.rules()) }))
 }

@@ -1122,3 +1122,39 @@ fn legends_say_the_same_of_each_type() {
     ed.undo();
     assert_eq!(written(&ed), was);
 }
+
+#[test]
+fn a_sweep_stays_of_its_type_by_name() {
+    let (mut ed, block, copies) = with_copies();
+    // (A type a copy shows keeps its number: only the sweep is of this one.)
+    ed.doc.remove_instance(copies[1]);
+    let long = ed.doc.block(block).unwrap().type_named("Long").unwrap();
+    // The file has another type under the number that one has here, and it under a new one.
+    let file = revised(&ed, block, |there, id| {
+        let mut b = there.doc.block(id).unwrap().clone();
+        let set = b.sets.remove(&long).unwrap();
+        let other = drift_core::blocks::ValueSet {
+            name: "Longest".into(),
+            ..set.clone()
+        };
+        b.sets.insert(long, other);
+        b.sets.insert(b.free_set_id(), set);
+        there.doc.set_block(id, b);
+    });
+    let [a, b] = [v(0.0, 9000.0), v(900.0, 9000.0)].map(|p| ed.doc.add_point(p));
+    let path = ed.doc.add_line(a, b).unwrap();
+    let mut sweep = drift_core::Sweep::new(vec![path], drift_core::Side::Left, block);
+    sweep.set = long;
+    let id = ed.doc.add_sweep(sweep).unwrap();
+    let which = file.version_of(ed.doc.block(block).unwrap());
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[which], None)
+        .unwrap();
+    assert!(ed.replace_block_from_file(&plan).unwrap());
+    let b = ed.doc.block(block).unwrap();
+    assert!(b.type_named("Longest").is_some());
+    let set = ed.doc.sweep(id).unwrap().set;
+    assert_eq!(b.sets[&set].name, "Long");
+    ed.undo();
+    assert_eq!(ed.doc.sweep(id).unwrap().set, long);
+}

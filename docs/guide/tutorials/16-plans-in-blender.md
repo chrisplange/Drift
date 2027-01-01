@@ -224,12 +224,14 @@ sections and elevations from it.
 
 1. Put what you built round the plan in the **Plan** collection, or in a collection of its own.
 2. Select anything of the plan. In the **Drift** tab, under **Send Model to Drift**, if you made a
-   collection of its own, choose it in **With**.
+   collection of its own, choose it in **With**. (With a camera selected the panel is there too, with
+   each plan of the scene to tick.)
 3. Tick **Send Model to Drift** (the box in that panel's header), and save the .blend.
 
 A plan you opened with **Open in Blender** needs no tick where Drift draws views from the model (the
 preference [below](#back-in-drift-sections-and-elevations)) and the drawing has a section or an elevation
-mark: it is sent by itself, until you tick or untick the box, which then stays as you set it.
+mark, or a camera is [sent as a view](#cameras-as-views): it is sent by itself, until you tick or untick
+the box, which then stays as you set it.
 
 From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
 without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
@@ -290,6 +292,64 @@ goes on to ask for that model's file.)
 - The sections and elevations aren't sent to Blender with the plan. Nor is anything you draw inside such a
   view on the model's layers.
 
+### What you built, in the plan
+
+A section or an elevation never shows what you added in Blender where you most expect it: in the plan. So
+with them Drift draws it there: everything in the model that isn't the plan's own (its walls, doors,
+floors and block copies have their lines already), from above, where the model has it, at full size, on
+the layer **Model edges**. A table you put in the kitchen is a rectangle in the kitchen.
+
+- It comes with **Update views**, in the same step, and is offered even where the drawing has no mark.
+- Moved in Blender, it moves in the drawing at the next update. Dimensions on it stay on what is still
+  there, as on any view of a model.
+- It is the outline of what is seen from above, with nothing hidden drawn: not a symbol, and not solved.
+- A model sent by an add-on from before this doesn't say which objects are the plan's own, so nothing is
+  drawn over the plan from it: update the add-on (**Open in Blender** does).
+
+### Cameras as views
+
+An orthographic camera in Blender can be a view in Drift: an elevation from just where you want it, an
+axonometric, a look down at one room.
+
+1. Select the camera. In **Properties → Object → Drift**, tick **Send as a View**. (A perspective camera
+   has no such tick: set its **Type** to **Orthographic** there.)
+2. Save, or click **Send Now** under **Send Model to Drift**. In Drift, click **Update views**. The
+   drawing needs no mark for this.
+
+Each such camera gets a view to the right of the drawing, called as the camera is, with a view round it to
+put on a sheet. It shows what is in the camera's frame, from where the camera looks: a line that goes on
+past the frame ends at it, and a circle it cuts is an arc. Turn the camera in Blender, move it, or change
+its **Orthographic Scale**, and the same view shows that at the next update; rename it and Drift draws a new view, and leaves the old
+one as it was. A copy of the camera is ticked too, so it gets a view of its own. Delete the camera and its view stays.
+
+**To have the view move as you move the camera,** tick **Update the views from Blender by itself** in Drift
+(under the same preference as above). While you drag, turn or resize a camera, Drift draws its view again,
+without the .blend being saved. All of one such move is one undo step in Drift. A view waits, and Drift says so, where a dimension on it
+would read something else, or you changed its lines by hand: **File → Update 3D views…** draws it all the
+same. After an undo in Drift, views stay as they are until you change something in the drawing. The rest of the model still
+goes when you save. A big model is drawn less often, so that Drift stays usable. (Not for a scene without a
+plan, below: that waits for the next save.) The camera's properties say whether its view follows it, and what
+it waits for if it doesn't.
+
+**Limit What Is Sent**, the tick beside it, is apart from that: only the objects that reach into that
+camera's frame, between its clip start and end, go into the model at all, each of them whole. Use it to
+keep a big site out of the sections of one house. With several such cameras, what any of them sees goes. Moved, such a camera lets through what it did until the
+model is sent again.
+
+- The frame is the camera's, as the render's shape has it: change the scene's resolution and it is another
+  shape. For a frame that stays, tick **Own Frame** and set its **Width** and **Height**. It is shown in
+  orange in the 3D view, and your renders are as before. The camera's **Orthographic Scale** doesn't change
+  it either.
+- To fit that frame to the model, select the camera and drag a side or a corner of the frame by its handle:
+  it snaps to the nearest corner to the pointer, also of something behind, and the opposite side stays. Hold
+  **Ctrl** to drag it freely; **Esc** puts it back. Looking through the camera (Numpad 0) is the easiest way
+  to do it. Or select some objects and then the camera, and click **Fit Frame to Selected**.
+- Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
+  far. To see less of that, limit what is sent.
+- A camera that has nothing of the model in its frame draws nothing, and Drift says so. One that had a
+  view keeps it as it was.
+- Hidden lines aren't drawn in these views.
+
 ## 8. Any Blender scene, without a plan
 
 A .blend that has nothing of Drift's in it can be sent too: a piece of furniture, a building modelled in
@@ -313,6 +373,9 @@ and keeps your dimensions and notes on what is still there. **File → Update 3D
   whole path: move the drawing and the model together and they are still found. So save the drawing, and
   keep the two on one disk. A file Drift can't find that way after a restart is asked for once, as before.
 - **What goes** is what is rendered, as for a plan's model: see [above](#send-the-model-from-blender).
+- **[Cameras](#cameras-as-views)** work here too: each one ticked **Send as a View** is drawn beside the
+  views you chose, and again with each update; **Limit What Is Sent** keeps the rest of the scene out.
+  Nothing is drawn over a plan from a scene: it is in no drawing's coordinates.
 - A .blend named as a linked drawing beside it (`Plan.blend` and `Plan.drift`) would write over that plan's
   own model: it is refused, and says to send the plan's instead.
 - Drift never draws these views again by itself: you ask for the update.

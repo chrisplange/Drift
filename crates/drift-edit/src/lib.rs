@@ -37,6 +37,7 @@ mod block_dims;
 pub mod block_files;
 pub mod blocks;
 pub mod build;
+pub mod categories;
 pub mod checker;
 pub mod clipboard;
 pub mod combine;
@@ -79,6 +80,9 @@ pub mod model_marks;
 mod model_marks_tests;
 #[cfg(test)]
 mod model_section_tests;
+pub mod model_sights;
+#[cfg(test)]
+mod model_sights_tests;
 pub mod model_views;
 #[cfg(test)]
 mod model_views_tests;
@@ -88,6 +92,7 @@ pub mod objects;
 pub mod offsets;
 #[cfg(test)]
 mod offsets_tests;
+pub mod on_fill;
 pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
@@ -100,6 +105,7 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod picks_at;
 pub mod point_angles;
 pub mod prefs;
 pub mod rooms;
@@ -109,6 +115,7 @@ pub mod sheet_copies;
 pub mod sheet_leaders;
 pub mod simplify;
 pub mod stack;
+pub mod sweeps;
 pub mod symmetry;
 pub mod tags;
 pub mod temp_dims;
@@ -123,6 +130,7 @@ mod tips;
 pub mod tools;
 pub mod trace;
 pub mod transform;
+pub mod trim_profiles;
 pub mod underlays;
 pub mod view_things;
 pub mod view_turn;

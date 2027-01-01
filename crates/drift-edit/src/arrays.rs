@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use drift_core::{
     Array, ArrayBase, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayMade, DVec2, Document,
-    EntityId, InstanceId, Kind, Sizing, Steps,
+    EntityId, InstanceId, Kind, Shape, Sizing, Steps, tolerance,
 };
 
 use crate::editor::{EditError, Editor};
@@ -165,12 +165,6 @@ impl Editor {
         }
     }
 
-    /// Whether `id` only follows something else, an offset's source or an array's: what a trim
-    /// or an extend meets there isn't joined to it, nor held on it.
-    pub(crate) fn only_follows(&self, id: EntityId) -> bool {
-        self.offset_of(id).is_some() || self.array_of(id).is_some()
-    }
-
     /// Why shapes made of `ids` can't be used up (combined, made a block): an array follows
     /// one, or made one.
     pub(crate) fn array_in_the_way(
@@ -273,6 +267,9 @@ impl Editor {
             .arrays_touched_in_transaction()
             .into_iter()
             .collect();
+        let trim: HashSet<EntityId> = (self.doc.sweeps_touched_in_transaction().into_iter())
+            .flat_map(|s| self.sweep_curves(s))
+            .collect();
         let (copies, fills) = self.doc.copies_and_fills_touched_in_transaction();
         let hit = |id: &EntityId| {
             touched.contains(id)
@@ -294,7 +291,7 @@ impl Editor {
             let sized = !a.blocks.is_empty() && self.array_is_off(a);
             let source = sized
                 || records.contains(&id)
-                || a.source.iter().any(hit)
+                || a.source.iter().any(|c| trim.contains(c) || hit(c))
                 || a.layout.path().iter().any(hit)
                 || a.ties.points().any(|p| touched.contains(&p))
                 || a.blocks.iter().any(|i| copies.contains(i))
@@ -388,7 +385,7 @@ impl Editor {
     /// An edit that cut or rounded curves of an array's source gives it the curves that took
     /// their place: those made in the open transaction that join what is left of them (a
     /// fillet's arc, a split line's other half). A curve merely drawn from the source isn't
-    /// one. An offset in the source gives all its pieces.
+    /// one. An offset or a sweep in the source gives all its pieces.
     fn adopt_pieces(&mut self, id: ArrayId, touched: &HashSet<EntityId>) {
         let Some(a) = self.doc.array(id) else {
             return;
@@ -411,6 +408,13 @@ impl Editor {
                 if !source.contains(&c) {
                     source.push(c);
                 }
+            }
+        }
+        // (Likewise a sweep: a line put into its profile is copied too.)
+        let sweeps: BTreeSet<_> = source.iter().filter_map(|c| owners.sweep(*c)).collect();
+        for c in sweeps.into_iter().flat_map(|s| self.sweep_curves(s)) {
+            if !source.contains(&c) {
+                source.push(c);
             }
         }
         let taken = self.taken_over(&a.source, source, touched);
@@ -500,7 +504,8 @@ impl Editor {
     }
 
     /// `all`, with the curves that took the place of those of `of` that the open transaction
-    /// cut or rounded (see [`adopt_pieces`](Self::adopt_pieces)).
+    /// cut or rounded (see [`adopt_pieces`](Self::adopt_pieces)). A piece of some other curve
+    /// isn't one, whatever points they share.
     fn taken_over(
         &self,
         of: &[EntityId],
@@ -514,6 +519,7 @@ impl Editor {
         let mut known: HashSet<EntityId> = HashSet::new();
         let mut lost: HashSet<EntityId> = HashSet::new();
         let mut centers: HashSet<EntityId> = HashSet::new();
+        let mut own: Vec<Shape> = Vec::new();
         for c in of.iter().filter(|c| touched.contains(c)) {
             let was = self.doc.entity_before_transaction(*c).map(|e| e.kind);
             let now = self.doc.get(*c).map(|e| e.kind);
@@ -525,6 +531,7 @@ impl Editor {
             lost.extend(ends.filter(|p| !kept.contains(p)));
             known.extend(kept);
             centers.extend(center(&was));
+            own.extend(self.doc.shape_before_transaction(*c));
         }
         if !(known.is_empty() && lost.is_empty() && centers.is_empty()) {
             let alive = source.iter().filter_map(|c| self.doc.get(*c));
@@ -538,6 +545,13 @@ impl Editor {
                 .filter(|c| !source.contains(c) && !self.is_made(*c))
                 .filter_map(|c| Some((c, self.doc.get(c)?.kind)))
                 .collect();
+            // The other curves the edit was on, as they were. (Not only those cut: dividing
+            // keeps a side two areas share for one of them, and makes it again for the other.)
+            let others: Vec<Shape> = (touched.iter())
+                .filter(|c| !source.contains(c))
+                .filter_map(|c| self.doc.shape_before_transaction(*c))
+                .filter(|s| !matches!(s, Shape::Point(_)))
+                .collect();
             while let Some(at) = fresh.iter().position(|(_, k)| {
                 let ends = k.ends();
                 center(k).is_some_and(|c| centers.contains(&c))
@@ -546,6 +560,9 @@ impl Editor {
                     })
             }) {
                 let (c, k) = fresh.swap_remove(at);
+                if (self.doc.shape(c)).is_some_and(|s| is_piece_of_others(&s, &own, &others)) {
+                    continue;
+                }
                 known.extend(k.ends().into_iter().flatten());
                 source.push(c);
             }
@@ -764,14 +781,15 @@ impl Editor {
         self.follow_arrays_live();
     }
 
-    /// Make the arrays again in a drag that has moved or sized their source another way than
+    /// Make the arrays and sweeps again in a drag that has moved or sized their source another way than
     /// [`drag`](Self::drag) does, and tell the index.
     pub(crate) fn follow_arrays_live(&mut self) {
-        if !self.doc.has_arrays() {
+        if !self.doc.has_arrays() && !self.doc.has_sweeps() {
             return;
         }
         let before = self.doc.revision();
         self.follow_arrays();
+        self.follow_sweeps();
         if self.doc.revision() != before {
             self.index
                 .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
@@ -1619,6 +1637,24 @@ fn center(k: &drift_core::EntityKind) -> Option<EntityId> {
         | K::EllipseArc { center, .. } => Some(*center),
         _ => None,
     }
+}
+
+/// Whether `curve` is a piece of `others`, as they were before the edit: all of it runs along
+/// them, and none of it along `own`. (Two shapes' sides that ran on into one are partly on
+/// each: `own`'s. What is on neither is new: a rounded corner's arc, a chamfer's cut.)
+fn is_piece_of_others(curve: &Shape, own: &[Shape], others: &[Shape]) -> bool {
+    let b = curve.bounds();
+    let extent = b.min.abs().max(b.max.abs()).max_element();
+    let near = tolerance::NEAR * tolerance::scale(extent);
+    let parts: Vec<&Shape> = own.iter().chain(others).collect();
+    let stretches = crate::combine::stretches(curve, &parts, near);
+    !stretches.is_empty()
+        && stretches.iter().all(|[from, to]| {
+            // (Two places, not evenly spaced: one that only crosses it isn't at both.)
+            let at = [0.35, 0.6].map(|f| curve.point_at(from + (to - from) * f));
+            let along = |s: &Shape| (at.iter()).all(|p| drift_geom::distance(s, *p) <= near);
+            others.iter().any(along) && !own.iter().any(along)
+        })
 }
 
 /// Whether an array can be made as it is set.

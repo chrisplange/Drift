@@ -46,6 +46,8 @@ pub(crate) struct ModelUpdate {
     pub file: ModelFile,
     path: Option<FilePath>,
     model: Model,
+    /// What else the add-on for Blender says of it: the cameras sent as views.
+    extras: drift_io::model::Extras,
     /// Which of the drawing's models it is, and the file's unit.
     pub which: ModelId,
     pub unit_mm: f64,
@@ -86,7 +88,9 @@ impl DriftApp {
     fn drawn_models(&self) -> Vec<(ModelId, String)> {
         let doc = &self.drawing.editor.doc;
         // (Those at the drawing's marks follow the file beside it: see `model_follow`.)
-        let own = doc.models().filter(|(_, m)| !m.at_marks());
+        // (What a camera sees, and what is over the plan, are drawn again with these.)
+        let own =
+            (doc.models()).filter(|(_, m)| !m.at_marks() && m.camera.is_empty() && !m.in_place);
         let drawn = own.filter(|(id, _)| doc.model_is_drawn(*id));
         drawn.map(|(id, m)| (id, m.file.clone())).collect()
     }
@@ -158,6 +162,7 @@ impl DriftApp {
             file,
             path,
             model,
+            extras: drift_io::model::Extras::said(contents),
             which,
             unit_mm: self.unit_of(which),
             plan: None,
@@ -286,7 +291,14 @@ impl DriftApp {
         match done {
             Ok(report) => {
                 self.model_paths.keep(&ask.file, ask.path);
+                let ed = &mut self.drawing.editor;
+                let before = ed.history.undo_depth();
+                let sighted = reading(|| Ok(ed.update_sights(&ask.model, &ask.file, &ask.extras)));
+                if ed.history.undo_depth() > before {
+                    ed.history.squash_last(2, "Update 3D views");
+                }
                 let mut said = format!("Updated the views from {name}: {}", counts(&report));
+                said.push_str(&super::model_ui::sights_said(&sighted.unwrap_or_default()));
                 if !report.lost.is_empty() {
                     let lost = report.lost.len();
                     said.push_str(&format!(". {lost} on them couldn't be kept"));

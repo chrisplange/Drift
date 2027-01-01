@@ -90,6 +90,19 @@ impl Editor {
         }
     }
 
+    /// The closed areas among every layer's curves together, whatever the drawing's rule (in
+    /// the group or block open for editing, among its own), with the entity of each curve
+    /// index in their loops. Found each time it is asked: for saying why there is no area.
+    pub(crate) fn areas_of_all_layers(&self) -> (Vec<Region>, Vec<EntityId>) {
+        let mut input = self.areas_input(&self.regions_key());
+        input.by_layer = false;
+        if let Some(scope) = self.edit_scope() {
+            input.curves.retain(|(id, ..)| scope.contains(id));
+        }
+        let (ids, regions) = input.find(&[]);
+        (regions, ids)
+    }
+
     /// With `DRIFT_CHECK_REGIONS` set (a debugging aid), the analysis as kept (cluster by
     /// cluster) is checked against the drawing analysed afresh, and any difference panics;
     /// so are the areas, each time they are found (remembered, from a thread, with

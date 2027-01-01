@@ -113,6 +113,10 @@ whether it connected.
 
 What happens then:
 
+- **AI Assist** in the Simplify and Reduce to outline panels hands a clean-up you aren't happy
+  with to the assistant. Drift keeps what was tried and gives it to the assistant with its next
+  call; you paste the few words Drift copies into the assistant's chat and say what you want
+  different. Nothing reaches the assistant until you do.
 - Each change appears in the window as it is made. What the assistant just drew is
   selected, so you can see it.
 - Every change is one undo step, listed as "Assistant: add dimensions" and so on, mixed in
@@ -142,16 +146,20 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 
 | Tools | For |
 |---|---|
-| `new_drawing`, `open_drawing`, `save_drawing`, `drawing_info` | Files and an overview: units, scale, layers, variables, degrees of freedom. |
+| `new_drawing`, `open_drawing`, `save_drawing`, `drawing_info` | Files and an overview: units, scale, layers, variables, how many notes there are and where, degrees of freedom. |
 | `set_scale` | The scale dimensions and new text are sized for, such as `"1:50"` or `"1/4\" = 1'-0\""`. |
 | `list_entities`, `list_constraints`, `measure` | Reading the drawing: ids, coordinates, lengths, relations, dimensions, and where each block copy is. |
 | `add_geometry` | Points, lines, polylines, rectangles, regular polygons, circles, arcs, ellipses and Bézier curves. Shapes that share a point are joined. |
 | `add_relations` | Horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, coradial, collinear, coincident, symmetric, midpoint, point on curve and fix. |
-| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. An angle is between two lines, or about a point. `hidden` keeps one from being drawn; it still drives. |
+| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. An angle is between two lines, or about a point. `hidden` keeps one from being drawn; it still drives. One that every view cuts off at its crop says which views, and the region each would need. |
 | `add_walls`, `set_walls`, `add_openings` | [Walls](../tutorials/14-walls.md) with their joins, fills and heights, and the doors, windows and openings in them. Drift scripts use these for `room`, `wall`, `door` and `window`. |
 | `edit_array` | Changes an array made by `transform`, a script or in Drift: its count, spacing, length, direction, rows, center, angle or path; leaves copies out or puts them back; detaches it. |
 | `move_point`, `transform`, `offset`, `trim_extend_split`, `fillet_chamfer`, `delete`, `set_construction` | Editing: move, rotate, scale, mirror; arrays that follow their original, in rows, grids, rings and along a path (or `plain` copies); offsets that follow their source; trim (also one shape by another), extend, split; fillets and chamfers, on several corners at once. |
-| `layers`, `add_fill`, `add_text` | Layers, solid fills and hatches, and text. |
+| `layers`, `add_fill` | Layers and what is on them: curves, texts, fills, block copies and walls go onto a layer by id, and `reorder` puts a layer above or below another in the draw order. Solid fills and hatches. |
+| `add_text`, `edit_text`, `list_texts` | Text: its words, font (`sans`, `mono` or a family in the drawing or on the computer; one that isn't there is refused), bold, italic, height, angle, alignment, line spacing and layer. `edit_text` changes only what it is given, on several texts at once. `list_texts` gives each text's place and the box its letters take up. `transform` moves, turns, scales and mirrors texts by their ids. |
+| `notes` | Notes with leaders, sized on paper: in the model, where a leader to a point or curve follows it, or on a sheet, through a view or to the paper. They are listed with the box their text takes up, those you added yourself too, by sheet or by view. `align` puts several in one column, evenly spaced, and a note whose text changes keeps the edge it is lined up by. |
+| `annotations` | The other drafting annotations: centre marks and centre lines, hole and chamfer callouts, ordinate dimensions, section and elevation marks (one linked to a view says what its flag reads, such as `2 / A-103`), grid lines, and level, coordinate and slope markers. |
+| `views`, `sheets`, `sheet_dimensions` | Views of the model and the sheets that print: make a named view of a region at a scale and put it on a sheet in the same step, beside another with their floor lines and titles both in line; say what it shows, and leave single dimensions, texts or curves out of that view alone; place views on a sheet, move them and line them up by their frames or by a point of the model; add a sheet's own dimensions and move their lines. `render` with `sheet` returns a picture of the sheet as it prints. |
 | `blocks` | [Blocks](../tutorials/07-blocks.md): make one from curves, place copies, explode a copy, and turn a group into a block or a copy into a group. See [Blocks](#blocks) below. |
 | `library` | What the built-in block library has, with sizes, to furnish a plan. `blocks` and Drift scripts place its pieces by name, and warn about one that overlaps another, goes into a wall or blocks a door. |
 | `import_file` | DWG, DXF, SVG, PDF or Illustrator, as geometry or as an underlay to trace, at a scale such as `"1:50"`. A DWG or DXF that says no unit is read in `unit` if given, or in inches if the file is set up for imperial drawing; the result says which and how big it came in. |
@@ -159,7 +167,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `render`, `analyze` | Checking: a picture of the drawing, and its degrees of freedom, conflicts, open ends and closed areas. |
 | `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, with the sheets as layouts if asked (not R12), or a PNG. |
 | `run_script` | A [Drift script](script.md): rooms, walls, doors, grids, arrays, relations and dimensions written by name, in one call. |
-| `undo`, `redo`, `batch` | Every change the assistant makes is one undo step, and all or nothing: a call that fails changes nothing. `batch` makes several calls one step. |
+| `undo`, `redo`, `batch` | Every change the assistant makes is one undo step, and all or nothing: a call that fails changes nothing. `batch` makes several calls one step, a Drift script among them if need be. |
 | `drift_link` | Which drawing the tools work on: the one in front in Drift, or the server's own. |
 
 The renders mark up the drawing for the assistant. Curves are coloured by how well they are

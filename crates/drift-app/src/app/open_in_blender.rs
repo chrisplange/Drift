@@ -44,6 +44,7 @@ const ADDON: &[(&str, &str)] = addon![
     "convert.py",
     "curves.py",
     "fittings.py",
+    "frames.py",
     "materials.py",
     "model.py",
     "obj.py",

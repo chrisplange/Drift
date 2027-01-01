@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod ai;
 mod ai_groups;
+pub mod ai_swatches;
 mod ai_text;
 pub mod blender_link;
 mod blocks;
@@ -100,6 +101,7 @@ mod offsets;
 mod style;
 pub mod svg;
 pub mod svg_import;
+mod sweeps;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -248,7 +250,11 @@ pub const EXTENSION: &str = "drift";
 /// 54.25 where views of 3D models came from (`models`);
 /// 54.26 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`;
 /// 54.27 whether driven dimensions are in brackets (`brackets` in `drafting`);
-/// 54.28 where a 3D model's file was from the drawing (`relative` on a model).
+/// 54.28 where a 3D model's file was from the drawing (`relative` on a model);
+/// 54.29 the drawing's `categories`, a block's `category`, and how high a category, a block
+/// and a block's type are (`bottom` and `height`);
+/// 54.30 a view of a model as one of its file's cameras, or over the plan (`camera`, `in_place`);
+/// 54.31 profiles run along paths (`sweeps`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1218,6 +1224,9 @@ struct FileRecord {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's categories, in the order of its list (54.29).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<blocks::CategoryRecord>,
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
@@ -1295,6 +1304,9 @@ struct FileRecord {
     /// v54.5).
     #[serde(default)]
     arrays: Vec<arrays::ArrayRecord>,
+    /// Profiles run along paths and what they made (an addition at 54: fixture v54.31).
+    #[serde(default)]
+    sweeps: Vec<sweeps::SweepRecord>,
     /// Drawings made against another part of the drawing, and what in them follows it (v54).
     #[serde(default)]
     linked_views: Vec<links::LinkedViewRecord>,
@@ -1654,6 +1666,9 @@ struct FileOut<'a> {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's categories, in the order of its list (54.29).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<blocks::CategoryRecord>,
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
@@ -1703,6 +1718,8 @@ struct FileOut<'a> {
     offsets: Vec<offsets::OffsetRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     arrays: Vec<arrays::ArrayRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sweeps: Vec<sweeps::SweepRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     linked_views: Vec<links::LinkedViewRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1766,6 +1783,8 @@ struct AsRead {
     keynotes: Option<Vec<keynotes::KeynoteRecord>>,
     /// What legends say, if any of it was dropped.
     legend_words: Option<Vec<legends::LegendWordsRecord>>,
+    /// The sweeps, if there are any: one put right or left out isn't to come back (54.31).
+    sweeps: Option<Vec<sweeps::SweepRecord>>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -1935,6 +1954,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .iter()
             .map(sheets::view_template_record)
             .collect(),
+        categories: doc.categories().map(blocks::category_record).collect(),
         rooms: doc.rooms().map(rooms::room_record).collect(),
         keynotes: match &as_read.keynotes {
             Some(as_read) => as_read.clone(),
@@ -2072,6 +2092,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .arrays()
             .map(|(id, a)| arrays::array_record(doc, id, a))
             .collect(),
+        sweeps: match &as_read.sweeps {
+            Some(as_read) => as_read.clone(),
+            None => sweeps::records(doc),
+        },
         linked_views: doc
             .linked_views()
             .map(|(id, v)| links::linked_view_record(id, v))
@@ -2207,6 +2231,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     let mut said: Vec<String> = note.into_iter().collect();
     // Layers, blocks and copies first: a dimension may be on a copy's geometry.
     read_layers(&mut doc, file.layers)?;
+    // (Before the blocks, which are checked against them.)
+    blocks::insert_categories(&mut doc, file.categories)?;
     doc.reserve_ids(layers.ids());
     read_blocks(
         &mut doc,
@@ -2252,6 +2278,9 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     said.extend(arrays::insert_all(&mut doc, file.arrays)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
+    // (After all else that makes curves: none is made by two.)
+    let sweeps_read = (!file.sweeps.is_empty()).then(|| file.sweeps.clone());
+    said.extend(sweeps::insert_all(&mut doc, file.sweeps)?);
     links::insert_all(&mut doc, file.linked_views, file.links)?;
     // (Before the views, which are checked against them.)
     for r in file.view_templates {
@@ -2359,6 +2388,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         marks,
         keynotes,
         legend_words,
+        sweeps: sweeps_read,
     };
     Ok((doc, file.meta, said, as_read))
 }

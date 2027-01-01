@@ -827,3 +827,20 @@ fn a_centre_on_an_end_does_not_join_the_chain() {
     assert_eq!(chain, [(right, true), (left, true), (jamb, false)]);
     assert!(pieces(&doc, &chain, closed, -60.0).is_ok());
 }
+
+/// Two curves whose first is stored against the way they go: the chain through it is found the
+/// other way, and is still both.
+#[test]
+fn a_chain_of_two_is_found_again_whichever_way_it_is_walked() {
+    let mut doc = Document::new();
+    let [a, b, c, m] =
+        [v(0.0, 0.0), v(0.0, 100.0), v(100.0, 200.0), v(100.0, 100.0)].map(|p| doc.add_point(p));
+    // From the round (stored from `c` to `b`) down the line.
+    let arc = doc.add_arc(m, c, b).unwrap();
+    let line = doc.add_line(a, b).unwrap();
+    for source in [[arc, line], [line, arc]] {
+        let (chain, closed) = rechain(&doc, &source).unwrap();
+        assert!(!closed);
+        assert_eq!(chain.iter().map(|c| c.0).collect::<Vec<_>>(), source);
+    }
+}

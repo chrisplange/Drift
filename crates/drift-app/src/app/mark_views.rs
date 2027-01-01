@@ -7,6 +7,71 @@ use glam::DVec2;
 
 use crate::*;
 
+/// How far `model` reaches from `from` along `dir`, at least and at most; `None` with no model.
+fn reach(model: Bounds, from: DVec2, dir: DVec2) -> Option<(f64, f64)> {
+    if model.is_empty() {
+        return None;
+    }
+    let corners = [
+        model.min,
+        DVec2::new(model.max.x, model.min.y),
+        model.max,
+        DVec2::new(model.min.x, model.max.y),
+    ];
+    let d = corners.map(|p| (p - from).dot(dir));
+    Some((
+        d.iter().copied().fold(f64::INFINITY, f64::min),
+        d.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ))
+}
+
+/// What an elevation mark at `at` sees looking at `angle` (degrees): the way its picture runs
+/// (left to right) and the way it looks, how far the picture reaches each way along the
+/// first, and how deep it goes. That is the model in front of the mark, or a square of
+/// `fallback` with nothing there.
+fn elevation_reach(
+    at: DVec2,
+    angle: f64,
+    model: Bounds,
+    fallback: f64,
+) -> (DVec2, DVec2, (f64, f64), f64) {
+    let look = DVec2::from_angle(angle.to_radians());
+    let along = -look.perp();
+    let (across, depth) = match (reach(model, at, along), reach(model, at, look)) {
+        (Some(across), Some((_, far))) if far > 1e-9 && across.1 > across.0 => (across, far),
+        _ => ((-fallback * 0.5, fallback * 0.5), fallback),
+    };
+    (along, look, across, depth)
+}
+
+/// What one way of an elevation mark sees, as two lines in the drawing (world mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sight {
+    /// Where the elevation is taken: through the mark, as wide as the view.
+    pub at: [DVec2; 2],
+    /// How far it sees: the same line at the far side of the view.
+    pub far: [DVec2; 2],
+}
+
+/// The [`Sight`] of each way an elevation mark looks (none for other annotations): the same
+/// reach [`mark_crop`] gives a view made from it.
+pub(crate) fn sights(mark: &Annotation, model: Bounds, fallback: f64) -> Vec<Sight> {
+    let Annotation::Elevation { at, .. } = mark else {
+        return Vec::new();
+    };
+    mark.arms()
+        .iter()
+        .map(|arm| {
+            let (along, look, across, depth) = elevation_reach(*at, arm.angle, model, fallback);
+            let ends = [*at + along * across.0, *at + along * across.1];
+            Sight {
+                at: ends,
+                far: ends.map(|p| p + look * depth),
+            }
+        })
+        .collect()
+}
+
 /// The crop (world mm) of a view made from a mark, or `None` for other annotations.
 ///
 /// A section's runs along its cutting line and as deep as the model goes the way it looks
@@ -14,24 +79,6 @@ use crate::*;
 /// there). An elevation's is the model in front of the mark, or a square of `fallback` with
 /// nothing there. A crop that isn't square to the axes takes the box round it.
 pub(crate) fn mark_crop(section: &Annotation, model: Bounds, fallback: f64) -> Option<Bounds> {
-    let corners = (!model.is_empty()).then(|| {
-        [
-            model.min,
-            DVec2::new(model.max.x, model.min.y),
-            model.max,
-            DVec2::new(model.min.x, model.max.y),
-        ]
-    });
-    // How far the model reaches from `from` along `dir`, at most and at least.
-    let reach = |from: DVec2, dir: DVec2| {
-        corners.map(|c| {
-            let d = c.map(|p| (p - from).dot(dir));
-            (
-                d.iter().copied().fold(f64::INFINITY, f64::min),
-                d.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            )
-        })
-    };
     let (origin, along, look, across, depth) = match section {
         Annotation::Section { a, flip, .. } => {
             let points = section.cutting_line();
@@ -50,20 +97,13 @@ pub(crate) fn mark_crop(section: &Annotation, model: Bounds, fallback: f64) -> O
             }
             // (From its nearest stretch, and past its furthest.)
             let from = *a + look * steps.0;
-            let depth = reach(from, look)
+            let depth = reach(model, from, look)
                 .map_or(len * 0.5, |(_, far)| far.clamp(len * 0.2, len))
                 .max(steps.1 - steps.0 + len * 0.2);
             (from, along, look, across, depth)
         }
         Annotation::Elevation { at, angle, .. } => {
-            let look = DVec2::from_angle(angle.to_radians());
-            let along = -look.perp();
-            let (across, depth) = match (reach(*at, along), reach(*at, look)) {
-                (Some(across), Some((_, far))) if far > 1e-9 && across.1 > across.0 => {
-                    (across, far)
-                }
-                _ => ((-fallback * 0.5, fallback * 0.5), fallback),
-            };
+            let (along, look, across, depth) = elevation_reach(*at, *angle, model, fallback);
             (*at, along, look, across, depth)
         }
         _ => return None,
@@ -80,6 +120,40 @@ pub(crate) fn mark_crop(section: &Annotation, model: Bounds, fallback: f64) -> O
 }
 
 impl DriftApp {
+    /// What the picked elevation mark sees, each way it looks; nothing with none picked.
+    pub(crate) fn picked_sights(&self) -> Vec<Sight> {
+        let ed = &self.drawing.editor;
+        let Some(mark @ Annotation::Elevation { .. }) =
+            ed.selected_annotation.and_then(|id| ed.doc.annotation(id))
+        else {
+            return Vec::new();
+        };
+        let fallback = self.fit_bounds().size().max_element().max(1.0);
+        sights(mark, ed.bounds(), fallback)
+    }
+
+    /// The picked elevation mark's indicator line (where it is taken, and how wide) and its
+    /// view range (how far it sees: dashed, as are the sides between the two).
+    pub(crate) fn paint_mark_sights(
+        &self,
+        painter: &egui::Painter,
+        map: &crate::overlay::ScreenMap,
+        dark: bool,
+    ) {
+        let accent = theme::accent(dark);
+        for sight in self.picked_sights() {
+            let at = sight.at.map(|p| map.to_screen(p));
+            let far = sight.far.map(|p| map.to_screen(p));
+            painter.line_segment(at, egui::Stroke::new(1.5, accent));
+            let range = egui::Stroke::new(1.0, accent);
+            crate::overlay::dashed(painter, &far, range, 6.0, 4.0);
+            let side = egui::Stroke::new(1.0, accent.gamma_multiply(0.5));
+            for k in 0..2 {
+                crate::overlay::dashed(painter, &[at[k], far[k]], side, 2.0, 4.0);
+            }
+        }
+    }
+
     /// Make a model view from a section or elevation mark and link the mark to it, in one
     /// undo step; from an elevation that looks several ways, one for each way that has none.
     /// The last is picked in the Views list (not placed on a sheet), and returned.
@@ -245,6 +319,60 @@ mod tests {
             1.0,
         );
         assert_eq!(bare, Some(bounds([-50.0, 0.0], [0.0, 100.0])));
+    }
+
+    #[test]
+    fn an_elevation_mark_sees_the_model_in_front_of_it_each_way_it_looks() {
+        let model = bounds([0.0, 0.0], [1000.0, 600.0]);
+        let arm = |angle: f64| drift_core::Arm {
+            angle,
+            label: "2".into(),
+            sheet: String::new(),
+            view: None,
+            port: None,
+        };
+        // Inside the model, looking up and to the right.
+        let mark = Annotation::Elevation {
+            set: Default::default(),
+            more: vec![arm(0.0)],
+            at: DVec2::new(400.0, 200.0),
+            angle: 90.0,
+            label: "1".into(),
+            sheet: String::new(),
+            view: None,
+        };
+        let got = sights(&mark, model, 1.0);
+        let want = [
+            // Up: the model's width through the mark, and its far side.
+            (
+                [[0.0, 200.0], [1000.0, 200.0]],
+                [[0.0, 600.0], [1000.0, 600.0]],
+            ),
+            // Right: its height, the picture's left being the model's top.
+            (
+                [[400.0, 600.0], [400.0, 0.0]],
+                [[1000.0, 600.0], [1000.0, 0.0]],
+            ),
+        ];
+        assert_eq!(got.len(), want.len());
+        for (sight, (at, far)) in got.iter().zip(want) {
+            for k in 0..2 {
+                assert!(
+                    sight.at[k].distance(DVec2::from_array(at[k])) < 1e-9,
+                    "{sight:?}"
+                );
+                assert!(
+                    sight.far[k].distance(DVec2::from_array(far[k])) < 1e-9,
+                    "{sight:?}"
+                );
+            }
+        }
+        // With no model: a square of the fallback in front of it.
+        let bare = sights(&mark, Bounds::EMPTY, 100.0);
+        assert!(bare[0].at[0].distance(DVec2::new(350.0, 200.0)) < 1e-9);
+        assert!(bare[0].far[1].distance(DVec2::new(450.0, 300.0)) < 1e-9);
+        // Other marks have none.
+        assert!(sights(&section([0.0, 0.0], [10.0, 0.0], false), model, 1.0).is_empty());
     }
 
     #[test]

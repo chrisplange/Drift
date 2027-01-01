@@ -18,9 +18,21 @@ pub const INSTRUCTIONS: &str = "\
 Drift is a tool for precision drawing in any discipline. It incorporates geometric relations and \
 driving dimensions. These tools create and edit one Drift drawing at a time.
 
+Working live in Drift, an answer may carry `ai_assist`: the user pressed AI Assist there after a clean-up (Simplify, Reduce to outline) whose result they don't want. It says what was run, with what settings, what it did, and which curves it was of (`ids`, or their number and `bounds`). Act on it before anything else: `render` that area, tell the user what you see, and improve it with these tools (`simplify` with other settings, or editing curves directly), asking what they want different if they haven't said.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
+
+Text (signs, lettering, labels): add_text and edit_text set its words, font, bold, italic, height \
+and layer; list_texts says where each is and the box its letters take up; transform moves, turns, \
+scales and mirrors it by its id, with or without geometry.
+
+Sheets (the pages that print): views makes a named view of a region of the model at a scale and \
+says what it shows; sheets places views on a sheet, moves them and lines them up; \
+sheet_dimensions adds and moves a sheet's own dimensions; notes adds notes with leaders, in the \
+model or on a sheet; annotations adds centre marks, callouts, ordinates, section and elevation \
+marks, grid lines and level, coordinate and slope markers; render with `sheet` returns a picture of the sheet as it prints.
 
 Work the way Drift is meant to be used, not by computing exact coordinates:
 1. To build or change geometry, write a Drift script and call run_script: rooms, walls, openings, \
@@ -91,6 +103,11 @@ fn array_rows(what: &str) -> Value {
 /// A place of an array.
 fn place() -> Value {
     json!({ "anyOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] })
+}
+
+/// A view on a sheet that another is placed beside.
+fn beside() -> Value {
+    json!({ "description": "place: a view on the sheet to put it beside: its id or name, or its index there", "anyOf": [{ "type": "string" }, { "type": "integer" }] })
 }
 
 fn object(props: Value, required: &[&str]) -> Value {
@@ -290,7 +307,7 @@ fn unsealed() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "drawing_info",
-            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, sheets, blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
+            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, how many notes there are in the model and on each sheet (people add them by hand too: notes list says what they are), sheets and views (their ids and names: the sheets and views tools list them in full), blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
             schema: object(json!({}), &[]),
             read_only: true,
         },
@@ -333,11 +350,11 @@ fn unsealed() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_constraints",
-            description: "List relations and dimensions (type, entities by role, value, expression, driven), all or those on given entities.",
+            description: "List relations and dimensions (type, entities by role, value, expression, driven; a dimension whose label has been placed also its `label_offset`, and `label_spot` where its number is off its line), all or those on given entities.",
             schema: object(
                 json!({
                     "entities": ids("Only constraints on these entities"),
-                    "type": { "type": "string", "description": "Only this type, e.g. distance or horizontal" }
+                    "type": { "type": "string", "description": "Only this type, as it is listed (parallel, radius, horizontal_distance, ...), or a group: distance (every straight size: distance, horizontal_distance, vertical_distance and point_line), dimension (every dimension) or relation (every relation). An unknown one is refused with the names there are" }
                 }),
                 &[],
             ),
@@ -361,7 +378,7 @@ fn unsealed() -> Vec<ToolSpec> {
 point {at}; line {from, to}; polyline {points, closed}; rectangle {corner, width, height} or {from, to}; \
 polygon {center, radius, sides, rotation} (regular, on a construction circle); circle {center, radius}; \
 arc {center, start, end} (counter-clockwise) or {start, through, end}; ellipse {center, major (end of the major semi-axis), minor_radius}; \
-bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join (but never with a wall's points: geometry drawn from a wall gets its own there). \
+bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join (but never with the points of walls, offsets, arrays or trim: geometry drawn from those gets its own there). \
 Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto_relations). Returns the new ids by role (a rectangle's sides bottom/right/top/left and corners).",
             schema: object(
                 json!({
@@ -463,7 +480,7 @@ Walls and openings relate only to other walls and openings, never to sketch geom
             name: "add_dimensions",
             description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (two points; a point and a line gives the perpendicular distance; two parallel lines the gap between them); \
 horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diameter {curve}; radial_gap {a, b concentric circles/arcs} (the gap between them: the difference of their radii); angle {a, b lines} (counter-clockwise from a to b), or angle {at, a, b points}: about the corner `at`, counter-clockwise from the way to a to the way to b, 0 to 360 (swap a and b for the other side; not on points of walls, offsets, arrays or block copies). \
-`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement). Between a wall or opening and sketch geometry a dimension is always a reference: give no `value`.",
+`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement). Between a wall or opening and sketch geometry a dimension is always a reference: give no `value`. When every view that shows what a dimension measures cuts part of it off at its crop, `cut_off` says which views and the region each would need.",
             schema: object(
                 json!({
                     "dimensions": { "type": "array", "items": { "type": "object", "properties": {
@@ -495,7 +512,7 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
                         "arrows": { "type": "string", "enum": ["closed", "open", "tick", "dot", "heavy_tick", "open_dot", "box", "triangle", "loop", "none"], "description": "How its ends are drawn (default: the drawing's way)" },
                         "text_at": { "type": "string", "enum": ["above", "in_line", "below", "horizontal"], "description": "Where its number goes on its line (default: the drawing's way)" },
                         "extension_starts": { "type": "array", "items": { "type": ["number", "null"] }, "description": "How far from each measured point its extension line starts, in mm toward the dimension line (null: just off the point)" },
-                        "label_spot": { "type": "array", "items": { "type": "number" }, "description": "Its number off its line: [along, across] from the line's middle, in mm on paper" } }),
+                        "label_spot": { "type": ["array", "null"], "items": { "type": "number" }, "description": "Its number off its line: [along, across] from the line's middle, in mm on paper; null puts it back on its line" } }),
                 &["id"],
             ),
             read_only: false,
@@ -508,14 +525,15 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "set_variables",
-            description: "Create or change variables (parameters) that dimensions can use, e.g. W = 3600, D = W * 0.75; or remove them. Dimensions linked to a variable follow it.",
+            description: "Create or change variables (parameters) that dimensions can use, e.g. W = 3600, D = W * 0.75; or remove them. Dimensions linked to a variable follow it. Returns the variables set and those whose values followed (`unchanged`: how many others there are); `all`: true returns every one, as a call that changes nothing does.",
             schema: object(
                 json!({
                     "set": { "type": "array", "items": { "type": "object", "properties": {
                         "name": { "type": "string" }, "value": value(),
                         "kind": { "type": "string", "enum": ["length", "angle", "number"] }
                     }, "required": ["name", "value"] } },
-                    "remove": { "type": "array", "items": { "type": "string" } }
+                    "remove": { "type": "array", "items": { "type": "string" } },
+                    "all": { "type": "boolean", "description": "Return every variable, not only those that changed (default false)" }
                 }),
                 &[],
             ),
@@ -532,13 +550,13 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "transform",
-            description: "Move, rotate, scale or mirror curves, or array them. ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
+            description: "Move, rotate, scale or mirror curves and texts (t.. ids, alone or with curves), or array curves. A text moves by its anchor, turns with its angle, scales with its height (by one factor) and is mirrored by its middle, still reading forwards (`created_texts`). ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
 mirror {axis line, keep_original (default true)}; linear_array {count, by} or {two of count, spacing, length; direction?, clear?}, rows? for a grid; circular_array {about, count, angle (total, default 360)}; path_array {along (a curve; those joined to it end to end too), count and spacing (as many as fit), or count alone (evenly), or spacing alone (at most that, evenly); align (default true: turned with the path), reverse (the other way than it goes by itself: towards the longer part)}. What an op has no use for is refused. \
 An array (`array`: its id) follows its original: change the original and every copy changes, and count, spacing, length and angles take variables. Its copies take no relations, dimensions or trims of their own; `plain: true` makes copies that do. Change it with edit_array. `copy` transforms a copy (move, rotate, scale).",
             schema: object(
                 json!({
                     "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array", "path_array"] },
-                    "ids": ids("Curves to transform"),
+                    "ids": ids("Curves (e..) and texts (t..) to transform"),
                     "by": coord(), "angle": value(), "about": coord(),
                     "factor": { "anyOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
                     "axis": id("Mirror line"), "keep_original": { "type": "boolean" },
@@ -643,14 +661,19 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "layers",
-            description: "Create, change or delete layers, move entities onto one, or choose the current layer (where new geometry goes).",
+            description: "Create, change or delete layers, move things onto one (`assign`: curves e.., texts t.., fills f.., block copies i.. and walls w..), change the order they are drawn in (`reorder`), or choose the current layer (where new geometry goes). `layers` in the result is the layers the call changed or named (`unchanged`: how many others there are), or every layer after `reorder`, with `all`: true, or when nothing is changed. They are in draw order, bottom to top: a layer's fills and text cover what is on the layers before it.",
             schema: object(
                 json!({
                     "create": { "type": "array", "items": { "type": "object", "properties": layer_props.clone(), "required": ["name"] } },
                     "update": { "type": "array", "items": { "type": "object", "description": "{layer, ...properties as in create}", "properties": layer_update } },
                     "delete": { "type": "array", "items": { "type": "string" } },
                     "assign": { "type": "object", "properties": { "layer": { "type": "string" }, "ids": { "type": "array", "items": { "type": "string" } } } },
-                    "current": layer
+                    "reorder": { "type": "array", "description": "Each moves one layer in the draw order: just `above` or just `below` another layer, or `to` the top or the bottom", "items": { "type": "object", "properties": {
+                        "layer": layer.clone(), "above": layer.clone(), "below": layer.clone(),
+                        "to": { "type": "string", "enum": ["top", "bottom"] }
+                    }, "required": ["layer"] } },
+                    "current": layer,
+                    "all": { "type": "boolean", "description": "Return every layer, not only those that changed (default false)" }
                 }),
                 &[],
             ),
@@ -658,12 +681,12 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "add_fill",
-            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38; ISO02W100 to ISO15W100; materials (CONCRETE, EARTH, SAND, GRAVEL, STONE, INSULATION, WOOD, PLYWOOD, STEEL, GLASS); finishes at real size (SUBWAY-3X6, TILE-12X24, PENNY, HEX-2, FISHSCALE, PLANK-5, HERRINGBONE-3X18, BRICK-RUNNING, CMU-RUNNING, ASHLAR-RANDOM, CEILING-2X2, SIDING-LAP-6, SHINGLE and more); site (GRASS, WATER, MULCH, PEBBLES); decorative (LINES, GRID, DOTS, HONEYCOMB, CIRCLES); a finish made to size, by a name of its sizes in millimetres: TILE:WxH:offset:joint, BRICK:WxH:offset:joint or PLANK:LxW:0:joint (W along the course, H the course, joints included; offset 0 stacked, 2 half, 3 third, 4 quarter; joint 0 for single-line joints), e.g. TILE:609.6x304.8:3:3.175; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`.",
+            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38; ISO02W100 to ISO15W100; materials (CONCRETE, EARTH, SAND, GRAVEL, STONE, INSULATION, WOOD, PLYWOOD, STEEL, GLASS); finishes at real size (SUBWAY-3X6, TILE-12X24, PENNY, HEX-2, FISHSCALE, PLANK-5, HERRINGBONE-3X18, BRICK-RUNNING, CMU-RUNNING, ASHLAR-RANDOM, CEILING-2X2, SIDING-LAP-6, SHINGLE and more); site (GRASS, WATER, MULCH, PEBBLES); decorative (LINES, GRID, DOTS, HONEYCOMB, CIRCLES); a finish made to size, by a name of its sizes in millimetres: TILE:WxH:offset:joint, BRICK:WxH:offset:joint or PLANK:LxW:0:joint (W along the course, H the course, joints included; offset 0 stacked, 2 half, 3 third, 4 quarter; joint 0 for single-line joints), e.g. TILE:609.6x304.8:3:3.175; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`. Curves on a hidden layer bound areas like any others: when some are among the edges of the area filled, the result says so (`bounded_by_hidden`) and how to have each layer's areas found on their own (set_rules).",
             schema: object(
                 json!({
                     "at": coord(), "kind": { "type": "string", "enum": ["solid", "paper", "hatch"], "description": "paper: opaque in the paper's colour, hiding what is beneath it" },
                     "pattern": { "type": "string" }, "scale": { "type": "number" }, "angle": { "type": "number" },
-                    "color": { "type": "string", "description": "#rrggbb" }, "opacity": { "type": "number" },
+                    "color": { "type": "string", "description": "#rrggbb" }, "opacity": { "type": "number", "description": "0 to 1 (default 1: opaque, covering what is on the layers beneath it)" },
                     "layer": layer
                 }),
                 &["at"],
@@ -671,17 +694,65 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
             read_only: false,
         },
         ToolSpec {
+            name: "set_rules",
+            description: "Change the drawing's rules for closed areas and fills (Drawing settings in Drift; drawing_info gives them as `rules`); one undo step, and the fills there follow. `areas_by_layer`: closed areas are found among each layer's curves on their own, so lines on other layers (a hidden shelf behind a door, furniture, notes) neither cut an area up nor close it; an outline must then be all on one layer. Off (the default), every layer's curves bound areas together, a hidden layer's too. `fills_cover`: each fill is drawn over what is on the layers beneath it, its outline on top (the default); off, every fill is under every curve. `follow_divided_fills`: a fill whose area an edit divides moves to the part round its seed; off (the default) it is kept whole and flagged.",
+            schema: object(
+                json!({
+                    "areas_by_layer": { "type": "boolean" },
+                    "fills_cover": { "type": "boolean" },
+                    "follow_divided_fills": { "type": "boolean" }
+                }),
+                &[],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
             name: "add_text",
-            description: "Add a line (or lines) of text. Height is the capital height in mm (default: readable when printed at the drawing scale).",
+            description: "Add a line (or lines) of text. Height is the capital height in mm (default: readable when printed at the drawing scale). `font`: `sans` (the default) or `mono`, which are built in, or the family name of a font in the drawing or installed on this computer (\"Gotham\", \"Arial\"); one that is neither is refused, with the names near it, rather than shown in another font. A font is kept in the drawing where its licence allows, so the file reads the same elsewhere. Returns the text as list_texts does, with the `bounds` its letters take up: check those against the space it should fit.",
             schema: object(
                 json!({
                     "text": { "type": "string" }, "at": coord(), "height": { "type": "number" },
                     "angle": { "type": "number" }, "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "font": { "type": "string", "description": "sans, mono, or a font family's name" },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "line_spacing": { "type": "number", "description": "From one baseline to the next, in capital heights (default 1.6)" },
+                    "wrap": { "type": ["number", "null"], "description": "Lines longer than this (mm) are broken at spaces (default: only where the text has a line break)" },
                     "layer": layer
                 }),
                 &["text", "at"],
             ),
             read_only: false,
+        },
+        ToolSpec {
+            name: "edit_text",
+            description: "Change texts (t..) that are there: only what is given changes, on every text in `ids`, and the rest of each stays as it is (a new height keeps the font). One undo step. `at` places one text; to move several, or to move, turn, scale or mirror text with geometry, use transform, which takes text ids too. `wrap`: null takes the wrapping off. Returns the texts as list_texts does.",
+            schema: object(
+                json!({
+                    "ids": ids("Text ids (t..)"),
+                    "text": { "type": "string" }, "at": coord(), "height": { "type": "number" },
+                    "angle": { "type": "number" }, "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "font": { "type": "string", "description": "sans, mono, or a font family's name" },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "line_spacing": { "type": "number", "description": "From one baseline to the next, in capital heights" },
+                    "wrap": { "type": ["number", "null"], "description": "Lines longer than this (mm) are broken at spaces; null: only where the text has a line break" },
+                    "layer": layer
+                }),
+                &["ids"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "list_texts",
+            description: "List the drawing's texts: id, text, at (the anchor: on the first line's baseline, at its start, middle or end as `align` says), height (capital height, mm), angle, align, font, bold, italic, line_spacing, layer, and the `bounds` [min_x, min_y, max_x, max_y] and `size` its letters take up as drawn. `font_missing` marks a text whose font is neither in the drawing nor on this computer (`shown_in` says what it is drawn in).",
+            schema: object(
+                json!({
+                    "layer": layer,
+                    "within": region,
+                    "ids": ids("Only these texts")
+                }),
+                &[],
+            ),
+            read_only: true,
         },
         ToolSpec {
             name: "blocks",
@@ -694,7 +765,7 @@ A parametric block can have types: named sets of values (a bed's Twin, Queen, Ki
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
 save_file {block, path, type?}: save a block to a file of its own, to use in other drawings: a .drift drawing keeps all it has (fills, relations, dimensions, variables, types, limits); .dwg and .dxf keep only its shape. The copy in the file shows `type`, or the block as drawn. An existing file is kept as .bak. \
-insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `simplify`: true (.dwg and .dxf) the whole drawing is mended first, as the simplify tool does it, and becomes one clean block named after the file: one call from a faulty CAD block to a block to place. Where the thing is drawn in more detail than a block at scale wants (hundreds of closed areas: every rib of a shade, a mesh, knurling), add `outline`: true to keep only its silhouette and the lines between its large parts; look at the picture, and raise `detail` for fewer lines or lower it for more. A file that holds several views apart from each other (a manufacturer's sheet with a front, a side, a plan and a picture of the thing) lists them as `views`, in reading order with each one's size: call again with `view`: n to make a block of that one alone, named `File (view n)`, its middle at the base point; a block for a plan wants the plan, one for an elevation the front or the side. A drawing that is nearly the same on both sides of a level or upright line (nine in ten of its curves' ends have a twin within a fiftieth of its size of where they are seen in the line), as a manufacturer's block that was meant to be symmetric and was drawn a little differently on each side, is then made exactly so: one half is kept (`keep`, or the half drawn in fewer curves), what is on the other side goes, what crosses the line is cut on it, and the kept half is drawn again on the other side. `made_symmetric` says about which line, which half was kept and how far (`differed`) what went was from it; `symmetric`: false leaves the drawing as drawn. With `flatten`: true too, everything is first put on one layer with one look and the file's text (labels such as a part's name) is removed: `flattened` says how many layers, own looks and texts there were. `simplified` says what was done, with the drawing `before` and `after` (curves, closed `regions`, `open_ends`), and a picture comes back with the result in black and what changed, as it was, dashed in amber. `notes` says the size it came in at and the unit it was read in: a file that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
+insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `simplify`: true (.dwg and .dxf) the whole drawing is mended first, as the simplify tool does it, and becomes one clean block named after the file: one call from a faulty CAD block to a block to place. Where the thing is drawn in more detail than a block at scale wants (hundreds of closed areas: every rib of a shade, a mesh, knurling), add `outline`: true to keep only its silhouette and the lines between its large parts; look at the picture, and raise `detail` for fewer lines or lower it for more. A file that holds several views apart from each other (a manufacturer's sheet with a front, a side, a plan and a picture of the thing) lists them as `views`, in reading order with each one's size: call again with `view`: n to make a block of that one alone, named `File (view n)`, its middle at the base point; a block for a plan wants the plan, one for an elevation the front or the side. Strips far thinner than they are long, closed between two edges drawn nearly along each other, are not numbered or filled: `slivers` says how many there are. A drawing that is nearly the same on both sides of a level or upright line (nine in ten of its curves' ends have a twin within a fiftieth of its size of where they are seen in the line), as a manufacturer's block that was meant to be symmetric and was drawn a little differently on each side, is then made exactly so: one half is kept (`keep`, or the half that leaves more closed areas, then fewer open ends, then fewer curves; the top or the right where they are alike), what is on the other side goes, what crosses the line is cut on it, and the kept half is drawn again on the other side. `made_symmetric` says about which line, which half was kept and how far (`differed`) what went was from it; `symmetric`: false leaves the drawing as drawn. With `flatten`: true too, everything is first put on one layer with one look and the file's text (labels such as a part's name) is removed: `flattened` says how many layers, own looks and texts there were. `simplified` says what was done, with the drawing `before` and `after` (curves, closed `regions`, `open_ends`), and a picture comes back with the result in black and what changed, as it was, dashed in amber. `notes` says the size it came in at and the unit it was read in: a file that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
 regions {block}: the closed areas of a plain block's curves, numbered from the largest (the same numbers every time for the same curves): each with its `area`, a point `at` inside it, how many other areas it is `inside`, the `fill` it has, and its `twin` where the block is the same on both sides of a line (the number of the area it mirrors, or \"itself\" where it lies across that line). A picture comes back with each number written in its area: look at it to tell which area is which part. \
 fill {block, fill?, fills?, twins?}: fill a plain block's closed areas, as one undo step; every copy follows. `fill`: \"silhouette\" fills every area with paper (opaque in the paper's colour), so that the block hides what it is placed over; \"none\" takes every fill away. `fills`: {area number: fill}, on top of that, a fill being \"paper\", \"none\" or an object as add_fill takes ({\"kind\": \"hatch\", \"pattern\": \"ANSI31\"}, {\"kind\": \"solid\", \"color\": \"#c8c8c8\", \"opacity\": 1}), with `opaque`: true to put paper under a hatch or a see-through colour so that it hides what the block is placed over too. Fill the solid parts of the thing (a chair's seat, back and arm pads) and leave the gaps between them (\"none\"): look at the picture to tell them apart. An area's twin gets the same fill unless it is given its own or `twins` is false. An area that had a fill loses it for the new one. Returns the areas as `regions` does, and the picture. insert_file takes `fill` and `fills` too, and with `simplify` or either of them returns `regions` and the numbered picture: one call from a faulty file to a clean, filled block. Not for a parametric block or one that follows a file. \
 update_link {block, force?}: draw a block that follows a file again from the file as it is now, every copy where it is. When that would lose something of the drawing's (a type copies are of, a dimension on a curve that is gone) it is refused and says what, unless `force` is true. \
@@ -713,10 +784,10 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "link": { "type": "boolean", "description": "insert_file: the block follows the file (default false: it is a copy of the file's)" },
                     "simplify": { "type": "boolean", "description": "insert_file: mend the file's drawing first and make it one block (default false)" },
                     "view": { "type": "integer", "description": "insert_file with `simplify`: which view of a file that holds several (a sheet with a front, a side and a plan), numbered from 1 as `views` lists them; the block is that view alone, its middle at the block's base point" },
-                    "outline": { "type": "boolean", "description": "insert_file with `simplify`: reduce the drawing to its outline, for a thing drawn in more detail than a block at scale wants (a light fitting with every rib of its shade): closed areas smaller than `detail` of the whole are made one with their neighbours, and only the silhouette and the lines between the areas left stay. It throws drawn detail away, so ask for it only when the detail isn't wanted; `outlined` says what went" },
+                    "outline": { "type": "boolean", "description": "insert_file with `simplify`: reduce the drawing to its outline, for a thing drawn in more detail than a block at scale wants (a light fitting with every rib of its shade): closed areas smaller than `detail` of the whole are made one with their neighbours, and only the silhouette and the lines between the areas left stay; gaps in what is left are then closed (an end that meets nothing is joined to the nearest curve within a twentieth of the size), so that it can be filled. It throws drawn detail away, so ask for it only when the detail isn't wanted; `outlined` says what went" },
                     "detail": { "type": "number", "description": "insert_file with `outline`: the part of the whole area below which a closed area is small (default 0.02; 0.5 at most). Larger leaves fewer lines" },
                     "symmetric": { "type": "boolean", "description": "insert_file with `simplify`: a drawing that is nearly the same on both sides of a level or upright line is made exactly so (default true; false leaves it as drawn)" },
-                    "keep": { "type": "string", "enum": ["top", "bottom", "left", "right"], "description": "insert_file with `simplify`: which half of a nearly symmetric drawing is kept and mirrored (default: the half drawn in fewer curves)" },
+                    "keep": { "type": "string", "enum": ["top", "bottom", "left", "right"], "description": "insert_file with `simplify`: which half of a nearly symmetric drawing is kept and mirrored (default: the half that leaves more closed areas, then fewer open ends, then fewer curves; the top or the right where they are alike)" },
                     "flatten": { "type": "boolean", "description": "insert_file with `simplify`: first put everything on one layer with that layer's look and remove the file's text, so that curves drawn twice on different layers become one and the block is its outlines alone (default false)" },
                     "tolerance": { "type": "number", "description": "insert_file with `simplify`: how far apart is the same place, in mm (default: a thousandth of the drawing's size, at most 1)" },
                     "unit": { "type": "string", "enum": ["mm", "cm", "m", "in", "ft"], "description": "insert_file: what one unit of a .dwg or .dxf file that says no unit is" },
@@ -738,6 +809,195 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "group": id("from_group: group id (\"g2\") or name")
                 }),
                 &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "notes",
+            description: "Notes: drafting text sized on paper (it prints the same height at any scale), with leaders to what it is about. Not add_text, which is lettering at a real size in the model. Without `sheet` a note is in the model and shows in every view that shows notes; with `sheet` it is on that sheet alone, placed in paper mm from the sheet's bottom left corner. ops: \
+list {sheet?, view?}: each note's id (n.. in the model, a.. on a sheet), text, `at` (the middle of its text), `bounds` (the box its text takes up) and leaders, each with what it points `to` and where its `tip` is. Notes people added by hand are listed like any other. Without `sheet` it is the model's notes, or those `view` shows, and `on_sheets` says which sheets have notes of their own; with `sheet`, that sheet's, or those that point through `view`. \
+add {text, at, edge?, leaders?, sheet?, view?}: `at` is where the middle of the text goes, or the middle of its left or right `edge`. `leaders`: each is [x, y], or the id of a point or a curve (the tip then follows that geometry; on a curve it is the spot nearest the text), or {to, end} with `end` one of arrow (default), open_arrow, dot, open_dot, tick, heavy_tick, box, triangle, loop, none. On a sheet, `view` (or `index`) says which view the leaders are seen through: they then point at the model there, by id or by model [x, y]; without it they point at paper [x, y]. \
+update {id, sheet?, text?, at?, edge?, leaders? (model notes)} and the look. When the text or its look changes and no `at` is given, one edge of the text stays where it was: the side its lines are aligned by (`align`, left unless it was set) or `edge`, at the height its leader lands at. So a shortened note in a left-aligned column stays in it. \
+align {ids, sheet?, edge?, x?, spacing?}: put notes in one column, in one undo step: their left (default), center or right `edge` in line with the first one's in `ids`, or at `x`. With `spacing` they also go one under the other in the order they are in, from the topmost down, so far apart (paper mm between their texts), or \"even\": equally between the topmost and the lowest. Leaders keep pointing where they did. \
+delete {ids, sheet?}. \
+A model note that every view showing what it points at cuts off at its crop comes back with `cut_off`: which views, and the region each would need. \
+The look, for add and update: `frame` (none, box, rounded, circle, hexagon, slot, triangle), `height` (text height in paper mm; default the drawing's), `align`, `wrap` (paper mm; null: none), `bold`, `italic`, `underline`, `mask` (paper behind the text, so it reads over hatches), `angle`.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "add", "update", "align", "delete"] },
+                    "sheet": id("A sheet (id \"s2\" or name): the note is on it, not in the model"),
+                    "view": id("add, on a sheet: the view its leaders are seen through, by id or name. list: only the notes it shows, or that point through it"),
+                    "index": { "type": "integer", "description": "add and list, on a sheet: which view on the sheet, from 0, in place of `view`" },
+                    "edge": { "type": "string", "enum": ["left", "center", "right"], "description": "add, update: what of the text `at` places (default its middle); update without `at`: what stays where it is. align: what is lined up (default left)" },
+                    "x": { "type": "number", "description": "align: where the edges go (default: where the first note's is)" },
+                    "spacing": { "anyOf": [{ "type": "number" }, { "type": "string", "enum": ["even"] }], "description": "align: paper mm between one text and the next, or \"even\"" },
+                    "id": id("update: n.. (model) or a.. (sheet)"),
+                    "ids": ids("delete, align: note ids"),
+                    "text": { "type": "string" },
+                    "at": coord(),
+                    "leaders": { "type": "array", "items": { "anyOf": [
+                        { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                        { "type": "string" },
+                        { "type": "object", "properties": {
+                            "to": point_ref(),
+                            "end": { "type": "string", "enum": ["arrow", "open_arrow", "dot", "open_dot", "tick", "heavy_tick", "box", "triangle", "loop", "none"] }
+                        }, "required": ["to"] }
+                    ] } },
+                    "frame": { "type": "string", "enum": ["none", "box", "rounded", "circle", "hexagon", "slot", "triangle"] },
+                    "height": { "type": "number", "description": "Text height in paper mm" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "wrap": { "type": ["number", "null"] },
+                    "bold": { "type": "boolean" }, "italic": { "type": "boolean" },
+                    "underline": { "type": "boolean" }, "mask": { "type": "boolean" },
+                    "angle": { "type": "number" }
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "annotations",
+            description: "Drafting annotations other than notes (the notes tool) and dimensions (add_dimensions): each is what Drift's own tool for it makes, sized on paper, and follows the geometry it is on. ops: \
+list: each with its id (n..), type and what it is on. \
+add {items}: one undo step; each item has a `type`: \
+centre_mark {curve}: on a circle or arc. \
+centreline {a, b}: midway between two lines, or through the centres of two circles, arcs or points. \
+hole_callout {curve, suffix?, label_at?}: `4× Ø6 THRU`, counting the holes of that size; `suffix` defaults to THRU (\"\" for none). \
+chamfer_callout {line, label_at?}: `2 × 45°` on a chamfer's line. \
+ordinate {origin, point, axis: x|y, label_at?}: the X or Y distance of a point from an origin point; those from one origin line up. \
+section {from, to, via?, label?, sheet?, flip?, view?}: a section mark, its cutting line from `from` to `to` (jogged through `via`), looking to the left of that way, or the right with `flip`; `label` defaults to the next letter. Linked to a `view`, its flags read that view's number and sheet, and `reads` in the result is what they say (\"2 / A-103\"). \
+elevation {at, angle, label?, sheet?, view?}: an elevation mark looking along `angle` (degrees counter-clockwise from +x); `label` defaults to the next number. \
+grid {line, name?, bubbles?}: make a line a grid line, named after the last one that runs its way (A, B, ... across 1, 2, ...); `bubbles`: both, start, end or none. \
+level {at, datum?}: the height of a point above the datum point (default the origin). coordinates {at, base?}: a point's X and Y from the base point. slope {line, near?, show?}: how steep a line is, as ratio, percent or degrees. For these three `at` is [x, y], a point id, or a curve id (the spot nearest `near`); `label_offset` is where the text stands from there in paper mm, and `prefix`, `suffix` and `text` (in place of the value) go round it. \
+`label_at` is where a callout's or an ordinate's text goes, in the model. \
+update {id, ...}: only what is given, of what that kind has. delete {ids}.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "add", "update", "delete"] },
+                    "items": { "type": "array", "items": { "type": "object", "additionalProperties": true, "properties": {
+                        "type": { "type": "string", "enum": ["centre_mark", "centreline", "hole_callout", "chamfer_callout", "ordinate", "section", "elevation", "grid", "level", "coordinates", "slope"] }
+                    }, "required": ["type"] } },
+                    "id": id("update: annotation id (\"n12\")"),
+                    "ids": ids("delete: annotation ids"),
+                    "label_at": coord(), "label_offset": coord(),
+                    "suffix": { "type": "string" }, "prefix": { "type": "string" }, "text": { "type": "string" },
+                    "label": { "type": "string" }, "sheet": { "type": "string" }, "flip": { "type": "boolean" },
+                    "view": { "type": ["string", "null"], "description": "update, a section or elevation mark: the view it reads (null: none)" },
+                    "from": coord(), "to": coord(), "at": coord(), "angle": { "type": "number" },
+                    "name": { "type": "string" },
+                    "bubbles": { "type": "string", "enum": ["both", "start", "end", "none"] },
+                    "show": { "type": "string", "enum": ["ratio", "percent", "degrees"] }
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "views",
+            description: "Views of the model: a named crop of it at a scale, which sheets show (sheets place puts one on a sheet). ops: \
+list: every view with its id (v..), name, scale, `region` (its crop in the model), what it shows and leaves out, and the sheets it is on. \
+create {region, name?, scale?, shows?, place?}: a view of `region`; `scale` like \"1:12\" or \"1\\\" = 1'-0\\\"\" (default: the last view's, or the drawing's). A view at the drawing's scale shows the model's dimensions and notes; one at another scale starts with them off, since they are laid out for the drawing's scale (`shows` turns them on). `place` puts it on a sheet in the same undo step, as sheets place does: {sheet, at | right_of | left_of | above | below, line_up?, ...}. \
+update {view, name?, region?, scale?, shows?, hidden_layers?}: only what is given changes, on every sheet the view is on. `shows`: {dimensions, notes, construction, fills, text, opening_marks}, each true or false. `hidden_layers`: the layers this view leaves out (all of them, in place of those it left out before). \
+hide / show {view, ids}: leave single things out of this view alone, or show them again: curves (e..), texts (t..), fills (f..), block copies (i..), walls (w..), openings (o..) and dimensions (c..). The model and other views keep them (set_dimension `hidden` hides a dimension everywhere). \
+delete {view}: the view goes, off every sheet it is on. \
+A view is named by its id or by its name where only one has that name.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "create", "update", "hide", "show", "delete"] },
+                    "view": id("update, hide, show, delete: view id (\"v3\") or name"),
+                    "name": { "type": "string" },
+                    "region": region,
+                    "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }], "description": "\"1:12\", \"1/4\\\" = 1'-0\\\"\", or the n of 1:n" },
+                    "shows": object(json!({
+                        "dimensions": { "type": "boolean" }, "notes": { "type": "boolean" },
+                        "construction": { "type": "boolean" }, "fills": { "type": "boolean" },
+                        "text": { "type": "boolean" }, "opening_marks": { "type": "boolean" }
+                    }), &[]),
+                    "place": object(json!({
+                        "sheet": id("The sheet (id \"s2\" or name)"),
+                        "at": { "description": "The middle of its frame, [x, y] in paper mm (default: a free spot)", "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                        "right_of": beside(), "left_of": beside(), "above": beside(), "below": beside(),
+                        "gap": { "type": "number" }, "line_up": { "type": "boolean" },
+                        "model_point": coord(), "to_model_point": coord(),
+                        "title": { "type": "boolean" }, "border": { "type": "boolean" }
+                    }), &["sheet"]),
+                    "hidden_layers": { "type": "array", "items": { "type": "string" }, "description": "update: layer ids or names" },
+                    "ids": ids("hide, show: e.., t.., f.., i.., w.., o.., c..")
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "sheets",
+            description: "Sheets (the pages that print) and the views placed on them. Paper coordinates are millimetres from the sheet's bottom left corner, y up; a placed view's `at` is the middle of its frame, and its frame is its view's region at its scale. ops: \
+list: every sheet with its id (s..), name, paper, `size`, `view_area` (the part clear of the border and title block), title block fields, and its views in order: `index` (from 0), view, `at`, `size`, `frame` [min_x, min_y, max_x, max_y], scale, region, title, border; and how many `notes` of its own it has. \
+create {name?, paper?, portrait?, fields?}: a new sheet, numbered after the last and like it in paper and title block. `paper`: A4 to A0, ANSI-A to ANSI-E, or [width, height] in mm. \
+update {sheet, name?, paper?, portrait?, fields?}: `fields` are the title block's {title, number, author, checked, date, company, material, status}. \
+place {sheet, view, at? | right_of? | left_of? | above? | below?, gap?, line_up?, title?, border?}: put a view on the sheet with its middle at `at` (default: a free spot), or beside a view that is there, `gap` paper mm from it (default 20) with their bottom edges and titles (beside) or left edges (above, below) in line. `line_up`: true also brings the two drawings level (beside; the titles stay in line, as align's `titles` has it) or plumb (above, below), by the same point of the model or by `model_point` and `to_model_point` as align takes them. `title` writes its name and scale under it (default true). A frame that doesn't fit the drawing area is placed and said so. \
+move {sheet, view or index, at | by, title?, border?}: move a placed view to `at` or by `by`; its own sheet notes go with it, and the dimensions through it follow. \
+align {sheet, view or index, to_view or to_index, how, titles?}: move the first to line up with the second, which stays. `how`: left, center, right, top, middle, bottom line up the frames; level and plumb line up the drawings, so that the same point of the model is at one height (level: side by side, as an elevation beside its section with their floor lines in line) or one x (plumb: one above the other). For views at different scales, or of different parts of the model, give `model_point` (a point of the model in the first view) and `to_model_point` (the point it should be level or plumb with in the second). `titles`: true with level puts the two views' titles at one height too: neither drawing moves for it, but the crop of the one whose title is higher is made longer at the bottom (`longer` says which and its new region; never the other's shorter, which could cut its drawing). \
+remove {sheet, view or index}: take a view off the sheet (the view itself stays). \
+delete {sheet}. \
+A sheet is named by its id or its name; a view on it by the view's id or name, or by `index` when the same view is on the sheet twice. Look at the result with render and `sheet`.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "create", "update", "delete", "place", "move", "align", "remove"] },
+                    "sheet": id("Sheet id (\"s2\") or name"),
+                    "name": { "type": "string" },
+                    "paper": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }], "description": "A4, A3, A2, A1, A0, ANSI-A to ANSI-E, or [width, height] in mm" },
+                    "portrait": { "type": "boolean" },
+                    "fields": object(json!({
+                        "title": { "type": "string" }, "number": { "type": "string" }, "author": { "type": "string" },
+                        "checked": { "type": "string" }, "date": { "type": "string" }, "company": { "type": "string" },
+                        "material": { "type": "string" }, "status": { "type": "string" }
+                    }), &[]),
+                    "view": id("place, move, align, remove: view id (\"v3\") or name"),
+                    "index": { "type": "integer", "description": "move, align, remove: which view on the sheet, from 0, in place of `view`" },
+                    "at": { "description": "place, move: the middle of the view's frame, [x, y] in paper mm", "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "by": { "description": "move: [dx, dy] in paper mm", "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "title": { "type": "boolean" }, "border": { "type": "boolean" },
+                    "to_view": id("align: the view to line up with"),
+                    "to_index": { "type": "integer", "description": "align: in place of `to_view`" },
+                    "how": { "type": "string", "enum": ["left", "center", "right", "top", "middle", "bottom", "level", "plumb"] },
+                    "titles": { "type": "boolean", "description": "align, level: the views' titles at one height too (default false)" },
+                    "right_of": beside(), "left_of": beside(), "above": beside(), "below": beside(),
+                    "gap": { "type": "number", "description": "place, beside a view: paper mm between the frames (default 20)" },
+                    "line_up": { "type": "boolean", "description": "place, beside a view: bring the drawings level or plumb too (default false, or true with `model_point`)" },
+                    "model_point": coord(), "to_model_point": coord()
+                }),
+                &["op"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "sheet_dimensions",
+            description: "Dimensions placed on a sheet: they measure the model through one of the sheet's views and show on that sheet alone (a reference: they never drive). ops: \
+list {sheet}: each with its id (a..), what it measures (as list_constraints says it), the view it is through, its value, and where it is on the paper: `anchor` (the middle of what it measures), `label_offset` (from there to its dimension line, paper mm along the model's axes) and `label_at` (that place on the paper). One that has not been moved has no `label_offset`: it is where a new dimension goes. \
+add {sheet, view or index, dimensions}: `dimensions` as add_dimensions takes them (type and what is measured; no value), each with an optional `label_offset` in paper mm. \
+update {sheet, id, label_offset? | label_at?, label_spot?, prefix?, suffix?, text?, above?, below?}: `label_offset` or `label_at` moves the dimension line, its number staying on it; `label_spot` puts the number off its line ([along, across] from the line's middle, paper mm; null puts it back). `text` is shown in place of the value; `above` and `below` are lines of text over and under the dimension line. \
+delete {sheet, ids}.",
+            schema: object(
+                json!({
+                    "op": { "type": "string", "enum": ["list", "add", "update", "delete"] },
+                    "sheet": id("Sheet id (\"s2\") or name"),
+                    "view": id("add: the view it measures through, by id or name"),
+                    "index": { "type": "integer", "description": "add: which view on the sheet, from 0, in place of `view`" },
+                    "dimensions": { "type": "array", "items": { "type": "object", "properties": {
+                        "type": { "type": "string", "enum": ["length", "distance", "horizontal", "vertical", "point_line", "radius", "diameter", "radial_gap", "angle"] },
+                        "a": { "type": "string" }, "b": { "type": "string" }, "line": { "type": "string" },
+                        "at": { "type": "string" }, "point": { "type": "string" }, "curve": { "type": "string" },
+                        "label_offset": { "type": "array", "items": { "type": "number" } }
+                    }, "required": ["type"] } },
+                    "id": id("update: sheet dimension id (\"a12\")"),
+                    "ids": ids("delete: sheet dimension ids"),
+                    "label_offset": { "type": "array", "items": { "type": "number" }, "description": "update: from its anchor to its dimension line, paper mm" },
+                    "label_at": { "type": "array", "items": { "type": "number" }, "description": "update: where its dimension line's label goes, a point on the paper" },
+                    "label_spot": { "type": ["array", "null"], "items": { "type": "number" }, "description": "update: its number off its line, [along, across] in paper mm; null: back on the line" },
+                    "prefix": { "type": "string" }, "suffix": { "type": "string" }, "text": { "type": "string" },
+                    "above": { "type": "string" }, "below": { "type": "string" }
+                }),
+                &["op", "sheet"],
             ),
             read_only: false,
         },
@@ -775,11 +1035,12 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         },
         ToolSpec {
             name: "render",
-            description: "Look at the drawing: returns a PNG of the whole drawing or a region, with dimensions, relation tags, entity id labels and definition colours, plus the pixel scale to map pixels back to coordinates. Use it after changes to check the result.",
+            description: "Look at the drawing: returns a PNG of the whole drawing or a region, with dimensions, relation tags, entity id labels and definition colours, plus the pixel scale to map pixels back to coordinates. Use it after changes to check the result. With `sheet` it is a picture of that sheet as it prints instead: its views in their frames, its own notes and dimensions, title block and border (only `width` applies).",
             schema: object(
                 json!({
-                    "region": region,
-                    "width": { "type": "integer", "description": "Pixels along the longer side (default 1024)" },
+                    "region": region.clone(),
+                    "sheet": id("A sheet (id \"s2\" or name) to picture as it prints, in place of the model"),
+                    "width": { "type": "integer", "description": "Pixels along the longer side (default 1024; a sheet's 1600)" },
                     "dimensions": { "type": "boolean", "description": "Default true" },
                     "relations": { "type": "boolean", "description": "Relation tags (default true)" },
                     "labels": { "type": "string", "enum": ["none", "curves", "all"], "description": "Entity id labels: curves (default) or curves and points" },
@@ -806,6 +1067,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "sheet": { "type": "integer" },
                     "sheets": { "type": "boolean", "description": "dwg and dxf only: also write the sheets with In exports on, each as a layout whose views are viewports onto the model (default false)" },
                     "placement": { "type": "string", "enum": ["fit", "true-scale"], "description": "PDF only (refused for other formats), and only used when the drawing has no sheets: fit (default) puts the drawing on one A3 sheet at the scale that fits; true-scale prints it at 1:1 on a page sized to it plus a 5 mm margin, with dimensions and notes at paper size" },
+                    "hatches": { "type": "string", "enum": ["patterns", "lines"], "description": "ai only (refused for other formats): patterns (default) makes each hatch one path filled with a pattern swatch named after its pattern, which comes back into Drift as that hatch; lines draws them as loose lines" },
                     "region": region, "width": { "type": "integer" },
                     "overwrite": { "type": "boolean", "description": "Replace an existing file this server didn't export without keeping its last version as <name>.bak (by default it is kept)" }
                 }),
@@ -821,7 +1083,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         },
         ToolSpec {
             name: "batch",
-            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}. A batch can't save (save_drawing after it); an export in it is written when it runs and isn't undone if a later call fails.",
+            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}; run_script can be one of them. A batch can't save (save_drawing after it); an export in it is written when it runs and isn't undone if a later call fails.",
             schema: object(
                 json!({
                     "calls": { "type": "array", "items": { "type": "object", "properties": {

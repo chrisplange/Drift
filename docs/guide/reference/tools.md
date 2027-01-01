@@ -13,7 +13,7 @@ button down, for the others. The place shows the one used last.
 | **Rectangle** | Polygon, Slot |
 | **Circle** | Ellipse, Partial ellipse |
 | **3-point arc** | Tangent arc, Center arc |
-| **Wall** | Walls from curves, Walls from lines |
+| **Wall** | Walls from curves, Walls from lines, Sweep |
 | **Trim** | Extend, Split |
 | **Fillet** | Chamfer |
 | **Linear array** | Circular array |
@@ -55,7 +55,7 @@ become dimensions when **Auto relations** is on.
 
 ## Build
 
-Walls, doors and windows, and blocks. **Join walls**, **Unjoin walls**
+Walls, trim, doors and windows, and blocks. **Join walls**, **Unjoin walls**
 and **Explode walls** are in the **Build** menu; **Walls from curves** and
 **Walls from lines** (walls found in an imported plan's pairs of face lines) are in the
 **Wall** tool's flyout too.
@@ -63,6 +63,7 @@ and **Explode walls** are in the **Build** menu; **Walls from curves** and
 | Tool | Key | What it does |
 |---|---|---|
 | **Wall** | W | Click the centreline corner by corner; back in the first corner closes a ring, Enter or Esc ends. Starting or ending anywhere in another wall joins it (in its corner: an L; along it: a T; along the run itself: a T into itself); other geometry is only snapped to. The preview shows the join before you click. W again (or A / L mid-run) switches to arcs (the end, then a point it curves through); drag at the next corner to bend the segment; Space steps the orientation (Left face → Right face → Centre); Backspace takes the last segment back. Top bar: **Thickness** (with presets), **Left face** / **Centre** / **Right face**, **Straight** / **Arc**, **Fill**. See [Walls](../tutorials/14-walls.md). Typed: Length, Tab, angle. |
+| **Sweep** | Shift+W | Trim along a path, as it looks from the front, with its miters: a baseboard, a chair rail, a crown, a casing. Click point by point; nothing need be there first. Back on the start closes it; Enter or Esc ends. Shift+W again (or A / L mid-run) switches to arcs (the end, then a point it curves through), and between runs to **Pick path**: click a line or curve that is there, then the side the trim goes on. Drag at the next corner to bend the segment; Space puts the trim on the path's other side; Backspace takes the last segment back. Top bar: the **profile** (the drawing's, or one to start with) and its type, **Reveal**, **Straight** / **Arc** / **Pick path**, **Left** / **Right**, **Flip**, **Miters**, **Caps**. See [Trim](../tutorials/17-trim.md). Typed: Length, Tab, angle. |
 | **Opening** | Shift+O | Hover a wall: the door, window or cased opening shows cut into it, centred on the pointer and kept clear of the corners; click to place (the tool stays in hand). Space steps through the four ways it opens (hinge left or right, into the room or out). A picked opening slides along its wall when dragged, and flips by its two arrows. Top bar: the drawing's **size set** (US imperial or generic metric), the **family** and **type** (named by its leaf; the wall is cut to its rough opening), the **Opening** width (any width will do), and the way it opens. See [Doors and windows](../tutorials/15-openings.md). Typed: offset from the nearer corner, Tab, width. |
 | **Place block** | I | Copies of the block picked in the **Blocks** panel follow the pointer; click to place. R turns the next copy 90°, X mirrors it. |
 
@@ -113,7 +114,7 @@ applied; they repeat picked block copies, texts and notes too), arrange (Ctrl+] 
 sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Simplify** (cleans up
 faulty geometry, as below), **Join corners** (an area
 fill's corners that touch but aren't one point), **Even curvature** (below), **Edit fill** (a shape's fill on its own),
-**Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
+**Detach offset** and **Detach sweep** (an offset or trim as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
 
 A DXF, DWG, PDF or SVG imported as geometry is simplified as it arrives, as an undo step of its
@@ -148,17 +149,24 @@ hides it and brings it back. **Reduce to outline** (in the panel, or in the comm
 OUTLINE) is for a thing drawn in more detail than a block wants, such as a light fitting with
 every rib of its shade: it leaves the picked curves, or the whole drawing, as their silhouette
 and the lines between their large parts. Closed areas smaller than a fiftieth of the whole, or
-long and thin, become one with their neighbours, and loose strokes go unless they are long. It
+long and thin, become one with their neighbours, and loose strokes go unless they are long. Gaps
+in what is left are closed (an end that meets nothing is joined to the nearest curve within a
+twentieth of the drawing's size), so that the outline is an area to fill. It
 removes drawn detail, as an undo step of its own; Simplify first, so that outlines are closed.
 Its panel has a **Detail** slider, from only the largest parts (areas over a fifth of the whole)
 to nearly everything (areas over a two-hundredth): let it go and the drawing follows, still as
-one undo step. **Reset** is the usual, **Keep** closes the panel, **Use as drawn** undoes it. Curves become one only on the same layer with the same look, line kind, group and
+one undo step. **Reset** is the usual, **Keep** closes the panel, **Use as drawn** undoes it. **AI Assist**, here
+and in the Simplify panel, is for a result that isn't what you wanted: it hands the job to an AI
+assistant connected to Drift (see [AI assistants](../ai/assistants.md)). Drift keeps what was
+tried for the assistant and copies a few words to the clipboard; paste them into the
+assistant's chat and say what you want different. Curves become one only on the same layer with the same look, line kind, group and
 shape. A curve with a relation, dimension or note on it, a wall, an array, an offset, and
 anything on a locked or hidden layer is left as it is. The status bar says what was done and
 how far anything moved. A coarse polygon (fewer than 16 sides to a turn) stays a polygon, and
 a spline or ellipse drawn in segments stays segments.
 
-Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate** menus, with its key,
+Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate** menus (on the
+canvas it works on, the model or a sheet), with its key,
 and in the command palette (Ctrl+K). With the **Select** tool and nothing in progress, Enter
 or Space repeats the last one.
 

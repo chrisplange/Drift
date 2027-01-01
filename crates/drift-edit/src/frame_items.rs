@@ -44,6 +44,8 @@ struct Key {
     analyzed: Option<u64>,
     status_colors: bool,
     dark: bool,
+    /// What was drawn in the other theme's ink ([`crate::on_fill::OnFill::stamp`]).
+    inked: u64,
     /// The stack the lists are grouped by (none: one list).
     stack: Option<usize>,
     groups: usize,
@@ -131,11 +133,12 @@ impl ItemsCache {
         let stack_at = stack.map(|s| std::ptr::from_ref(s) as usize);
         let groups = group_count(ed, stack);
         let editing = ed.block_edit.map(|e| e.instance);
-        // All but the revision and the stack as the lists were made for.
+        // All but the revision, the analysis and the stack as the lists were made for.
+        let inked = ed.on_fill(dark).stamp;
         let same_but_revision = |k: &Key| {
-            k.analyzed == ed.analyzed()
-                && k.status_colors == status_colors
+            k.status_colors == status_colors
                 && k.dark == dark
+                && k.inked == inked
                 && k.groups == groups
                 && k.marked == ed.marked()
                 && k.always_endpoints == ed.prefs.always_endpoints
@@ -147,11 +150,16 @@ impl ItemsCache {
         // (At the same revision the editor hands out the same stack: the one at that
         // address.)
         let current = self.key.as_ref().is_some_and(|k| {
-            k.revision == ed.doc.revision() && k.stack == stack_at && same_but_revision(k)
+            k.revision == ed.doc.revision()
+                && k.analyzed == ed.analyzed()
+                && k.stack == stack_at
+                && same_but_revision(k)
         });
         if !current {
             // Only geometry moved since (a drag): the items of what moved take their new
-            // shapes, in their places.
+            // shapes, in their places. (The drawing analyzed again, as when the drag ends:
+            // every item takes what that says of it too.)
+            let analyzed = (self.key.as_ref()).is_some_and(|k| k.analyzed != ed.analyzed());
             let moved = self
                 .key
                 .as_ref()
@@ -171,7 +179,8 @@ impl ItemsCache {
                 })
                 .and_then(|k| ed.doc.changes_since(k.lineage, k.revision))
                 .filter(|ch| !ch.layers);
-            let remade = moved.is_some_and(|ch| self.reshape(ed, &ch.entities));
+            let dof = analyzed.then_some(status_colors);
+            let remade = moved.is_some_and(|ch| self.reshape(ed, &ch.entities, dof));
             self.remade += usize::from(remade);
             // (The look at rest copies the picks: made only to make the lists afresh.)
             #[cfg(debug_assertions)]
@@ -202,6 +211,7 @@ impl ItemsCache {
                 analyzed: ed.analyzed(),
                 status_colors,
                 dark,
+                inked,
                 stack: stack_at,
                 groups,
                 selection: ed.selection.clone(),
@@ -339,14 +349,15 @@ impl ItemsCache {
     /// item's look comes from its entity's kind, style, layer, role, owner and what is
     /// picked, none of which a move changes, so only its shape is new, and its place holds
     /// what it held. With much of the drawing changed (a move of most of it), every item is
-    /// given its shape: quicker than finding the curves on each changed point. False (the
-    /// lists then half made) if an entity with a place has no shape now.
-    fn reshape(&mut self, ed: &Editor, changed: &[EntityId]) -> bool {
-        if changed.len() > ed.doc.len() / 8 {
+    /// given its shape: quicker than finding the curves on each changed point. With `dof`
+    /// (the status colors shown or not) every item is, and what the analysis says of it
+    /// with it. False (the lists then half made) if an entity shown has no shape now.
+    fn reshape(&mut self, ed: &Editor, changed: &[EntityId], dof: Option<bool>) -> bool {
+        if dof.is_some() || changed.len() > ed.doc.len() / 8 {
             self.remade_all += 1;
             for k in 0..self.slots.len() {
                 let (id, place) = self.slots[k];
-                if !self.reshape_one(ed, id, place) {
+                if !self.reshape_one(ed, id, place, dof) {
                     return false;
                 }
             }
@@ -361,7 +372,7 @@ impl ItemsCache {
             let Ok(at) = self.slots.binary_search_by_key(&id, |(e, _)| *e) else {
                 continue;
             };
-            if !self.reshape_one(ed, id, self.slots[at].1) {
+            if !self.reshape_one(ed, id, self.slots[at].1, None) {
                 return false;
             }
         }
@@ -369,18 +380,24 @@ impl ItemsCache {
     }
 
     /// [`reshape`](Self::reshape) for one entity at its place.
-    fn reshape_one(&mut self, ed: &Editor, id: EntityId, place: Place) -> bool {
+    fn reshape_one(&mut self, ed: &Editor, id: EntityId, place: Place, dof: Option<bool>) -> bool {
+        let (list, index, order, held) = place;
+        let item = match held {
+            Held::Item => &mut self.lists[list][index],
+            Held::Lit => match self.lit.binary_search_by_key(&(0, order, 0), |(o, _)| *o) {
+                Ok(k) => &mut self.lit[k].1,
+                Err(_) => return false,
+            },
+            // (An end or centre point kept out of the way, as most of a drawing's points
+            // are: a blank, wherever it is.)
+            Held::Hidden => return true,
+        };
         let Some(shape) = ed.index.shape(id) else {
             return false;
         };
-        let (list, index, order, held) = place;
-        match held {
-            Held::Item => self.lists[list][index].shape = *shape,
-            Held::Lit => match self.lit.binary_search_by_key(&(0, order, 0), |(o, _)| *o) {
-                Ok(k) => self.lit[k].1.shape = *shape,
-                Err(_) => return false,
-            },
-            Held::Hidden => {}
+        item.shape = *shape;
+        if let Some(status_colors) = dof {
+            item.dof = ed.shown_dof(id, status_colors);
         }
         true
     }
@@ -749,6 +766,55 @@ mod tests {
             cache.remade,
             cache.remade_all
         );
+    }
+
+    /// The drawing analyzed again as a move ends: the items keep their places and take what the
+    /// analysis says now (here a conflict, and its end), as a full rebuild gives them.
+    #[test]
+    fn items_take_a_new_analysis_in_their_places() {
+        let mut doc = drift_core::Document::new();
+        let p = [(0.0, 0.0), (20.0, 0.0)].map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        let line = doc.add_line(p[0], p[1]).unwrap();
+        let at = DVec2::ZERO;
+        for c in [
+            drift_core::Constraint::Fix { point: p[0], at },
+            drift_core::Constraint::Horizontal { line },
+            drift_core::Constraint::Distance {
+                a: p[0],
+                b: p[1],
+                value: 20.0,
+            },
+        ] {
+            doc.add_constraint(c).unwrap();
+        }
+        let mut ed = Editor::new(doc);
+        ed.selection = [line].into();
+        let mut cache = ItemsCache::default();
+        assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+        let lit = |cache: &mut ItemsCache, ed: &Editor| {
+            let lit = cache.prepare(ed, true, false, None);
+            cache.restore();
+            lit[0].dof
+        };
+        let met = lit(&mut cache, &ed);
+        for x in [47.0, 20.0] {
+            ed.doc.begin();
+            ed.doc.set_point(p[1], DVec2::new(x, 0.0)).unwrap();
+            ed.sync();
+            assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+            let (during, analyzed) = (cache.remade, ed.analyzed());
+            ed.doc.commit("Move");
+            ed.sync();
+            assert_ne!(ed.analyzed(), analyzed);
+            let now = lit(&mut cache, &ed);
+            assert_eq!(
+                now == met,
+                x == 20.0,
+                "{now:?} at {x}, {met:?} at its length"
+            );
+            assert!(kept(&mut cache, &ed, None) == as_before(&ed, None));
+            assert_eq!(cache.remade, during + 1, "{x}: made afresh as it ended");
+        }
     }
 
     #[test]

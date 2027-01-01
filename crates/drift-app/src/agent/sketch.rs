@@ -444,6 +444,9 @@ pub(crate) struct Hand {
     /// Which way lines leave each place they end at (into the line), to tell a corner from a
     /// line that another carries on.
     ends: HashMap<(i64, i64), Vec<DVec2>>,
+    /// The heads of leaders and dimensions (arrows, dots, ticks' solids), as their outlines
+    /// on the paper with their boxes: a line that ends on one stops there.
+    heads: Vec<(drift_core::Bounds, Vec<DVec2>)>,
     /// The paper's tooth: how much graphite takes at each pixel of a tile, and the tile in
     /// each colour and strength (of [`STRENGTHS`]) drawn so far.
     tooth: Vec<u8>,
@@ -452,6 +455,10 @@ pub(crate) struct Hand {
     /// How heavy its lines are beside the drawing's own.
     weights: super::raster::LineWeights,
 }
+
+/// The most a leader's or dimension's head is across (paper mm): a larger solid of an
+/// annotation is something else (a flag, a filled frame).
+const HEAD_MOST: f64 = 8.0;
 
 impl Hand {
     pub fn new(style: SketchStyle, frame: Frame, d: &Drawing, white_ink: bool) -> Self {
@@ -469,6 +476,29 @@ impl Hand {
                 }
             }
         }
+        // An annotation's small solids are its heads. (A mask is paper behind text.)
+        let mut heads = Vec::new();
+        for it in &d.items {
+            if it.layer != crate::output::ANNOTATION_LAYER {
+                continue;
+            }
+            let drift_draft::page::Prim::Fill {
+                rings, mask: false, ..
+            } = &it.prim
+            else {
+                continue;
+            };
+            for ring in rings.iter().filter(|r| r.len() >= 3) {
+                let ring: Vec<DVec2> = ring.iter().map(|p| *p * frame.paper).collect();
+                let mut b = drift_core::Bounds::EMPTY;
+                for p in &ring {
+                    b.include(*p);
+                }
+                if (b.max - b.min).max_element() <= HEAD_MOST {
+                    heads.push((b, ring));
+                }
+            }
+        }
         let (tooth, tile) = if style.medium == Medium::Pencil || style.tone != Tone::Marker {
             tooth(frame.px)
         } else {
@@ -479,6 +509,7 @@ impl Hand {
             frame,
             white_ink,
             ends,
+            heads,
             tooth,
             tile,
             tiles: HashMap::new(),
@@ -500,9 +531,40 @@ impl Hand {
             .is_some_and(|v| v.iter().any(|d| d.dot(into) < -0.95))
     }
 
-    /// How far a stroke runs on past the end `p` it leaves going `into` itself.
+    /// Whether the end at `p` is on a leader's or a dimension's head: in its outline, or
+    /// within a hair of it.
+    fn on_head(&self, p: DVec2) -> bool {
+        const NEAR: f64 = 0.15;
+        self.heads.iter().any(|(b, ring)| {
+            if p.x < b.min.x - NEAR
+                || p.y < b.min.y - NEAR
+                || p.x > b.max.x + NEAR
+                || p.y > b.max.y + NEAR
+            {
+                return false;
+            }
+            let n = ring.len();
+            let mut inside = false;
+            for i in 0..n {
+                let (a, c) = (ring[i], ring[(i + 1) % n]);
+                // (Near an edge counts: a line stops at its arrow's tip or its base.)
+                let ac = c - a;
+                let t = ((p - a).dot(ac) / ac.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                if (a + ac * t).distance(p) <= NEAR {
+                    return true;
+                }
+                if (a.y > p.y) != (c.y > p.y) && p.x < a.x + (p.y - a.y) * ac.x / ac.y {
+                    inside = !inside;
+                }
+            }
+            inside
+        })
+    }
+
+    /// How far a stroke runs on past the end `p` it leaves going `into` itself. Not at all
+    /// past an arrow or another head: a leader ends on what it points at.
     fn run_on(&self, p: DVec2, into: DVec2, last: f64, len: f64, seed: u32) -> f64 {
-        if self.style.overshoot_mm() <= 0.0 || self.carried_on(p, into) {
+        if self.style.overshoot_mm() <= 0.0 || self.carried_on(p, into) || self.on_head(p) {
             return 0.0;
         }
         // (A curve hardly runs on: straight on from its end isn't where a hand would go.)
@@ -1161,6 +1223,69 @@ mod tests {
             ..SketchStyle::default()
         };
         Stroke::new(vec![a, b], &style, 0, false).expect("a line")
+    }
+
+    /// A leader runs on past its free end, as a hand's line does, and never past its arrow:
+    /// it stops on what it points at. A solid too big to be a head doesn't stop it.
+    #[test]
+    fn a_line_does_not_run_on_past_its_arrow() {
+        use drift_draft::page::{Item, Pen, Prim};
+        let item = |prim: Prim| Item {
+            layer: crate::output::ANNOTATION_LAYER.into(),
+            pen: Pen::new(0.25),
+            prim,
+            clip: None,
+            hatch: false,
+            group: None,
+        };
+        let v = DVec2::new;
+        let solid = |ring: Vec<DVec2>| Prim::Fill {
+            rings: vec![ring],
+            triangles: Vec::new(),
+            mask: false,
+        };
+        let (tail, tip) = (v(20.0, 30.0), v(90.0, 30.0));
+        let mut d = Drawing::new(v(200.0, 100.0));
+        d.items.push(item(Prim::Polyline {
+            points: vec![tail, tip],
+            closed: false,
+        }));
+        // Its arrow, the tip on the line's end.
+        d.items
+            .push(item(solid(vec![tip, v(86.0, 31.0), v(86.0, 29.0)])));
+        // Another leader ending on its arrow's base, and a big solid with a line into it.
+        let base = v(86.0, 60.0);
+        d.items.push(item(solid(vec![
+            v(90.0, 60.0),
+            v(86.0, 61.0),
+            v(86.0, 59.0),
+        ])));
+        let flag: Vec<DVec2> = vec![
+            v(150.0, 20.0),
+            v(180.0, 20.0),
+            v(180.0, 50.0),
+            v(150.0, 50.0),
+        ];
+        d.items.push(item(solid(flag)));
+        let style = SketchStyle {
+            overshoot: 1.0,
+            ..SketchStyle::default()
+        }
+        .across(200.0);
+        let frame = Frame {
+            paper: 1.0,
+            px: 4.0,
+            inset: 0.0,
+            start: [0; 2],
+            height: 100.0,
+        };
+        let hand = Hand::new(style, frame, &d, false);
+        // (`into`: the way the line goes from that end into itself.)
+        let past = |p: DVec2, into: f64| hand.run_on(p, v(into, 0.0), 70.0, 70.0, 7);
+        assert!(past(tail, 1.0) > 0.0, "its free end runs on");
+        assert_eq!(past(tip, -1.0), 0.0, "not past the arrow's tip");
+        assert_eq!(past(base, -1.0), 0.0, "nor through its base");
+        assert!(past(v(150.0, 35.0), -1.0) > 0.0, "a big solid is no head");
     }
 
     #[test]

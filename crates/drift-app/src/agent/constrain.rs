@@ -154,7 +154,7 @@ fn line_gap(ed: &Editor, l1: EntityId, l2: EntityId) -> Result<Constraint, Strin
 }
 
 /// A dimension from its JSON description, with a placeholder value.
-fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
+pub(super) fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
     let doc = &ed.doc;
     let t = args::str_(d, "type")?;
     let e = |k: &str| args::entity_at(doc, d, k);
@@ -322,6 +322,7 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
     let list = args::array(a, "dimensions")?;
     let mut added = Vec::new();
     let mut held = Vec::new();
+    let mut made = Vec::new();
     for (i, d) in list.iter().enumerate() {
         let at = |e: String| format!("dimensions[{i}]: {e}");
         let c = dimension(&s.editor, d).map_err(at)?;
@@ -364,11 +365,13 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
         }
         draw_as(s, id, d).map_err(at)?;
         added.push(super::inspect::describe_constraint(&s.editor.doc, id));
+        made.push(super::laid::New::Dimension(id));
     }
     let mut v = json!({ "added": added });
     if !held.is_empty() {
         v["already_held"] = json!(held);
     }
+    super::laid::say_cut_off(s, &mut v, &made);
     Ok(v)
 }
 
@@ -400,7 +403,10 @@ fn draw_as(s: &mut Session, id: ConstraintId, a: &Value) -> Result<(), String> {
         _ => return Err("`extension_starts` is two distances in mm, or null for either".into()),
     };
     let spot = args::opt_vec2(a, "label_spot")?;
-    if arrows.is_none() && text_at.is_none() && starts.is_none() && spot.is_none() {
+    // (null puts the number back on its line.)
+    let unspot =
+        a.get("label_spot").is_some_and(Value::is_null) && s.editor.doc.label_spot(id).is_some();
+    if arrows.is_none() && text_at.is_none() && starts.is_none() && spot.is_none() && !unspot {
         return Ok(());
     }
     let doc = &mut s.editor.doc;
@@ -418,6 +424,9 @@ fn draw_as(s: &mut Session, id: ConstraintId, a: &Value) -> Result<(), String> {
         let spot = drift_core::LabelSpot { at, leader: false };
         doc.set_label_spot(id, Some(spot))
             .map_err(|e| e.to_string())?;
+    }
+    if unspot {
+        doc.set_label_spot(id, None).map_err(|e| e.to_string())?;
     }
     s.editor.commit("Dimension style");
     Ok(())
@@ -470,7 +479,9 @@ pub(super) fn set_dimension(s: &mut Session, a: &Value) -> Res {
         s.editor.commit("Move dimension");
     }
     draw_as(s, id, a)?;
-    Ok(json!({ "dimension": super::inspect::describe_constraint(&s.editor.doc, id) }))
+    let mut v = json!({ "dimension": super::inspect::describe_constraint(&s.editor.doc, id) });
+    super::laid::say_cut_off(s, &mut v, &[super::laid::New::Dimension(id)]);
+    Ok(v)
 }
 
 pub(super) fn remove(s: &mut Session, a: &Value) -> Res {
@@ -500,8 +511,26 @@ fn kind(v: Option<&str>) -> Result<Kind, String> {
     })
 }
 
+/// Every variable, as the tools list it.
+fn variables_now(s: &mut Session) -> Vec<(String, Value)> {
+    let doc = &s.editor.doc;
+    let eval = s.editor.evaluation();
+    doc.variables()
+        .map(|(id, v)| {
+            let value = match eval.value(doc, id) {
+                Some(Ok(x)) => args::num(x),
+                Some(Err(e)) => json!(format!("error: {}", e.0)),
+                None => Value::Null,
+            };
+            let said = json!({ "name": v.name, "expression": v.expr, "value": value });
+            (v.name.clone(), said)
+        })
+        .collect()
+}
+
 pub(super) fn variables(s: &mut Session, a: &Value) -> Res {
     let empty = Vec::new();
+    let before = variables_now(s);
     let set = match a.get("set") {
         Some(_) => args::array(a, "set")?,
         None => &empty,
@@ -554,18 +583,23 @@ pub(super) fn variables(s: &mut Session, a: &Value) -> Res {
                 .map_err(|e| format!("{name}: {e}"))?;
         }
     }
-    let doc = &s.editor.doc;
-    let eval = s.editor.evaluation();
-    let vars: Vec<Value> = doc
-        .variables()
-        .map(|(id, v)| {
-            let value = match eval.value(doc, id) {
-                Some(Ok(x)) => args::num(x),
-                Some(Err(e)) => json!(format!("error: {}", e.0)),
-                None => Value::Null,
-            };
-            json!({ "name": v.name, "expression": v.expr, "value": value })
-        })
+    // What was asked for and what followed it; the rest only when it is asked for (or nothing
+    // was changed, which asks to see them).
+    let named: Vec<&str> = (set.iter())
+        .filter_map(|v| v.get("name").and_then(Value::as_str))
         .collect();
-    Ok(json!({ "variables": vars }))
+    let changes = !set.is_empty() || a.get("remove").is_some_and(|v| !v.is_null());
+    let all = !changes || args::opt_bool(a, "all")?.unwrap_or(false);
+    let now = variables_now(s);
+    let total = now.len();
+    let vars: Vec<Value> = (now.into_iter())
+        .filter(|v| all || named.contains(&v.0.as_str()) || !before.contains(v))
+        .map(|(_, said)| said)
+        .collect();
+    let others = total - vars.len();
+    let mut out = json!({ "variables": vars });
+    if others > 0 {
+        out["unchanged"] = json!(others);
+    }
+    Ok(out)
 }

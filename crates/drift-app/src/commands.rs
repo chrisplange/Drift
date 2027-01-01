@@ -185,6 +185,8 @@ pub(crate) enum Command {
     ExplodeWalls,
     /// The picked offsets' curves as plain curves, no longer following their source (#247).
     DetachOffset,
+    /// The picked sweeps' lines as plain curves, no longer following their path (#1013).
+    DetachSweep,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
     /// X and Y follow the picked line or block copy, or global coordinates.
@@ -229,6 +231,8 @@ pub(crate) enum Command {
     /// The window with the drawing's keynotes, and the picker that puts one on a sheet.
     Keynotes,
     Keynote,
+    /// The window with the drawing's categories.
+    Categories,
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
@@ -504,6 +508,7 @@ pub(crate) enum When {
     Walls,
     /// An offset is picked (all of its pieces).
     Offsets,
+    Sweeps,
     /// A view picked: its crop in the model (nothing else picked), or on the sheet shown.
     PickedView,
     /// A view picked on the sheet shown.
@@ -595,6 +600,7 @@ impl When {
             When::SimilarSource => app.can_select_similar(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
+            When::Sweeps => !app.drawing.editor.selected_sweeps().is_empty(),
             When::PickedView => {
                 app.drawing
                     .picked_view
@@ -673,6 +679,7 @@ impl When {
             When::SimilarSource => "Pick one note, dimension or text first",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
+            When::Sweeps => "Pick a sweep",
             When::PickedView => "Pick a view's crop, or a view on a sheet",
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
@@ -862,6 +869,67 @@ impl Spec {
         self
     }
 
+    /// Whether it can ever do anything with this canvas, a sheet (`sheet`) or the model.
+    /// The top bar's menus leave out what can't; what only lacks a pick is shown greyed.
+    /// (The palette lists everything.)
+    pub(crate) fn on_canvas(&self, sheet: bool) -> bool {
+        use When as W;
+        if matches!(
+            self.when,
+            W::Sheet
+                | W::ViewOnSheet
+                | W::SheetChain
+                | W::LockableOnSheet
+                | W::LockedOnSheet
+                | W::AlignableOnSheet
+                | W::SpaceableOnSheet
+        ) {
+            return sheet;
+        }
+        if !sheet {
+            return true;
+        }
+        if let Command::Tool(kind) = self.command {
+            // (The paper has one arc, from its centre: the other two arcs are it, under
+            // names that say otherwise.)
+            return crate::app::sheet_draw::works_on_sheet(kind)
+                && !matches!(kind, ToolKind::ThreePointArc | ToolKind::TangentArc);
+        }
+        // These work on what is picked in the model, or start a tool of the model's.
+        // (A block from a file goes on the paper as a symbol, so it stays.)
+        !matches!(
+            self.when,
+            W::Model
+                | W::LinesForGrid
+                | W::Walls
+                | W::Curves
+                | W::ConstructionTarget
+                | W::ConvertibleGroup
+                | W::Copies
+                | W::TypedCopies
+                | W::Selection
+                | W::Distributable
+                | W::UnpinnedPicture
+                | W::PinnedPicture
+                | W::CoordinateBase
+                | W::JoinableCorners
+                | W::WeldToActive
+                | W::WeldPoints
+                | W::EvenJoint
+                | W::ClosedShapes
+                | W::Offsets
+                | W::Sweeps
+                | W::FilledShape
+        ) && !matches!(
+            self.command,
+            Command::Move
+                | Command::ZoomToSelection
+                | Command::InsertPicture
+                | Command::HideAnnotations
+                | Command::AnnotationsOffSheets
+        )
+    }
+
     /// The keys as a menu shows them: the first shortcut, or a tool's modal key. A tool in
     /// a cycle (C: circle, ellipse, partial ellipse) shows the cycle's key.
     pub(crate) fn key_text(&self, mac: bool) -> String {
@@ -1044,7 +1112,7 @@ pub(crate) const RAIL: &[RailGroup] = {
             slots: &[
                 Slot {
                     head: tool(T::Wall),
-                    more: &[K::WallsFromCurves, K::WallsFromLines],
+                    more: &[K::WallsFromCurves, K::WallsFromLines, tool(T::Sweep)],
                 },
                 Slot {
                     head: tool(T::Opening),
@@ -2596,34 +2664,6 @@ fn table() -> Vec<Spec> {
             .aliases(&["HATCH", "H", "BHATCH"]),
         // On a sheet's paper.
         Spec::new(
-            "sheet.north_arrow",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::NorthArrow),
-            "North arrow",
-            "A north arrow on this sheet's paper: click where it goes",
-        )
-        .when(When::Sheet)
-        .words("symbol compass orientation"),
-        Spec::new(
-            "sheet.scale_bar",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::ScaleBar),
-            "Scale bar",
-            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
-             follows that view's scale",
-        )
-        .when(When::Sheet)
-        .words("symbol graphic scale ruler"),
-        Spec::new(
-            "sheet.break_line",
-            C::Draw,
-            K::SheetSymbol(SymbolPick::BreakLine),
-            "Break line",
-            "A break line on this sheet's paper: click its two ends",
-        )
-        .when(When::Sheet)
-        .words("symbol zigzag cut"),
-        Spec::new(
             "sheet.index",
             C::Draw,
             K::SheetTable(TableSource::Sheets),
@@ -2681,16 +2721,6 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("table room schedule floor area total"),
         Spec::new(
-            "sheet.keynote",
-            C::Draw,
-            K::Keynote,
-            "Keynote",
-            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
-             about, then where it goes",
-        )
-        .when(When::Sheet)
-        .words("note tag number legend specification"),
-        Spec::new(
             "sheet.keynote_legend",
             C::Draw,
             K::SheetTable(TableSource::Keynotes),
@@ -2745,6 +2775,16 @@ fn table() -> Vec<Spec> {
         )
         .words("import revit list notes specification"),
         Spec::new(
+            "file.categories",
+            C::File,
+            K::Categories,
+            "Categories\u{2026}",
+            "The drawing's categories: what its blocks are, whatever layer their copies are on, \
+             and how high",
+        )
+        .aliases(&["CATEGORIES"])
+        .words("type kind furniture casework family object height classify"),
+        Spec::new(
             "sheet.table",
             C::Draw,
             K::SheetTable(TableSource::Typed),
@@ -2775,6 +2815,23 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Curves)
         .words("convert faces import dwg dxf plan pairs"),
+        tool("build.sweep", C::Build, ToolKind::Sweep)
+            .keys(const { &[shift(Key::W)] })
+            .aliases(&["SWEEP"])
+            .words(
+                "trim casing baseboard skirting chair rail crown cornice moulding molding \
+                 architrave profile miter mitre",
+            ),
+        Spec::new(
+            "build.detach_sweep",
+            C::Build,
+            K::DetachSweep,
+            "Detach sweep",
+            "Turn the picked trim into plain curves that no longer follow their path",
+        )
+        .when(When::Sweeps)
+        .aliases(&["DETACHSWEEP"])
+        .words("explode plain curves trim"),
         tool("build.opening", C::Build, ToolKind::Opening)
             .keys(const { &[shift(Key::O)] })
             .aliases(&["DOOR", "DR", "WINDOW", "WN", "OPENING"])
@@ -3019,6 +3076,16 @@ fn table() -> Vec<Spec> {
             .keys(const { &[plain(Key::N)] })
             .aliases(&["LEADER", "LE", "MLEADER", "MLD"]),
         tool("annotate.callout", C::Annotate, ToolKind::Callout).when(When::Debug),
+        Spec::new(
+            "sheet.keynote",
+            C::Annotate,
+            K::Keynote,
+            "Keynote",
+            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
+             about, then where it goes",
+        )
+        .when(When::Sheet)
+        .words("note tag number legend specification"),
         tool("annotate.section", C::Annotate, ToolKind::Section),
         tool("annotate.elevation", C::Annotate, ToolKind::Elevation),
         tool("annotate.grid", C::Annotate, ToolKind::Grid)
@@ -3029,6 +3096,34 @@ fn table() -> Vec<Spec> {
             "DCE",
             "CENTERMARK",
         ]),
+        Spec::new(
+            "sheet.north_arrow",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::NorthArrow),
+            "North arrow",
+            "A north arrow on this sheet's paper: click where it goes",
+        )
+        .when(When::Sheet)
+        .words("symbol compass orientation"),
+        Spec::new(
+            "sheet.scale_bar",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::ScaleBar),
+            "Scale bar",
+            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
+             follows that view's scale",
+        )
+        .when(When::Sheet)
+        .words("symbol graphic scale ruler"),
+        Spec::new(
+            "sheet.break_line",
+            C::Annotate,
+            K::SheetSymbol(SymbolPick::BreakLine),
+            "Break line",
+            "A break line on this sheet's paper: click its two ends",
+        )
+        .when(When::Sheet)
+        .words("symbol zigzag cut"),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
         Spec::new(
             "annotate.make_grid_lines",
@@ -3123,6 +3218,7 @@ fn table() -> Vec<Spec> {
             "Tag all doors",
             "A tag with its mark for each door the picked view shows that has none",
         )
+        .menu("Doors")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark schedule label"),
@@ -3133,6 +3229,7 @@ fn table() -> Vec<Spec> {
             "Tag all windows",
             "A tag with its mark for each window the picked view shows that has none",
         )
+        .menu("Windows")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark schedule label"),
@@ -3143,6 +3240,7 @@ fn table() -> Vec<Spec> {
             "Tag all openings",
             "A tag with its mark for each cased opening the picked view shows that has none",
         )
+        .menu("Openings")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("mark label"),
@@ -3153,6 +3251,7 @@ fn table() -> Vec<Spec> {
             "Tag all blocks",
             "A tag with its type for each block the picked view shows that has none",
         )
+        .menu("Blocks")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("symbol type label"),
@@ -3163,6 +3262,7 @@ fn table() -> Vec<Spec> {
             "Tag all walls",
             "A tag with its thickness for each wall the picked view shows that has none",
         )
+        .menu("Walls")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("thickness label"),
@@ -3173,6 +3273,7 @@ fn table() -> Vec<Spec> {
             "Tag all fills",
             "A tag with its area for each fill the picked view shows that has none",
         )
+        .menu("Fills")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("area hatch label"),
@@ -3184,6 +3285,7 @@ fn table() -> Vec<Spec> {
             "A tag with its number, name and area for each room the picked view shows that has \
              none",
         )
+        .menu("Rooms")
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("area space label"),

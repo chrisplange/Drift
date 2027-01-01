@@ -2967,10 +2967,19 @@ fn fill_meshes(
     ed: &mut Editor,
     cache: &mut crate::fills::MeshCache,
 ) -> std::collections::BTreeMap<FillId, drift_core::FillMesh> {
+    fill_meshes_within(ed, cache, 1000.0)
+}
+
+/// [`fill_meshes`] of what is within `reach` of the origin.
+fn fill_meshes_within(
+    ed: &mut Editor,
+    cache: &mut crate::fills::MeshCache,
+    reach: f64,
+) -> std::collections::BTreeMap<FillId, drift_core::FillMesh> {
     let patterns = crate::fills::PatternLibrary::default();
     let view = drift_core::Bounds {
-        min: v(-1000.0, -1000.0),
-        max: v(1000.0, 1000.0),
+        min: DVec2::splat(-reach),
+        max: DVec2::splat(reach),
     };
     crate::fills::fill_graphics(ed, cache, &patterns, view, 0.01, false)
         .groups
@@ -3083,6 +3092,68 @@ fn a_moving_fills_mesh_moves_with_it_and_is_made_afresh_where_it_lands() {
             (&vertices, &indices)
         );
     }
+}
+
+/// Many fills carried by a move are tessellated afresh a few a frame once it has landed, the
+/// others drawn where they landed all the same, and all of them within a few frames.
+#[test]
+fn many_fills_a_move_carried_are_made_afresh_over_a_few_frames() {
+    let mut ed = Editor::new(Document::new());
+    ed.doc.begin();
+    for k in 0..160 {
+        let o = v(f64::from(k % 16) * 30.0, f64::from(k / 16) * 30.0);
+        let p = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 20.0)]
+            .map(|(x, y)| ed.doc.add_point(o + v(x, y)));
+        let sides: Vec<EntityId> = (0..4)
+            .map(|n| ed.doc.add_line(p[n], p[(n + 1) % 4]).unwrap())
+            .collect();
+        ed.doc.add_fill(drift_core::Fill::new(
+            sides,
+            o + v(5.0, 5.0),
+            drift_core::FillKind::Solid,
+        ));
+    }
+    assert!(ed.commit("Shapes"));
+    ed.settle_areas();
+    let count = ed.doc.fills().count();
+    let mut cache = crate::fills::MeshCache::default();
+    fill_meshes_within(&mut ed, &mut cache, 1e6);
+    assert!(count > 128 && cache.made() == count, "{count} fills");
+    let by = v(123.4, -56.7);
+    let points: Vec<_> = (ed.doc.iter())
+        .filter_map(|(id, e)| match e.kind {
+            drift_core::EntityKind::Point(p) => Some((id, p)),
+            _ => None,
+        })
+        .collect();
+    ed.doc.begin();
+    ed.fill_shapes();
+    ed.doc.move_points(&points, by);
+    ed.sync();
+    fill_meshes_within(&mut ed, &mut cache, 1e6);
+    assert_eq!(cache.made(), count, "tessellated again mid-move");
+    assert!(ed.commit("Move"));
+    ed.settle_areas();
+    for frame in 0.. {
+        let before = cache.made();
+        let meshes = fill_meshes_within(&mut ed, &mut cache, 1e6);
+        for (id, mesh) in &meshes {
+            let (vertices, indices) = tessellated(&mut ed, *id);
+            assert_eq!(mesh.indices, indices);
+            let off = mesh.vertices.iter().zip(&vertices);
+            assert!(
+                off.into_iter().all(|(a, b)| a.distance(*b) <= 1e-6),
+                "{id:?}"
+            );
+        }
+        let made = cache.made() - before;
+        assert!(made <= 64, "frame {frame}: {made} at once");
+        if made == 0 {
+            assert!(frame >= count / 64, "all of them by frame {frame}");
+            break;
+        }
+    }
+    assert_eq!(cache.made(), 2 * count, "each made afresh once");
 }
 
 /// A wall poché whose outline can't be found shows as lost at once, while the edit's other
@@ -3243,4 +3314,47 @@ fn the_area_between_nested_ellipses_in_concentric_circles_has_the_inner_one_as_a
     assert_eq!(fill.holes.len(), 1);
     assert!(!fill.contains(c));
     assert!((fill.area / want - 1.0).abs() < 0.01, "{}", fill.area);
+}
+
+/// A panel beside a new area whose fourth side is the panel's own: two lines end to end on
+/// another layer, where a rail ends too. Three new lines close it, and it can be filled. In a
+/// drawing that finds each layer's areas on their own they don't, and the refusal says which
+/// layers it is split between.
+#[test]
+fn an_area_closed_by_lines_on_two_layers_fills_or_says_why_not() {
+    let mut ed = Editor::default();
+    let (left, right) = (15811.4, 16195.575);
+    ed.doc.begin();
+    let existing = ed.doc.add_layer(drift_core::Layer::new("Existing"));
+    let at = |ed: &mut Editor, x: f64, y: f64| ed.doc.add_point(v(x, y));
+    let low = at(&mut ed, left, 0.0);
+    let mid = at(&mut ed, left, 2533.65);
+    let high = at(&mut ed, left, 2552.7);
+    let far = at(&mut ed, 15000.0, 2533.65);
+    let old =
+        [(low, mid), (mid, high), (mid, far)].map(|(a, b)| ed.doc.add_line(a, b).expect("a line"));
+    for id in old {
+        ed.doc.set_entity_layer(id, existing).expect("a layer");
+    }
+    let (top, bottom) = (at(&mut ed, right, 2552.7), at(&mut ed, right, 0.0));
+    for (a, b) in [(high, top), (top, bottom), (bottom, low)] {
+        ed.doc.add_line(a, b).expect("a line");
+    }
+    ed.commit("Panel");
+    let inside = v(16000.0, 1000.0);
+    ed.change_rules(|r| r.regions_by_layer = true);
+    let why = ed.add_fill_at(inside).expect_err("not closed on one layer");
+    assert!(
+        why.contains("different layers") && why.contains("Existing"),
+        "{why}"
+    );
+    // (Where nothing is closed on any layers, it says only that.)
+    let why = ed.add_fill_at(v(0.0, 0.0)).expect_err("nothing there");
+    assert_eq!(why, "Click inside a closed area to fill it");
+    ed.change_rules(|r| r.regions_by_layer = false);
+    let id = ed
+        .add_fill_at(inside)
+        .expect("closed by both layers' lines");
+    let (area, _) = found(&mut ed, id);
+    assert!(close(area, (right - left) * 2552.7), "{area}");
 }

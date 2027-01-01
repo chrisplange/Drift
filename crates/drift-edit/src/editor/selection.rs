@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::build::BuildObject;
+use crate::picks_at::{reach, within_twice};
 use drift_core::LayerId;
 
 /// The curves drawn on top of earlier ones ([`Editor::overlapping`]), kept from one revision
@@ -18,10 +19,24 @@ pub(crate) struct Overlaps {
     /// leaves them (Make walls, Explode, their undo) is looked at again though it is
     /// otherwise unchanged.
     walled: HashSet<EntityId>,
+    /// Every curve of a big drawing where it was at `revision`: moved from there all by one
+    /// offset, they overlap as they did (#253). Empty when not known.
+    curves: Vec<(EntityId, Shape)>,
+    /// How far from the origin they reached when all of them were last looked at.
+    reach: f64,
     found: std::rc::Rc<Vec<EntityId>>,
 }
 
+/// Entities from which the overlaps keep where each curve was (a small drawing is looked
+/// through again in no time).
+const MANY_CURVES: usize = 2048;
+
 impl Overlaps {
+    /// Let go of where the curves were: the next big change looks through them all.
+    pub(super) fn rest(&mut self) {
+        self.curves = Vec::new();
+    }
+
     fn add(&mut self, upper: EntityId, lower: EntityId) {
         self.over.entry(upper).or_default().insert(lower);
         self.under.entry(lower).or_default().insert(upper);
@@ -254,6 +269,19 @@ impl Editor {
                         c.add(upper, lower);
                     }
                 }
+                for id in &changed {
+                    let now = self.index.shape(*id);
+                    let is_curve = |e: &drift_core::Entity| !e.kind.is_point();
+                    match (c.curves.binary_search_by_key(id, |(c, _)| *c), now) {
+                        (Ok(at), Some(now)) => c.curves[at].1 = *now,
+                        // (One made, deleted, hidden or shown.)
+                        (Ok(_), None) => c.curves.clear(),
+                        (Err(_), Some(_)) if self.doc.get(*id).is_some_and(is_curve) => {
+                            c.curves.clear();
+                        }
+                        (Err(_), _) => {}
+                    }
+                }
                 c.revision = revision;
                 c.found = std::rc::Rc::new(
                     c.over
@@ -264,6 +292,15 @@ impl Editor {
                 );
                 c.found.clone()
             }
+            (Some(c), None) if self.moved_as_one(c) => {
+                for (id, was) in &mut c.curves {
+                    if let Some(now) = self.index.shape(*id) {
+                        *was = *now;
+                    }
+                }
+                c.revision = revision;
+                c.found.clone()
+            }
             _ => {
                 let mut c = Overlaps {
                     revision,
@@ -271,6 +308,7 @@ impl Editor {
                     walled: self.walled(),
                     ..Default::default()
                 };
+                let big = self.doc.len() >= MANY_CURVES;
                 for (id, e) in self.doc.iter() {
                     if e.kind.is_point() {
                         continue;
@@ -278,13 +316,44 @@ impl Editor {
                     for lower in self.under(id) {
                         c.add(id, lower);
                     }
+                    if big && let Some(shape) = self.index.shape(id) {
+                        c.curves.push((id, *shape));
+                    }
                 }
+                c.reach = reach(c.curves.iter().map(|(_, s)| s));
                 c.found = std::rc::Rc::new(c.over.keys().copied().collect());
                 let found = c.found.clone();
                 *cache = Some(c);
                 found
             }
         }
+    }
+
+    /// Whether every curve of the drawing, the same ones, is where `c` had it but for one
+    /// offset, with the same of them walls', and about as far from the origin as when they were
+    /// looked through (curves lie on each other by a tolerance that grows with that).
+    fn moved_as_one(&self, c: &Overlaps) -> bool {
+        let Some((first, was)) = c.curves.first() else {
+            return false;
+        };
+        let Some(now) = self.index.shape(*first) else {
+            return false;
+        };
+        if c.lineage != self.doc.lineage() || !self.index.is_current(&self.doc) {
+            return false;
+        }
+        let by = crate::fills::anchor(now) - crate::fills::anchor(was);
+        let curves = (self.doc.iter())
+            .filter(|(_, e)| !e.kind.is_point())
+            .filter_map(|(id, _)| Some((id, self.index.shape(id)?)));
+        let mut was = c.curves.iter();
+        let same = curves.into_iter().all(|(id, now)| {
+            was.next()
+                .is_some_and(|(w, s)| *w == id && crate::fills::moved_by(s, now, by))
+        });
+        // (Against where they were looked through, not the last move: many short ones add up.)
+        let far = reach(c.curves.iter().filter_map(|(id, _)| self.index.shape(*id)));
+        same && was.next().is_none() && within_twice(far, c.reach) && c.walled == self.walled()
     }
 
     /// Block copies placed on another copy of the same block with the same turn, scale and
@@ -349,26 +418,28 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Every entity a wall owns ([`Self::wall_geometry`]).
+    /// Every entity a wall or a sweep owns ([`Self::wall_geometry`]).
     fn walled(&self) -> HashSet<EntityId> {
-        if !self.doc.has_walls() {
+        if !self.doc.has_walls() && !self.doc.has_sweeps() {
             return HashSet::new();
         }
         let owners = self.wall_owners();
         owners
             .of
             .iter()
-            .filter(|(_, o)| o.wall().is_some())
+            .filter(|(_, o)| o.wall().is_some() || matches!(o, drift_core::Owner::Sweep(_)))
             .map(|(id, _)| *id)
             .collect()
     }
 
     /// Whether an entity is a wall's own geometry (its centreline, faces, ends, corners and
     /// jambs, or an opening's symbol): walls draw their pieces along each other and along
-    /// the lines they were made from, so these never count as overlapping.
+    /// the lines they were made from, so these never count as overlapping. Nor a sweep's: its
+    /// first line can lie on its path.
     fn wall_geometry(&self) -> impl Fn(EntityId) -> bool + Clone + 'static {
-        let owners = self.doc.has_walls().then(|| self.wall_owners());
-        move |id| owners.as_ref().is_some_and(|o| o.wall(id).is_some())
+        let any = self.doc.has_walls() || self.doc.has_sweeps();
+        let owners = any.then(|| self.wall_owners());
+        move |id| (owners.as_ref()).is_some_and(|o| o.wall(id).is_some() || o.sweep(id).is_some())
     }
 
     /// The earlier curves `id` is drawn over, as the index has the shapes.
@@ -594,6 +665,10 @@ impl Editor {
                 return set;
             }
         }
+        // A line of a sweep picks the sweep.
+        if let Some(s) = self.sweep_of(id) {
+            return self.sweep_pick_set(s);
+        }
         // A copy's curve picks its array: every copy (in the open one, that copy).
         if self.array_of(id).is_some() {
             return self.whole_copies([id]);
@@ -614,7 +689,7 @@ impl Editor {
     /// Widen the selection to whole groups (except the open one).
     pub fn expand_groups(&mut self) {
         // (Walls' faces picked by a box are their walls; an offset's pieces, the offset.)
-        if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
+        if self.doc.has_made() {
             let faces: Vec<EntityId> = self
                 .selection
                 .iter()
@@ -656,6 +731,7 @@ impl Editor {
         // check, as in `pick_set`.)
         let mut built = HashMap::new();
         let mut offsets = HashMap::new();
+        let mut sweeps = HashSet::new();
         let mut copies = Vec::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
@@ -677,6 +753,12 @@ impl Editor {
                     .entry(x)
                     .or_insert_with(|| gather(self.offset_pick_set(x), &mut out))
             {
+                continue;
+            }
+            if let Some(s) = self.sweep_of(id) {
+                if sweeps.insert(s) {
+                    out.extend(self.sweep_pick_set(s));
+                }
                 continue;
             }
             if self.array_of(id).is_some() {

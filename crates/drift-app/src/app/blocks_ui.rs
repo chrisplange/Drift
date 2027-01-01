@@ -9,7 +9,7 @@ use crate::*;
 /// What the Blender profile checkbox does.
 const PROFILE_HINT: &str = "Saving writes the block's curves, from its base point, to a \
     profiles file beside the drawing, for the Drift add-on to sweep or lathe in \
-    Blender. After that Blender follows each change";
+    Blender. After that Blender follows each change. The Sweep tool lists it too";
 
 /// A block's curves fitted into `rect`.
 fn paint_block(
@@ -558,7 +558,8 @@ impl DriftApp {
             .get(&block)
             .copied()
             .unwrap_or(0);
-        if copies == 0 && self.drawing.editor.doc.block_symbols(block) == 0 {
+        let doc = &self.drawing.editor.doc;
+        if copies == 0 && doc.block_symbols(block) == 0 && doc.sets_swept(block).is_empty() {
             self.delete_block(block, now);
         } else {
             self.drawing.confirm_delete_block = Some(block);
@@ -775,6 +776,13 @@ impl DriftApp {
                 );
             }
         }
+        if ui
+            .button("Categories…")
+            .on_hover_text("What the drawing's blocks are, and how high")
+            .clicked()
+        {
+            self.open_categories();
+        }
         ui.separator();
         ui.label(egui::RichText::new("Thumbnails").small().weak());
         for (size, label) in BlockTiles::ALL {
@@ -849,6 +857,7 @@ impl DriftApp {
         let mut edit_types = None;
         let mut select = None;
         let mut save = None;
+        let mut mark = None;
         let mut replace = None;
         let mut delete = None;
         // Each block's types, and the one a click places: the last picked on its tile, else
@@ -926,6 +935,15 @@ impl DriftApp {
                 if *copies > 0 && ui.button("Select all copies").clicked() {
                     select = Some(*id);
                 }
+                ui.menu_button("Category", |ui| self.category_items(ui, &[*id]));
+                let mut profile = b.profile;
+                if crate::theme::checkbox(ui, &mut profile, "Blender profile")
+                    .on_hover_text(PROFILE_HINT)
+                    .changed()
+                {
+                    mark = Some((*id, profile));
+                    ui.close();
+                }
                 if ui.button("Save block as…").clicked() {
                     save = Some((*id, shown));
                 }
@@ -962,6 +980,9 @@ impl DriftApp {
         }
         if let Some((id, set)) = save {
             self.start_save_block(id, set);
+        }
+        if let Some((id, profile)) = mark {
+            self.drawing.editor.set_block_profile(id, profile);
         }
         if let Some(id) = replace {
             self.start_replace_block(id);
@@ -1236,6 +1257,7 @@ impl DriftApp {
             if let Some(b) = replace {
                 self.drawing.editor.replace_block(b);
             }
+            self.copies_category_row(ui);
             // A block that follows a file is changed there: what it follows, and how they
             // stand.
             if let Some(link) = &follows {

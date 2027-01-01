@@ -4,7 +4,7 @@
 //! ([`crate::align`]): a block copy, a group, a closed shape, a wall or a text goes whole, no
 //! relation is left, and if one can't get to its place nothing moves.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use drift_core::tolerance::same;
 use drift_core::{
@@ -423,14 +423,64 @@ impl Rings {
 impl Editor {
     /// Whether three or more objects are picked that can be told apart, one way or the other.
     pub fn can_distribute(&self) -> bool {
-        // (At least as many picks as objects.)
-        self.selection.len() + self.selected_instances.len() + self.selected_texts.len() >= FEWEST
-            && [Axis::Horizontal, Axis::Vertical].iter().any(|axis| {
+        let found = || {
+            [Axis::Horizontal, Axis::Vertical].iter().any(|axis| {
                 self.objects_picked(*axis)
                     // (Those that can't move, or that a relation ties together, are refused
                     // when asked, with the reason.)
                     .map_or(true, |picked| picked.untied >= FEWEST)
             })
+        };
+        // (At least as many picks as objects.)
+        if self.selection.len() + self.selected_instances.len() + self.selected_texts.len() < FEWEST
+        {
+            return false;
+        }
+        // (Sorting all of a big pick into objects took most of the frame it was picked in.)
+        if self.three_stand_apart() {
+            debug_assert!(found(), "three curves that share nothing are three objects");
+            return true;
+        }
+        found()
+    }
+
+    /// Whether three of the picked curves share no point, nor any curve that leads from one to
+    /// another: three objects, whatever else is picked. Only looked for where that is all that
+    /// joins curves (no walls, offsets, arrays, sweeps or groups, nothing hidden), and not far: false
+    /// says nothing.
+    pub(crate) fn three_stand_apart(&self) -> bool {
+        /// Curves looked at before giving up.
+        const MOST: usize = 4096;
+        let doc = &self.doc;
+        let plain = !doc.has_made()
+            && doc.groups().next().is_none()
+            && doc.layers().all(|(_, l)| l.visible)
+            && self.index.is_current(doc);
+        if !plain {
+            return false;
+        }
+        let mut seen: HashSet<EntityId> = HashSet::new();
+        let mut apart = 0;
+        for &id in self.selection.iter().take(MOST) {
+            let curve = doc.get(id).is_some_and(|e| !e.kind.is_point());
+            if !curve || self.index.shape(id).is_none() || !seen.insert(id) {
+                continue;
+            }
+            let mut left = vec![id];
+            while let Some(c) = left.pop() {
+                let points = doc.get(c).into_iter().flat_map(|e| e.kind.points());
+                let on = points.flat_map(|p| self.index.users_of(p));
+                left.extend(on.filter(|c| seen.insert(*c)));
+                if seen.len() > MOST {
+                    return false;
+                }
+            }
+            apart += 1;
+            if apart == FEWEST {
+                return true;
+            }
+        }
+        false
     }
 
     /// Space the picked objects evenly along `axis`, once, as one undo step. Nothing is left

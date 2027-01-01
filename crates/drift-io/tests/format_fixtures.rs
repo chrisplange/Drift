@@ -186,9 +186,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             0
         };
+        // (From 54.31 the path of a sweep: a jamb and an arc, with their four points.)
+        let has_sweeps = (version, addition) >= (54, 31);
+        let swept = if has_sweeps { 6 } else { 0 };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources + hinges,
+            ENTITIES
+                + kept_corner
+                + offset_sources
+                + collar
+                + 18 * linked
+                + array_sources
+                + hinges
+                + swept,
             "{}",
             at("entities")
         );
@@ -400,6 +410,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             if (version, addition) < (54, 28) {
                 want.relative = String::new();
             }
+            // (54.30) The camera it is of.
+            if (version, addition) < (54, 30) {
+                (want.camera, want.in_place) = Default::default();
+            }
             assert_eq!(models, [want], "{}", at("a model's views"));
         } else {
             assert_eq!(models, [], "{}", at("no models"));
@@ -417,6 +431,45 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             );
         } else {
             assert_eq!(made_of, [], "{}", at("no block layers"));
+        }
+        // (54.29) The drawing's categories, and what its blocks are and how high.
+        let categories: Vec<_> = (doc.categories())
+            .map(|(_, c)| (c.name.clone(), c.height))
+            .collect();
+        let of = |name: &str| {
+            let block = doc.block_named(name).and_then(|id| doc.block(id));
+            let block = block.expect("the block");
+            let category = block.category.and_then(|c| doc.category(c));
+            (category.map(|c| c.name.clone()), block.height)
+        };
+        let wide = doc.block_named("Table").and_then(|id| doc.block(id));
+        let wide = wide.and_then(|b| b.sets.get(&1)).and_then(|s| s.height);
+        if (version, addition) >= (54, 29) {
+            let high = drift_core::Height::to;
+            let want = [
+                ("Furniture".to_owned(), Some(high(750.0))),
+                ("Symbols".to_owned(), None),
+            ];
+            assert_eq!(categories, want, "{}", at("categories"));
+            assert_eq!(
+                of("Table"),
+                (Some("Furniture".into()), None),
+                "{}",
+                at("table")
+            );
+            let shelf = drift_core::Height::between(1400.0, 2100.0);
+            let bench = (Some("Symbols".into()), Some(shelf));
+            assert_eq!(of("Bench"), bench, "{}", at("bench"));
+            assert_eq!(wide, Some(high(900.0)), "{}", at("a type's height"));
+        } else {
+            assert_eq!(categories, [], "{}", at("no categories"));
+            let plain = |b: &drift_core::Block| {
+                b.category.is_none()
+                    && b.height.is_none()
+                    && b.sets.values().all(|s| s.height.is_none())
+            };
+            assert!(doc.blocks().all(|(_, b)| plain(b)), "{}", at("blocks"));
+            assert_eq!(wide, None, "{}", at("no type's height"));
         }
         // (54.20) A block's text.
         let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
@@ -607,7 +660,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let following = usize::from((version, addition) >= (54, 19));
         assert_eq!(
             doc.blocks().count(),
-            BLOCKS + parametric + tucked + following,
+            BLOCKS + parametric + tucked + following + usize::from(has_sweeps),
             "{}",
             at("blocks")
         );
@@ -1290,6 +1343,30 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 !report.changed,
                 "{}",
                 at(&format!("offsets regenerate: {report:?}"))
+            );
+        }
+        // Sweeps (54.31): a casing of two types round a jamb and an arched head, of the wide one;
+        // making it again changes nothing.
+        assert_eq!(doc.sweeps().count(), usize::from(has_sweeps));
+        if let Some((_, s)) = doc.sweeps().next() {
+            let block = doc.block(s.profile).unwrap();
+            assert_eq!(block.sets[&s.set].name, "Wide", "{}", at("a sweep's type"));
+            let settings = (s.reveal.clone(), s.flip, s.caps, s.mitres, s.own_path);
+            let reveal = drift_core::Amount {
+                value: 5.0,
+                expr: Some("10 / 2".into()),
+            };
+            let want = (reveal, true, [true, false], true, true);
+            assert_eq!(settings, want, "{}", at("a sweep's settings"));
+            // (Three lines along two curves, a mitre and a cap.)
+            assert_eq!(s.lines.len(), 3, "{}", at("a sweep's lines"));
+            assert_eq!(s.made.curves.len(), 8, "{}", at("what a sweep made"));
+            let mut regenerated = doc.clone();
+            let report = drift_geom::sweeps::regenerate(&mut regenerated);
+            assert!(
+                !report.changed && report.notices.is_empty(),
+                "{}",
+                at(&format!("sweeps regenerate: {report:?}"))
             );
         }
         // Arrays (54.5): a row of four places, one empty, and a ring of four; from 54.14 the
@@ -2655,6 +2732,10 @@ fn fixture_drawing() -> Document {
     // (54.25) Some of its curves are the views of a 3D model.
     let model = fixture_model(&doc);
     doc.add_model(model).unwrap();
+    // (54.29) What blocks are, and how high.
+    fixture_categories(&mut doc);
+    // (54.31) A profile run along a path.
+    add_sweep(&mut doc);
     doc
 }
 
@@ -2754,6 +2835,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
         file: "house.obj".into(),
         hash: 0x1f2e_3d4c_5b6a_7988,
         relative: "models/house.obj".into(),
+        camera: "South".into(),
+        in_place: true,
         unit_mm: 25.4,
         // (Y up, as OBJ files are.)
         turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],
@@ -4008,4 +4091,107 @@ fn broken_value_limits_are_passed_over() {
             .limits
             .is_empty()
     );
+}
+
+/// The fixture's categories (54.29): one with a height, which the table is of, its wide
+/// type with a height of its own; and one without, which the bench is of, with its own.
+fn fixture_categories(doc: &mut Document) {
+    use drift_core::{Category, Height};
+    let furniture = doc.add_category(Category::new("Furniture", Some(Height::to(750.0))));
+    let symbols = doc.add_category(Category::new("Symbols", None));
+    let table = doc.block_named("Table").expect("the table");
+    let mut block = doc.block(table).expect("the table").clone();
+    block.category = Some(furniture);
+    if let Some(wide) = block.sets.get_mut(&1) {
+        wide.height = Some(Height::to(900.0));
+    }
+    doc.set_block(table, block);
+    let bench = doc.block_named("Bench").expect("the bench");
+    let mut block = doc.block(bench).expect("the bench").clone();
+    block.category = Some(symbols);
+    block.height = Some(Height::between(1400.0, 2100.0));
+    doc.set_block(bench, block);
+}
+
+/// A sweep (54.31): a casing of two types, the wide one of them round a jamb and the arch it
+/// runs into at an angle, clear of the rest, with its lines made. Its path was drawn for it.
+fn add_sweep(doc: &mut Document) {
+    use drift_core::blocks::ValueSet;
+    use drift_core::{Amount, Block, BlockItem, LineKind, Shape, Side, Sweep};
+    let v = DVec2::new;
+    // A flat back band, and a face lower than it.
+    let casing = |face: f64, band: f64| -> Vec<BlockItem> {
+        let points = [
+            v(0.0, 0.0),
+            v(band, 0.0),
+            v(band, 20.0),
+            v(face, 20.0),
+            v(face, 12.0),
+            v(0.0, 12.0),
+        ];
+        let line = |k: usize| BlockItem {
+            shape: Shape::Line {
+                a: points[k],
+                b: points[(k + 1) % points.len()],
+            },
+            style: LineKind::Solid,
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        };
+        (0..points.len()).map(line).collect()
+    };
+    let mut block = Block {
+        name: "Casing".into(),
+        items: casing(45.0, 60.0),
+        profile: true,
+        ..Block::default()
+    };
+    let wide = ValueSet {
+        name: "Wide".into(),
+        items: casing(70.0, 90.0),
+        ..ValueSet::default()
+    };
+    block.sets.insert(1, wide);
+    // (Only a block that is a sketch has types.)
+    let mut sketch = Document::new();
+    let mut corners = Vec::new();
+    for item in &block.items {
+        if let Shape::Line { a, .. } = item.shape {
+            corners.push(sketch.add_point(a));
+        }
+    }
+    for (k, a) in corners.iter().enumerate() {
+        sketch
+            .add_line(*a, corners[(k + 1) % corners.len()])
+            .unwrap();
+    }
+    block.sketch = Some(sketch.into());
+    let profile = doc.add_block(block);
+    let [foot, spring, top, center] = [
+        v(12000.0, 0.0),
+        v(12000.0, 2000.0),
+        v(12400.0, 2200.0),
+        v(12400.0, 1700.0),
+    ]
+    .map(|p| doc.add_point(p));
+    let jamb = doc.add_line(foot, spring).unwrap();
+    let head = doc.add_arc(center, top, spring).unwrap();
+    for c in [jamb, head] {
+        doc.set_style(c, LineKind::Construction);
+    }
+    doc.add_sweep(Sweep {
+        set: 1,
+        reveal: Amount {
+            value: 5.0,
+            expr: Some("10 / 2".into()),
+        },
+        flip: true,
+        caps: [true, false],
+        own_path: true,
+        ..Sweep::new(vec![jamb, head], Side::Left, profile)
+    })
+    .unwrap();
+    let report = drift_geom::sweeps::regenerate(doc);
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
 }

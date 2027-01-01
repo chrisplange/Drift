@@ -1930,7 +1930,10 @@ impl<'a> State<'a> {
     /// - an arc between two lines becomes the arc that touches both (a fillet), its ends
     ///   moved along the lines to where it does;
     /// - an arc that meets a line at one end only is made to leave along that line, round
-    ///   a new centre, through the same two ends;
+    ///   a new centre, through the same two ends, unless it is smooth at its other end;
+    /// - an arc that no arc does that for within the tolerance (between two lines at unequal
+    ///   angles, or smooth at its other end) becomes a Bézier through the same two ends
+    ///   that leaves along the line, or as the arc did, at each;
     /// - a Bézier's handle is turned to carry on from the line, arc or Bézier it meets.
     ///
     /// Lines are never turned. The ends moved along a line are given back as snaps.
@@ -1989,6 +1992,10 @@ impl<'a> State<'a> {
                     .flatten()
             };
             let (into_s, into_e) = (line_at(0), line_at(1));
+            // Whether the arc already carries on smoothly from what it meets at an end.
+            let smooth_at = |end: usize| -> bool {
+                partner(&self.work, i, end).is_some_and(|(_, _, turn)| turn <= 1e-6)
+            };
             let made = match (into_s, into_e) {
                 // Between two lines: the arc that touches both, as far from their corner
                 // on each as the two ends were between them.
@@ -2013,6 +2020,11 @@ impl<'a> State<'a> {
                 // From one line: round the centre that is square to it at that end and as
                 // far from the other end.
                 (Some(a), None) | (None, Some(a)) => (|| {
+                    // (Round another centre it would leave its other end another way:
+                    // where it is smooth there, that would only move the fault across.)
+                    if smooth_at(usize::from(into_s.is_some())) {
+                        return None;
+                    }
                     let (p, q) = if into_s.is_some() { (s, e) } else { (e, s) };
                     let n = a.perp();
                     let across = (q - p).dot(n);
@@ -2028,17 +2040,64 @@ impl<'a> State<'a> {
                 })(),
                 (None, None) => None,
             };
-            let Some((c, r, s2, e2)) = made else { continue };
-            let from = (s2 - c).to_angle();
-            let round = ((e2 - c).to_angle() - from).rem_euclid(TAU);
-            let now_middle = c + DVec2::from_angle(from + round / 2.0) * r;
-            let moved = now_middle
-                .distance(middle)
-                .max(s2.distance(s))
-                .max(e2.distance(e));
-            if !(moved <= tol && more(r, tol) && (round - sweep).abs() < 0.5) {
+            // Where no arc does it within the tolerance (the lines are at unequal angles to
+            // it, and the arc that touches both ends far along them): a Bézier through the
+            // same two ends, leaving along each line, where that stays within the tolerance
+            // of the arc. No end moves.
+            let blend = || -> Option<(Shape, f64)> {
+                if into_s.is_none() && into_e.is_none() {
+                    return None;
+                }
+                // (An arc runs counter-clockwise from its start.)
+                // (Each line's way is the way it runs into the arc: on along it from the
+                // start, and back along it from the end.)
+                let out_s = match into_s {
+                    Some(a) => a,
+                    None => DVec2::from_angle(start).perp(),
+                };
+                let out_e = match into_e {
+                    Some(b) => b,
+                    None => -DVec2::from_angle(start + sweep).perp(),
+                };
+                let handle = 4.0 / 3.0 * (sweep / 4.0).tan() * radius;
+                let q = [s, s + out_s * handle, e + out_e * handle, e];
+                let off = (1..32)
+                    .map(|k| {
+                        let at = drift_core::shape::bezier_point(&q, f64::from(k) / 32.0);
+                        (at.distance(center) - radius).abs()
+                    })
+                    .fold(0.0, f64::max);
+                (off <= tol && sweep < TAU / 2.0).then_some((Shape::Bezier { p: q }, off))
+            };
+            let arc = made.and_then(|(c, r, s2, e2)| {
+                let from = (s2 - c).to_angle();
+                let round = ((e2 - c).to_angle() - from).rem_euclid(TAU);
+                let now_middle = c + DVec2::from_angle(from + round / 2.0) * r;
+                let moved = now_middle
+                    .distance(middle)
+                    .max(s2.distance(s))
+                    .max(e2.distance(e));
+                (moved <= tol && more(r, tol) && (round - sweep).abs() < 0.5)
+                    .then_some((c, r, s2, e2, from, round, moved))
+            });
+            let Some((c, r, s2, e2, from, round, moved)) = arc else {
+                if let Some((shape, moved)) = blend() {
+                    self.changes.push(Change {
+                        pass: Pass::Smooth,
+                        removed: Vec::new(),
+                        keep: Some(self.work[i].id),
+                        becomes: Some(Becomes {
+                            shape,
+                            ends: Some(ends),
+                        }),
+                        moved,
+                        sag: 0.0,
+                    });
+                    self.work[i].shape = shape;
+                    done.insert(i);
+                }
                 continue;
-            }
+            };
             let shape = Shape::Arc {
                 center: c,
                 radius: r,
@@ -2086,6 +2145,16 @@ impl<'a> State<'a> {
             if !self.free(i) {
                 continue;
             }
+            // (How far a curve moved from `p`: at most, about where its handles pull it.)
+            let moved_by = |q: &[DVec2; 4]| {
+                (1..32)
+                    .map(|k| {
+                        let t = f64::from(k) / 32.0;
+                        let was = drift_core::shape::bezier_point(&p, t);
+                        was.distance(drift_core::shape::bezier_point(q, t))
+                    })
+                    .fold(0.0, f64::max)
+            };
             let mut q = p;
             for end in 0..2 {
                 let Some((j, f, turn)) = partner(&self.work, i, end) else {
@@ -2109,19 +2178,30 @@ impl<'a> State<'a> {
                     continue;
                 }
                 let (tip, handle) = if end == 0 { (0, 1) } else { (3, 2) };
-                q[handle] = q[tip] - out * p[tip].distance(p[handle]);
+                // The handle as long as it was, or shorter where that keeps the curve
+                // nearer where it was: a handle turned at its full length swings the curve
+                // farthest.
+                let length = p[tip].distance(p[handle]);
+                let best = [1.0, 0.75, 0.5, 0.35]
+                    .into_iter()
+                    .map(|part| {
+                        let mut tried = q;
+                        tried[handle] = q[tip] - out * (length * part);
+                        (moved_by(&tried), tried)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                // (One end that can't be made smooth within the tolerance doesn't keep
+                // the other from being.)
+                if let Some((moved, tried)) = best
+                    && !more(moved, tol)
+                {
+                    q = tried;
+                }
             }
             if q == p {
                 continue;
             }
-            // (How far the curve moves: at most, about where its handles pull it.)
-            let moved = (1..32)
-                .map(|k| {
-                    let t = f64::from(k) / 32.0;
-                    let was = drift_core::shape::bezier_point(&p, t);
-                    was.distance(drift_core::shape::bezier_point(&q, t))
-                })
-                .fold(0.0, f64::max);
+            let moved = moved_by(&q);
             if more(moved, tol) || moved.is_nan() {
                 continue;
             }

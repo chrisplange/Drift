@@ -48,6 +48,13 @@ pub struct ModelSource {
     /// asks for the file. With it a changed file is found again, and its views offered, without
     /// being asked for. Never the whole path: see `file`.
     pub relative: String,
+    /// The camera of the file that the one view is of, by its name there; "" for views that are
+    /// of no camera. Its `turn` is that camera's, as the file last had it, and the view is the
+    /// front one: a build that knows nothing of cameras has a model turned that way.
+    pub camera: String,
+    /// The one view is what the file has besides the drawing's own, from above and where the
+    /// drawing has it: over the plan, at full size, and never moved to where it fits better.
+    pub in_place: bool,
     /// Millimetres to one unit of the file.
     pub unit_mm: f64,
     /// The views' X, Y and Z, in the file's axes.
@@ -232,6 +239,12 @@ impl ModelSource {
     /// Whether its views are drawn at the drawing's own marks.
     pub fn at_marks(&self) -> bool {
         self.views.iter().any(|v| v.mark.is_some())
+    }
+
+    /// Whether its views are of what Blender sent back, drawn at the drawing's marks, as a camera
+    /// there sees it or over the plan: they are no part of the plan itself.
+    pub fn from_blender(&self) -> bool {
+        self.at_marks() || self.in_place || !self.camera.is_empty()
     }
 
     /// The curves there are records of, whichever view they are in.

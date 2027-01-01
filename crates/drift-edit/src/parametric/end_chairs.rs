@@ -272,6 +272,8 @@ impl Editor {
                     None => {
                         let mut b = library::par::localized(own, self.doc.units());
                         b.profile = source.profile;
+                        b.category = source.category;
+                        b.height = source.height;
                         // (The library numbers a table's values alike in all its blocks.)
                         b.limits = source.limits.clone();
                         (None, b)
@@ -321,6 +323,7 @@ impl Editor {
                 .instances()
                 .filter(|(_, i)| i.block == id)
                 .map(|(_, i)| i.set)
+                .chain(self.doc.sets_swept(id))
                 .collect();
             let Some(mut block) = self.doc.block(id).cloned() else {
                 continue;

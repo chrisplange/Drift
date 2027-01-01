@@ -300,6 +300,8 @@ pub struct Editor {
     /// What the edit in hand changed that is drawn on guides about to move: not solved yet
     /// (see [`follow_links`](Self::follow_links)).
     links_waiting: std::collections::HashSet<EntityId>,
+    /// The edit in hand put something held off its guides back where it was.
+    links_stayed: bool,
 
     /// Entities to emphasise because a related constraint is hovered or selected.
     pub highlight: BTreeSet<EntityId>,
@@ -415,6 +417,15 @@ pub struct Editor {
     /// The type of it the copies show (a set of a parametric block; 0 for the block as
     /// drawn).
     pub place_set: u32,
+    /// The profile chosen for the Sweep tool (see [`trim_profile_now`](Self::trim_profile_now)).
+    pub trim_profile: Option<crate::trim_profiles::TrimProfile>,
+    /// The side the Sweep tool draws on, if not its profile's own (see
+    /// [`trim_side_now`](Self::trim_side_now)).
+    pub trim_side: Option<drift_core::Side>,
+    /// The Sweep tool follows a path that is there, instead of one being drawn.
+    pub sweep_picks: bool,
+    /// The blocks made of the profiles to start with.
+    pub(crate) starter_blocks: Vec<(crate::trim_profiles::Starter, drift_core::BlockId)>,
     pub(crate) fill_shapes: Option<crate::fills::FillShapesCache>,
     /// The fills' shapes as the open transaction found them (its serial, the shapes): what
     /// a drag moving a fill and all round it as one moves along (see `moved_fill_shapes`).
@@ -425,6 +436,8 @@ pub struct Editor {
     /// The picks [`sync`](Self::sync) last found can all stay picked, if they are many
     /// ([`MANY_PICKED`]), and the drawing (its lineage and make-up) it found that in.
     pub(crate) kept_picks: Option<((u64, u64), BTreeSet<EntityId>)>,
+    /// The transform box of many picks, as last found (see `Editor::transform_box`).
+    pub(crate) many_box: Option<crate::transform::ManyBox>,
     /// The sketch's solid curves, by [`Document::geometry`](drift_core::Document::geometry).
     pub(crate) solid_cache:
         std::cell::RefCell<Option<(u64, std::rc::Rc<crate::fills::SolidCurves>)>>,
@@ -436,7 +449,7 @@ pub struct Editor {
     /// across revisions: a block's curves rarely change).
     pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
-    pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
+    pub(crate) stack: Option<crate::stack::KeptStack>,
     /// The copies with curves under their block's fills (by document revision).
     pub(crate) tucked:
         std::cell::RefCell<Option<(u64, std::rc::Rc<BTreeSet<drift_core::InstanceId>>)>>,
@@ -492,6 +505,8 @@ pub struct Editor {
     pub selected_texts: BTreeSet<drift_core::TextId>,
     pub hovered_text: Option<drift_core::TextId>,
     pub(crate) text_cache: std::cell::RefCell<crate::texts::TextCache>,
+    /// What lies on a fill the theme's line colour doesn't show against, as last found.
+    pub(crate) on_fill: std::cell::RefCell<Option<crate::on_fill::OnFillCache>>,
     /// The drawing's font as loaded, by its family and file.
     #[allow(clippy::type_complexity)]
     pub(crate) font_cache: std::cell::RefCell<
@@ -584,6 +599,8 @@ impl Editor {
         // check the walls: a file stores what they made, so nothing should change unless an
         // older build edited it.
         editor.doc.begin();
+        // A drawing from before categories (#1020): its library blocks are given theirs.
+        crate::library::kinds::classify_all(&mut editor.doc);
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();
@@ -605,8 +622,15 @@ impl Editor {
             })
             .count();
         let repaired = editor.repair_walls();
-        let offsets_repaired = editor.repair_offsets();
+        let mut offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let sweeps_repaired = editor.repair_sweeps();
+        // (An older build knows a sweep's lines as plain ones, and can have made offsets and
+        // arrays of them: those follow what was put back.)
+        if sweeps_repaired > 0 {
+            offsets_repaired += editor.repair_offsets();
+            editor.repair_arrays();
+        }
         let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
@@ -637,6 +661,12 @@ impl Editor {
         if repaired > 0 {
             notices.push(format!(
                 "Walls were brought up to date: {repaired} faces or corners rebuilt"
+            ));
+        }
+        if sweeps_repaired > 0 {
+            notices.push(format!(
+                "Sweeps were repaired: {sweeps_repaired} lines or corners edited outside the \
+                 sweep were rebuilt"
             ));
         }
         if arrays_repaired > 0 {

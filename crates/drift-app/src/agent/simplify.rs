@@ -191,6 +191,27 @@ pub(super) fn symmetric(
             ));
         }
     };
+    // Not told which half: each is tried, and the one kept that leaves more closed areas
+    // (slivers apart), then fewer ends that meet nothing, then fewer curves; the top or the
+    // right where they come to the same. Going by how the halves were drawn alone, two
+    // files of the same thing a hair apart kept different halves (#1002).
+    let positive = positive.or_else(|| {
+        let mut tried = |side: bool| -> Option<(usize, std::cmp::Reverse<(usize, usize)>)> {
+            let before = ed.history.recorded();
+            let made = ed.make_symmetric(only, mirror, Some(side), near);
+            let areas = super::regions::numbered(&outlines(ed)).len();
+            let open = open_ends(ed).len();
+            let curves = ed.doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
+            if ed.history.recorded() > before {
+                ed.undo();
+                ed.history.forget_redo();
+            }
+            made.ok()
+                .map(|_| (areas, std::cmp::Reverse((open, curves))))
+        };
+        let (upper, lower) = (tried(true), tried(false));
+        Some(upper? >= lower?)
+    });
     let done = ed.make_symmetric(only, mirror, positive, near)?;
     let kept = match (mirror.level, done.positive) {
         (true, true) => "top",

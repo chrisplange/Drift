@@ -19,7 +19,8 @@ Choose **Inspect → Check sketch…** (or find "Check sketch" in the command pa
 import report has a **Check sketch…** button too.
 
 The window lists every issue it finds, and each is ringed on the canvas while the window is
-open:
+open. Your tools and keys go on working while it is, so you can fix by hand what you'd
+rather not leave to **Fix**; the list keeps up.
 
 - **Gap between ends:** two open ends closer than the tolerance.
 - **End short of a curve:** an open end that stops just short of (or just past) another

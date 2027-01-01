@@ -104,6 +104,39 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
     };
     let mut o = Map::new();
     o.insert("id".into(), json!(id.to_string()));
+    measured_things(doc, c, &mut o);
+    // (A driven one's kept value can be behind what it measures: it can't be 0.)
+    let measured = doc.is_driven(id).then(|| drift_solver::measure(doc, c));
+    if let Some(v) = measured.flatten().or(c.value()) {
+        o.insert("value".into(), num(v));
+        o.insert(
+            "shown".into(),
+            json!(match drift_core::dimension_kind(c) {
+                Kind::Length => doc.units().format_length(v),
+                kind => doc.units().format(kind, v),
+            }),
+        );
+        if let Some(expr) = doc.expression(id) {
+            o.insert("expression".into(), json!(expr));
+        }
+        o.insert("driven".into(), json!(doc.is_driven(id)));
+        let seen = doc.shown(drift_core::AnnotationRef::Dimension(id));
+        if !seen.canvas && !seen.sheets {
+            o.insert("hidden".into(), json!(true));
+        }
+        // Where its label is, as set_dimension takes it.
+        if let Some(at) = doc.model_placement(id) {
+            o.insert("label_offset".into(), pt(at));
+        }
+        if let Some(spot) = doc.label_spot(id) {
+            o.insert("label_spot".into(), pt(spot.at));
+        }
+    }
+    Value::Object(o)
+}
+
+/// What a constraint is and what it is on, by role, into `o`.
+pub(super) fn measured_things(doc: &Document, c: &Constraint, o: &mut Map<String, Value>) {
     o.insert("type".into(), json!(type_name(c)));
     // (A block copy's geometry has no id of its own here: it is said as what it is.)
     let e = |id: EntityId| match doc.block_ref_of(id) {
@@ -160,27 +193,6 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
     for (k, v) in refs {
         o.insert(k.into(), v);
     }
-    // (A driven one's kept value can be behind what it measures: it can't be 0.)
-    let measured = doc.is_driven(id).then(|| drift_solver::measure(doc, c));
-    if let Some(v) = measured.flatten().or(c.value()) {
-        o.insert("value".into(), num(v));
-        o.insert(
-            "shown".into(),
-            json!(match drift_core::dimension_kind(c) {
-                Kind::Length => doc.units().format_length(v),
-                kind => doc.units().format(kind, v),
-            }),
-        );
-        if let Some(expr) = doc.expression(id) {
-            o.insert("expression".into(), json!(expr));
-        }
-        o.insert("driven".into(), json!(doc.is_driven(id)));
-        let seen = doc.shown(drift_core::AnnotationRef::Dimension(id));
-        if !seen.canvas && !seen.sheets {
-            o.insert("hidden".into(), json!(true));
-        }
-    }
-    Value::Object(o)
 }
 
 /// The snake-case name the tools use for a constraint type.
@@ -217,6 +229,67 @@ pub(super) fn type_name(c: &Constraint) -> &'static str {
         // (One about a point has its corner as `at`.)
         Constraint::Angle { .. } | Constraint::PointAngle { .. } => "angle",
     }
+}
+
+/// Every name [`type_name`] gives.
+const TYPE_NAMES: [&str; 25] = [
+    "coincident",
+    "horizontal",
+    "vertical",
+    "parallel",
+    "perpendicular",
+    "equal",
+    "tangent",
+    "concentric",
+    "coradial",
+    "collinear",
+    "on_curve",
+    "symmetric",
+    "smooth",
+    "midpoint",
+    "midpoint_of",
+    "equal_distance",
+    "corner",
+    "fix",
+    "distance",
+    "horizontal_distance",
+    "vertical_distance",
+    "point_line",
+    "radius",
+    "diameter",
+    "radial_gap",
+];
+
+/// The constraints `list_constraints` means by `type`: one type, or a group of them.
+fn of_type(wanted: &str) -> Result<impl Fn(&Constraint) -> bool, String> {
+    let group: &[&str] = match wanted {
+        // (Whichever way it is measured: a size is stored as level or plumb where it is one.)
+        "distance" | "length" => &[
+            "distance",
+            "horizontal_distance",
+            "vertical_distance",
+            "point_line",
+        ],
+        "dimension" | "relation" | "angle" => &[],
+        t => match TYPE_NAMES.iter().position(|n| *n == t) {
+            Some(k) => &TYPE_NAMES[k..=k],
+            None => {
+                return Err(format!(
+                    "unknown type `{t}`: it is one of {}, angle; or a group: distance (every \
+                     straight size: distance, horizontal_distance, vertical_distance, \
+                     point_line), dimension (every dimension) or relation (every relation)",
+                    TYPE_NAMES.join(", ")
+                ));
+            }
+        },
+    };
+    let wanted = wanted.to_owned();
+    Ok(move |c: &Constraint| match wanted.as_str() {
+        "dimension" => c.is_dimension(),
+        "relation" => !c.is_dimension(),
+        "angle" => type_name(c) == "angle",
+        _ => group.contains(&type_name(c)),
+    })
 }
 
 pub(super) fn info(s: &mut Session) -> Res {
@@ -288,13 +361,20 @@ pub(super) fn info(s: &mut Session) -> Res {
         "relations": rels,
         "dimensions": dims,
         "fills": doc.fills().count(),
+        "rules": super::edit::rules_json(doc.rules()),
         "texts": doc.texts().count(),
+        "notes": {
+            "in_model": doc.annotations().filter(|(_, a)| matches!(a, drift_core::Annotation::Note { .. })).count(),
+            "on_sheets": super::notes::on_sheets(doc),
+        },
+        "annotations": doc.annotations().filter(|(_, a)| !matches!(a, drift_core::Annotation::Note { .. })).count(),
         "blocks": blocks,
         "block_copies": doc.instances().count(),
         "groups": groups,
         "arrays": doc.arrays().map(|(id, _)| super::arrays::describe(&s.editor, id)).collect::<Vec<_>>(),
         "walls": walls, "openings": openings,
         "sheets": doc.sheets().map(|(id, sh)| json!({"id": id.to_string(), "name": sh.name})).collect::<Vec<_>>(),
+        "views": doc.views().map(|(id, v)| json!({"id": format!("v{}", id.0), "name": v.name})).collect::<Vec<_>>(),
         "underlays": doc.underlays().map(|(id, u)| json!({"id": id.to_string(), "name": u.name})).collect::<Vec<_>>(),
         "layers": layers,
         "variables": variables,
@@ -412,11 +492,14 @@ pub(super) fn list_constraints(s: &mut Session, a: &Value) -> Res {
         }
         _ => doc.constraints().map(|(id, _)| id).collect(),
     };
-    let only = args::opt_str(a, "type")?;
+    let only = args::opt_str(a, "type")?.map(of_type).transpose()?;
     let analysis = s.editor.analysis();
     let list: Vec<Value> = ids
         .into_iter()
-        .filter(|id| only.is_none_or(|t| doc.constraint(*id).is_some_and(|c| type_name(c) == t)))
+        .filter(|id| {
+            let of = |only: &_| doc.constraint(*id).is_some_and(only);
+            only.as_ref().is_none_or(of)
+        })
         .map(|id| {
             let mut v = describe_constraint(doc, id);
             if analysis.conflicts.contains(&id) {

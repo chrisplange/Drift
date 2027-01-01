@@ -239,6 +239,10 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
     if !offsets.is_empty() {
         ed.detach_offsets(&offsets);
     }
+    let sweeps: Vec<_> = ed.doc.sweeps().map(|(id, _)| id).collect();
+    if !sweeps.is_empty() {
+        ed.detach_sweeps(&sweeps);
+    }
     let arrays: Vec<_> = ed.doc.arrays().map(|(id, _)| id).collect();
     if !arrays.is_empty() {
         ed.detach_arrays(&arrays);
@@ -880,6 +884,8 @@ impl Editor {
             self.doc.set_custom_patterns(patterns);
         }
         let id = self.doc.add_block(block);
+        // (A file holds no category: a block of the library's is known by its name.)
+        crate::library::kinds::classify(&mut self.doc, id);
         if !self.commit(label) {
             return Err(self
                 .out

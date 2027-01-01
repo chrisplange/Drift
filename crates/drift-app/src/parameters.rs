@@ -22,8 +22,10 @@ pub struct ParamUi {
     /// Expression / name text being edited, per variable.
     expr_text: HashMap<VariableId, String>,
     name_text: HashMap<VariableId, String>,
-    /// A slider's range, fixed while it is dragged.
-    slider_range: Option<(VariableId, f64, f64)>,
+    /// The slider being dragged: its range is fixed for the drag.
+    slider_held: Option<VariableId>,
+    /// The range a slider was last dragged in, kept after the drag (see [`KeptRange`]).
+    slider_ranges: HashMap<VariableId, KeptRange>,
     option_name: String,
     /// Whether a new option keeps the whole sketch (or only the variable values).
     option_whole: bool,
@@ -37,6 +39,26 @@ pub struct ParamUi {
     /// How many times a ghost's geometry was worked out (tests count them).
     pub(crate) ghost_computations: usize,
     free: Option<(u64, HashMap<EntityId, Freedom>)>,
+}
+
+/// The range a slider was dragged in, and the value it was made around (`origin`, the
+/// middle of the track). It is kept after the drag, so the knob stays where it was let go
+/// and a drag back to the middle, or a double-click, brings the original value back. A new
+/// value typed into the field gets a range of its own, as does one set any other way that
+/// is off the track.
+#[derive(Clone, Copy)]
+struct KeptRange {
+    lo: f64,
+    hi: f64,
+    origin: f64,
+}
+
+impl KeptRange {
+    /// Whether `value` is on the track.
+    fn holds(&self, value: f64) -> bool {
+        let near = 1e-9 * (self.hi - self.lo);
+        self.lo - near <= value && value <= self.hi + near
+    }
 }
 
 /// A slider range around a value, so a short drag makes a small change: half as much again
@@ -64,6 +86,15 @@ fn shown_expression(kind: Kind, expr: &str) -> String {
         (Kind::YesNo, "0") => "No".to_owned(),
         _ => tidy,
     }
+}
+
+/// How wide the Parameters panel's name column is, in a panel `room` wide whose longest
+/// name is `widest` wide as text: what the name takes with its field's margins, no less than
+/// short names had (three tenths of the panel, 64 to 110), no more than six tenths of it.
+fn name_column(room: f32, widest: f32) -> f32 {
+    let least = (room * 0.3).clamp(64.0, 110.0);
+    let most = (room * 0.6).max(least);
+    (widest + 12.0).clamp(least, most).floor()
 }
 
 impl DriftApp {
@@ -217,7 +248,22 @@ impl DriftApp {
         let mut remove = None;
         // One grid for the rows and for the new variable under them: the name, "=", and the
         // value taking what is left.
-        let name_width = (ui.available_width() * 0.3).clamp(64.0, 110.0).floor();
+        // The name column is as wide as the longest name (ShelfOpening1 and ShelfOpening2
+        // must read apart), up to six tenths of the panel: a longer one scrolls in its field
+        // and is said whole when pointed at.
+        let room = ui.available_width();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let widest = (vars.iter())
+            .map(|(_, v)| {
+                let text = ui.painter().layout_no_wrap(
+                    v.name.clone(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                );
+                text.size().x
+            })
+            .fold(0.0, f32::max);
+        let name_width = name_column(room, widest);
         for (id, var) in &vars {
             let value = self
                 .drawing
@@ -237,7 +283,11 @@ impl DriftApp {
                     ui,
                     egui::TextEdit::singleline(name).desired_width(name_width),
                 )
-                .on_hover_text(format!("A {}", var.kind.label().to_lowercase()));
+                .on_hover_text(format!(
+                    "{}: a {}",
+                    var.name,
+                    var.kind.label().to_lowercase()
+                ));
                 if r.lost_focus() {
                     let text = std::mem::take(name);
                     self.drawing.params.name_text.remove(id);
@@ -268,11 +318,12 @@ impl DriftApp {
                 if r.lost_focus() {
                     let text = std::mem::take(expr);
                     self.drawing.params.expr_text.remove(id);
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && text.trim() != shown
-                        && let Err(e) = self.drawing.editor.set_variable(*id, &text)
-                    {
-                        status = Some(format!("Can't set {}: {e}", var.name));
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && text.trim() != shown {
+                        // (A typed value is a new original for its slider.)
+                        self.drawing.params.slider_ranges.remove(id);
+                        if let Err(e) = self.drawing.editor.set_variable(*id, &text) {
+                            status = Some(format!("Can't set {}: {e}", var.name));
+                        }
                     }
                 } else if !r.has_focus() {
                     *expr = shown;
@@ -381,9 +432,14 @@ impl DriftApp {
     }
 
     fn slider(&mut self, ui: &mut egui::Ui, id: VariableId, kind: Kind, value: f64) {
-        let (lo, hi) = match self.drawing.params.slider_range {
-            Some((v, lo, hi)) if v == id => (lo, hi),
-            _ => slider_range(kind, value),
+        let held = self.drawing.params.slider_held == Some(id);
+        let kept = self.drawing.params.slider_ranges.get(&id).copied();
+        let (lo, hi, origin) = match kept {
+            Some(k) if held || k.holds(value) => (k.lo, k.hi, k.origin),
+            _ => {
+                let (lo, hi) = slider_range(kind, value);
+                (lo, hi, value)
+            }
         };
         // In the drawing's unit, so it stops at round numbers of what is shown.
         let unit = match kind {
@@ -406,7 +462,8 @@ impl DriftApp {
         crate::theme::paint_slider(ui, &r, at as f32);
         // (Held from the press: a click on the track changes it too, and ends below.)
         if r.drag_started() || r.changed() {
-            self.drawing.params.slider_range = Some((id, lo, hi));
+            self.drawing.params.slider_held = Some(id);
+            (self.drawing.params.slider_ranges).insert(id, KeptRange { lo, hi, origin });
         }
         if r.changed() && v != value / unit {
             // (A value within rounding of zero is zero: an angle or number range spans it.)
@@ -417,13 +474,25 @@ impl DriftApp {
             };
             self.drawing.editor.scrub_variable(id, v * unit);
         }
+        // A double-click puts back the value the range was made around. (Its presses may
+        // have nudged the value: that and the way back are one undo step.)
+        // (Asked of the pointer: a slider senses drags only, never clicks.)
+        let twice = r.contains_pointer()
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            });
+        if twice && kept.is_some() {
+            self.drawing.params.slider_held = Some(id);
+            self.drawing.editor.scrub_variable(id, origin);
+        }
         // Only this slider's own drag ends here: every other slider is drawn, not dragged,
         // while this one is, and ending the scrub from there let go of this one's range. It
         // was then made around each new value, frame by frame, and the value ran down to
         // zero (#742).
-        let owns = matches!(self.drawing.params.slider_range, Some((v, ..)) if v == id);
+        let owns = self.drawing.params.slider_held == Some(id);
         if owns && !r.dragged() {
-            self.drawing.params.slider_range = None;
+            self.drawing.params.slider_held = None;
             if self.drawing.editor.is_scrubbing() {
                 self.drawing.editor.end_scrub();
             }
@@ -781,6 +850,16 @@ pub(crate) fn paint_shape(painter: &egui::Painter, map: &ScreenMap, shape: &Shap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name column fits the longest name, so names that differ at their end read
+    /// apart; short names keep the width they had, and no name takes the whole panel.
+    #[test]
+    fn the_name_column_fits_the_longest_name() {
+        assert_eq!(name_column(300.0, 20.0), 90.0, "short names: as before");
+        assert_eq!(name_column(300.0, 130.0), 142.0, "ShelfOpening1 whole");
+        assert_eq!(name_column(300.0, 400.0), 180.0, "six tenths at most");
+        assert_eq!(name_column(150.0, 400.0), 90.0);
+    }
 
     #[test]
     fn slider_ranges_bracket_the_value() {

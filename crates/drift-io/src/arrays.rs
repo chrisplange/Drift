@@ -19,7 +19,7 @@ use crate::{LoadError, Maker, parse_id, parse_prefixed, take_made};
 
 /// A number and the expression it comes from (a wall's height and an opening's sill are
 /// written so too).
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum AmountRecord {
     Plain(f64),

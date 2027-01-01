@@ -801,6 +801,58 @@ fn an_illustrator_file_goes_out_and_comes_back_with_its_layers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A hatch goes into an Illustrator file as one shape filled with its pattern's swatch, and
+/// comes back that hatch; or as lines, when asked for.
+#[test]
+fn a_hatch_is_a_swatch_in_an_illustrator_file_or_lines() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ai-hatch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    let fill = json!({ "at": [1000, 1000], "kind": "hatch", "pattern": "ANSI37", "scale": 20,
+        "angle": 15 });
+    ok(&mut s, "add_fill", fill);
+    ok(&mut s, "export", json!({ "path": "room.ai" }));
+    let lines = json!({ "path": "lines.ai", "hatches": "lines" });
+    ok(&mut s, "export", lines);
+    let text =
+        |name: &str| String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap()).into_owned();
+    assert_eq!(text("room.ai").matches("%AI3_BeginPattern").count(), 1);
+    assert!(text("room.ai").contains("(ANSI37) 0 0 1 1 0 0 0 0 0 ["));
+    assert_eq!(text("lines.ai").matches("%AI3_BeginPattern").count(), 0);
+    assert!(text("lines.ai").matches("S\r\n").count() > 50);
+
+    let mut t = Session::new().with_root(dir.clone());
+    ok(&mut t, "import_file", json!({ "path": "room.ai" }));
+    let kinds: Vec<_> = t.editor.doc.fills().map(|(_, f)| f.kind.clone()).collect();
+    let was = s.editor.doc.fills().next().unwrap().1.kind.clone();
+    let (drift_core::FillKind::Hatch(was), [drift_core::FillKind::Hatch(now)]) = (&was, &kinds[..])
+    else {
+        panic!("{kinds:?}");
+    };
+    let n = if was.model {
+        1.0
+    } else {
+        s.editor.doc.draft_style().scale
+    };
+    assert_eq!((&now.pattern, now.angle), (&was.pattern, was.angle));
+    assert!((now.scale - was.scale * n).abs() < 1e-3 * now.scale);
+
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.svg", "hatches": "lines" }),
+    );
+    assert!(e.contains("Illustrator"), "{e}");
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "a.ai", "hatches": "solid" }),
+    );
+    assert!(e.contains("patterns or lines"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// In an Illustrator file each copy of a block is a group, and so is each group of the drawing
 /// (at every place of an array of it), with its fill and under its name. What is loose isn't.
 #[test]
@@ -4571,4 +4623,331 @@ fn a_finely_drawn_file_comes_in_as_its_outline() {
         out.json
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two edges drawn nearly along each other (a millimetre apart at most, over a long run)
+/// close a strip between them that is no part of the thing: it is not numbered, listed or
+/// filled, and the tool says there is one (#1002).
+#[test]
+fn a_sliver_between_two_edges_is_no_area() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-sliver-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    // A plate 200 × 100, and a second top edge that leaves the first at its left end and is
+    // a millimetre under it at its right.
+    let c = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)];
+    let mut entities: String = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
+    entities += &line((0.0, 100.0), (200.0, 99.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("plate.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    // (A tolerance under the strip's width: the two edges stay two.)
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "plate.dxf", "simplify": true, "tolerance": 0.01,
+                "symmetric": false, "picture": false }),
+    );
+    assert_eq!(v["simplified"]["after"]["regions"], 2, "{v}");
+    let listed = v["regions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{v}");
+    assert!(
+        (listed[0]["area_mm2"].as_f64().unwrap() - 19900.0).abs() < 1.0,
+        "{v}"
+    );
+    assert_eq!(v["slivers"]["count"], 1, "{v}");
+    // Filled: the plate alone.
+    let block = v["block"].as_str().unwrap().to_owned();
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": block, "fill": "silhouette", "picture": false }),
+    );
+    assert_eq!(v["fills"], 1, "{v}");
+    // A thin part that is a part (a rail a fortieth of the plate's width) is an area.
+    let mut entities: String = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
+    entities += &line((0.0, 95.0), (200.0, 95.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("rail.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "rail.dxf", "simplify": true, "symmetric": false,
+                "picture": false }),
+    );
+    assert_eq!(v["regions"].as_array().unwrap().len(), 2, "{v}");
+    assert!(v["slivers"].is_null(), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Which half of a nearly symmetric file is kept, where none is asked for: the one that
+/// leaves more closed areas, whichever was drawn in fewer curves (#1002).
+#[test]
+fn the_half_kept_is_the_one_that_leaves_more() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-half-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        (0..4)
+            .map(|k| line(c[k], c[(k + 1) % 4]))
+            .collect::<String>()
+    };
+    // A body about the x axis with a pad on each side. `open` is the side whose pad was
+    // left open (three sides drawn): that half has fewer curves, and one area fewer.
+    let file = |open: f64| {
+        let mut e = rect(0.0, -50.0, 200.0, 100.0);
+        for side in [1.0, -1.0] {
+            let (near, far) = (side * 60.0, side * 80.0);
+            e += &line((40.0, near), (40.0, far));
+            e += &line((40.0, far), (160.0, far));
+            e += &line((160.0, far), (160.0, near));
+            if side != open {
+                e += &line((160.0, near), (40.0, near));
+            }
+        }
+        format!("0\nSECTION\n2\nENTITIES\n{e}0\nENDSEC\n0\nEOF\n")
+    };
+    for (name, open, kept) in [("a.dxf", 1.0, "bottom"), ("b.dxf", -1.0, "top")] {
+        std::fs::write(dir.join(name), file(open)).unwrap();
+        let mut s = Session::new().with_root(dir.clone());
+        let v = ok(
+            &mut s,
+            "blocks",
+            json!({ "op": "insert_file", "path": name, "simplify": true, "picture": false }),
+        );
+        assert_eq!(
+            v["simplified"]["made_symmetric"]["kept"], kept,
+            "{name}: {v}"
+        );
+        // Either way, both pads are closed.
+        assert_eq!(v["regions"].as_array().unwrap().len(), 3, "{name}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `list_constraints` takes a group of types, `distance` for every straight size however it is
+/// stored, and refuses a name there isn't with the ones there are.
+#[test]
+fn constraints_are_listed_by_group_or_refused_by_name() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "rectangle", "corner": [0, 0], "width": 900, "height": 400 },
+            { "type": "circle", "center": [200, 200], "radius": 50 },
+            { "type": "line", "from": [1000, 0], "to": [1300, 250] }
+        ] }),
+    );
+    let made = &made["created"];
+    let corner = |k: &str| made[0]["corners"][k].clone();
+    let (sw, se, nw) = (
+        corner("bottom_left"),
+        corner("bottom_right"),
+        corner("top_left"),
+    );
+    ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [
+            { "type": "horizontal", "a": sw, "b": se },
+            { "type": "vertical", "a": sw, "b": nw },
+            { "type": "length", "line": made[2]["id"] },
+            { "type": "radius", "curve": made[1]["id"] }
+        ] }),
+    );
+    let mut count = |t: &str| {
+        let v = ok(&mut s, "list_constraints", json!({ "type": t }));
+        v["count"].as_u64().unwrap_or(0)
+    };
+    assert_eq!(count("horizontal_distance"), 1);
+    assert_eq!(count("vertical_distance"), 1);
+    assert_eq!(count("distance"), 3, "however each is stored");
+    assert_eq!(count("dimension"), 4);
+    assert!(count("relation") > 0 && count("horizontal") > 0);
+    let e = err(&mut s, "list_constraints", json!({ "type": "distnace" }));
+    assert!(
+        e.contains("horizontal_distance") && e.contains("relation"),
+        "{e}"
+    );
+    // Every type a drawing can have is one the filter knows.
+    let all = ok(&mut s, "list_constraints", json!({}));
+    for c in all["constraints"].as_array().into_iter().flatten() {
+        let v = ok(&mut s, "list_constraints", json!({ "type": c["type"] }));
+        assert!(v["count"].as_u64() > Some(0), "{c}");
+    }
+}
+
+/// A line on a layer with a dashed line type is dashed in the picture of the model, under the
+/// colours that say how well defined it is as without them.
+#[test]
+fn a_picture_shows_line_types() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Hidden", "line_type": "hidden" }] }),
+    );
+    for (layer, y) in [("Hidden", 0), ("Layer 1", 100)] {
+        ok(
+            &mut s,
+            "add_geometry",
+            json!({ "layer": layer, "items": [{ "type": "line", "from": [0, y], "to": [1000, y] }] }),
+        );
+    }
+    for colours in [true, false] {
+        let out = s.call(
+            "render",
+            &json!({ "region": [0, -50, 1000, 150], "width": 1000, "dof_colors": colours,
+                     "labels": "none", "relations": false, "points": false }),
+        );
+        let png = out.image.expect("a picture");
+        let map = tiny_skia::Pixmap::decode_png(&png).expect("a PNG");
+        // How much of a line's length is paper.
+        let paper = |y: u32| {
+            let clear = |x: &u32| {
+                map.pixel(*x, y)
+                    .is_some_and(|p| p.red() > 200 && p.green() > 200)
+            };
+            (50..950).filter(clear).count()
+        };
+        // (Two of dash to one of gap, and the round ends of the dashes take some of that.)
+        assert!((90..400).contains(&paper(150)), "{colours}: {}", paper(150));
+        assert_eq!(paper(50), 0, "{colours}: the other line is unbroken");
+    }
+}
+
+/// Changing one variable or layer returns that and what followed it, and how many others there
+/// are; all of them on request, or when nothing is changed.
+#[test]
+fn a_change_returns_what_changed() {
+    let mut s = Session::new();
+    let names = |v: &Value, key: &str| -> Vec<String> {
+        (v[key].as_array().into_iter().flatten())
+            .filter_map(|x| x["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 900 }, { "name": "H", "value": 2000 }, { "name": "Half", "value": "W/2" }] }),
+    );
+    let v = ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 1000 }] }),
+    );
+    assert_eq!(names(&v, "variables"), ["W", "Half"], "{v}");
+    assert_eq!(v["unchanged"], 1);
+    let v = ok(&mut s, "set_variables", json!({}));
+    assert_eq!(names(&v, "variables").len(), 3, "{v}");
+    let v = ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": 1000 }], "all": true }),
+    );
+    assert_eq!(names(&v, "variables").len(), 3, "{v}");
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "A" }, { "name": "B" }, { "name": "C" }] }),
+    );
+    let v = ok(
+        &mut s,
+        "layers",
+        json!({ "update": [{ "layer": "B", "name": "Bases" }] }),
+    );
+    assert_eq!(names(&v, "layers"), ["Bases"], "{v}");
+    assert_eq!(v["unchanged"], 3, "{v}");
+    let v = ok(&mut s, "layers", json!({ "current": "C" }));
+    assert_eq!(
+        names(&v, "layers").len(),
+        2,
+        "the new current layer and the last: {v}"
+    );
+    assert_eq!(names(&ok(&mut s, "layers", json!({})), "layers").len(), 4);
+    let v = ok(
+        &mut s,
+        "layers",
+        json!({ "reorder": [{ "layer": "A", "to": "top" }] }),
+    );
+    assert_eq!(
+        names(&v, "layers").last().map(String::as_str),
+        Some("A"),
+        "{v}"
+    );
+}
+
+/// An area whose fourth side is two lines end to end on another layer fills; in a drawing that
+/// finds areas layer by layer it is refused, and the refusal says how to have it.
+#[test]
+fn an_area_closed_by_two_layers_fills_or_says_how() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "layers",
+        json!({ "create": [{ "name": "Existing" }, { "name": "New" }] }),
+    );
+    let (left, right) = (15811.4, 16195.575);
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "layer": "Existing", "items": [
+            { "type": "line", "from": [left, 0], "to": [left, 2533.65] },
+            { "type": "line", "from": [left, 2533.65], "to": [left, 2552.7] },
+            { "type": "line", "from": [left, 2533.65], "to": [15000, 2533.65] }
+        ] }),
+    );
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "layer": "New", "items": [
+            { "type": "polyline", "points": [[left, 2552.7], [right, 2552.7], [right, 0], [left, 0]] }
+        ] }),
+    );
+    let fill = json!({ "at": [16000, 1000], "kind": "solid" });
+    ok(&mut s, "set_rules", json!({ "areas_by_layer": true }));
+    let e = err(&mut s, "add_fill", fill.clone());
+    assert!(e.contains("areas_by_layer"), "{e}");
+    ok(&mut s, "set_rules", json!({ "areas_by_layer": false }));
+    let v = ok(&mut s, "add_fill", fill);
+    let area = v["area_mm2"].as_f64().unwrap_or(0.0);
+    assert!((area - (right - left) * 2552.7).abs() < 1.0, "{v}");
+}
+
+/// Geometry drawn from a corner that an offset made gets a point of its own there, as it does
+/// from a wall's: the offset's follow its source.
+#[test]
+fn geometry_never_shares_a_point_something_else_makes() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [0, 0], "to": [0, 1000] }] }),
+    );
+    let ed = &mut s.editor;
+    let line = ed.doc.iter().find(|(_, e)| !e.kind.is_point()).unwrap().0;
+    ed.offset(line, 100.0, drift_core::DVec2::new(500.0, 500.0))
+        .unwrap();
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [100, 0], "to": [600, 0] }] }),
+    );
+    let doc = &s.editor.doc;
+    for p in doc.generated_entities() {
+        assert!(doc.users_of(p).all(|c| doc.generated().contains(&c)));
+    }
 }

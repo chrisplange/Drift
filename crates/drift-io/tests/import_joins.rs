@@ -340,6 +340,7 @@ fn solid(loops: Vec<Vec<Shape>>) -> DxfHatch {
         layer: "0".into(),
         loops,
         solid: true,
+        swatch: None,
         pattern: "SOLID".into(),
         scale: 1.0,
         angle: 0.0,

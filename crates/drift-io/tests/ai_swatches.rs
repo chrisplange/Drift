@@ -257,7 +257,9 @@ fn a_hatch_seen_through_a_frame_is_cut_to_it() {
     }
     let lo = points.iter().copied().reduce(DVec2::min).unwrap();
     let hi = points.iter().copied().reduce(DVec2::max).unwrap();
-    assert!(lo.distance(v(30.0, 30.0)) < 1e-3 && hi.distance(v(60.0, 50.0)) < 1e-3);
+    // (To within what the page is cut to: it has no mask over it to trim it finer.)
+    let edge = 2.0 * drift_draft::crop::EDGE;
+    assert!(lo.distance(v(30.0, 30.0)) < edge && hi.distance(v(60.0, 50.0)) < edge);
     let (doc, _) = drawn(&import, "");
     assert_eq!(hatch_of(&fills(&doc)[0]).pattern, "ANSI37");
 }

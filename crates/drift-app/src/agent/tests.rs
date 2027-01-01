@@ -914,12 +914,21 @@ fn block_copies_and_groups_are_groups_in_an_illustrator_file() {
         .collect();
     assert_eq!(groups.len(), 6);
     for g in &groups {
-        // Its fill, then its outline as one closed path.
-        let ends = |op: &str| g.matches(&format!("\r\n{op}")).count();
-        assert_eq!((ends("f"), ends("s")), (1, 1), "{g}");
+        // Its fill and its outline are one path, filled and stroked.
+        let ends = |op: &str| {
+            g.matches(&format!("\r\n{op}\r\n")).count()
+                + usize::from(g.ends_with(&format!("\r\n{op}")))
+        };
+        assert_eq!((ends("b"), ends("f"), ends("s")), (1, 0, 0), "{g}");
     }
     let art = drift_io::ai::read(&bytes, "desks").unwrap();
-    assert_eq!(art.paths.len(), 13);
+    // Six desks, each one path with its fill and its stroke, and the line.
+    assert_eq!(art.paths.len(), 7);
+    let shapes = art
+        .paths
+        .iter()
+        .filter(|p| p.fill.is_some() && p.stroke.is_some());
+    assert_eq!(shapes.count(), 6);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

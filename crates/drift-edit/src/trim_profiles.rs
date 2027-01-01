@@ -112,11 +112,6 @@ impl Stock {
     }
 }
 
-/// Whether a block was made for square stock, not drawn or named by anyone.
-fn is_made_stock(block: &Block) -> bool {
-    block.name.starts_with(STOCK) && !block.profile && Stock::of(block).is_some()
-}
-
 fn rectangle(size: DVec2) -> [DVec2; 4] {
     [
         DVec2::ZERO,
@@ -263,9 +258,12 @@ pub enum TrimProfile {
 /// A profile being drawn or changed: its block is edited through a copy put in the drawing for
 /// that, which goes again when the edit is finished.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ProfileCopies(
-    std::collections::BTreeMap<InstanceId, std::collections::BTreeSet<EntityId>>,
-);
+pub(crate) struct ProfileCopies {
+    picked: std::collections::BTreeMap<InstanceId, std::collections::BTreeSet<EntityId>>,
+    /// Points standing for a section all of which was deleted, to draw another: an edit is over
+    /// when nothing is in it.
+    pub(crate) stand_ins: std::collections::BTreeSet<EntityId>,
+}
 
 impl ProfileCopies {
     /// What was picked before, if `copy` was put there for the edit.
@@ -273,18 +271,19 @@ impl ProfileCopies {
         &self,
         copy: InstanceId,
     ) -> Option<&std::collections::BTreeSet<EntityId>> {
-        self.0.get(&copy)
+        self.picked.get(&copy)
     }
 }
 
 impl Editor {
-    /// The blocks to choose a profile from: those ticked as one, and those a sweep is of; by
+    /// The blocks to choose a profile from: those ticked as one, those a sweep is of, and those
+    /// made for it since the drawing was opened; by
     /// name.
     pub fn trim_blocks(&self) -> Vec<BlockId> {
         let swept: std::collections::BTreeSet<BlockId> =
             self.doc.sweeps().map(|(_, s)| s.profile).collect();
         let mut out: Vec<(String, BlockId)> = (self.doc.blocks())
-            .filter(|(id, b)| b.profile || swept.contains(id))
+            .filter(|(id, b)| b.profile || swept.contains(id) || self.own_profiles.contains(id))
             .map(|(id, b)| (b.name.to_lowercase(), id))
             .collect();
         out.sort();
@@ -442,13 +441,37 @@ impl Editor {
     /// The drawing's block of stock this size.
     fn stock_block(&self, size: Stock) -> Option<BlockId> {
         (self.doc.blocks())
-            .find(|(_, b)| is_made_stock(b) && Stock::of(b).is_some_and(|s| s.same(size)))
+            .find(|(_, b)| self.is_made_stock(b) && Stock::of(b).is_some_and(|s| s.same(size)))
             .map(|(id, _)| id)
     }
 
     pub fn stock_name(&self, size: Stock) -> String {
         let [w, t] = [size.width, size.thickness].map(|x| self.doc.units().format_length(x));
         format!("{STOCK}{w} × {t}")
+    }
+
+    /// Whether a block was made for square stock: a rectangle, called by its size (with a number
+    /// after, where that name was taken). Not one drawn or named by anyone.
+    fn is_made_stock(&self, block: &Block) -> bool {
+        let Some(size) = Stock::of(block).filter(|_| !block.profile) else {
+            return false;
+        };
+        (block.name.strip_prefix(&self.stock_name(size))).is_some_and(|more| {
+            let number = more.strip_prefix(' ').unwrap_or_default();
+            more.is_empty() || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
+    }
+
+    /// What to call the block `was` now that it has been drawn as `now`, if it was stock called
+    /// by its size.
+    pub(crate) fn stock_renamed(&self, was: &Block, now: &Block) -> Option<String> {
+        if !self.is_made_stock(was) || self.is_made_stock(now) {
+            return None;
+        }
+        Some(self.free_block_name(&match Stock::of(now) {
+            Some(size) => self.stock_name(size),
+            None => "Profile".to_owned(),
+        }))
     }
 
     /// Stock as a new block. Call inside a transaction.
@@ -473,7 +496,7 @@ impl Editor {
             return;
         }
         for id in self.unused_blocks() {
-            if blocks.contains(&id) && self.doc.block(id).is_some_and(is_made_stock) {
+            if blocks.contains(&id) && self.doc.block(id).is_some_and(|b| self.is_made_stock(b)) {
                 self.doc.remove_block(id);
             }
         }
@@ -578,11 +601,11 @@ impl Editor {
         let block = Block {
             name: self.free_block_name("Profile"),
             items,
-            profile: true,
             ..Block::default()
         };
         let id = self.doc.add_block(block);
         self.commit("Make profile");
+        self.own_profiles.push(id);
         self.choose_trim_profile(TrimProfile::Block(id, AS_DRAWN));
         Ok(id)
     }
@@ -590,14 +613,13 @@ impl Editor {
     /// A new profile to draw, beginning as the stock there is now: the Sweep tool's, or that of
     /// `sweeps` (one undo step). [`edit_profile`](Self::edit_profile) opens it.
     pub fn new_profile(&mut self, sweeps: &[SweepId]) -> Result<BlockId, EditError> {
+        self.no_drawing()?;
         let steps = self.history.recorded();
-        let block = Block {
-            profile: true,
-            ..self.stock_now().block(self.free_block_name("Profile"))
-        };
+        let block = self.stock_now().block(self.free_block_name("Profile"));
         self.doc.begin();
         let id = self.doc.add_block(block);
         self.commit("New profile");
+        self.own_profiles.push(id);
         if sweeps.is_empty() {
             self.choose_trim_profile(TrimProfile::Block(id, AS_DRAWN));
             return Ok(id);
@@ -614,10 +636,66 @@ impl Editor {
         Ok(id)
     }
 
+    /// Before the picks are deleted, in the open transaction: a section being drawn stays open
+    /// when all of it goes, to draw another.
+    pub(crate) fn keep_profile_open(&mut self) {
+        let Some(edit) = self.block_edit else {
+            return;
+        };
+        if self.profile_copies.picked_before(edit.instance).is_none() {
+            return;
+        }
+        let (Some(group), Some(at)) = (
+            self.doc.group(edit.group),
+            self.doc.instance(edit.instance).map(|i| i.at),
+        ) else {
+            return;
+        };
+        let left = |c: &EntityId| {
+            !self.selection.contains(c) && !self.profile_copies.stand_ins.contains(c)
+        };
+        if group.members.iter().any(left) {
+            return;
+        }
+        let point = self.doc.add_point(at);
+        let _ = self.doc.add_group_members(edit.group, [point].to_vec());
+        self.profile_copies.stand_ins.insert(point);
+    }
+
+    /// Where the profile being edited is, to look at.
+    pub fn profile_place(&self) -> Option<Bounds> {
+        let edit = self.block_edit?;
+        self.profile_copies.picked_before(edit.instance)?;
+        let at = self.doc.instance(edit.instance)?.at;
+        let of = self.doc.block(edit.block)?.bounds_of(AS_DRAWN);
+        Some(Bounds {
+            min: at + of.min,
+            max: at + of.max,
+        })
+    }
+
+    /// Why a profile can't be drawn now, if it can't: what is drawn goes on the current layer.
+    fn no_drawing(&self) -> Result<(), EditError> {
+        let layer = self.doc.layer(self.doc.current_layer());
+        let why = match layer {
+            Some(l) if l.locked => "locked",
+            Some(l) if !l.visible => "hidden",
+            _ => return Ok(()),
+        };
+        let name = layer.map_or("", |l| &l.name);
+        Err(EditError::Invalid(format!(
+            "The current layer, {name}, is {why}: pick another to draw the profile on"
+        )))
+    }
+
     /// Open a profile to change it, through a copy put beside the drawing for that; finishing
     /// takes the copy away again. The section's place, or none where it can't be edited (with
     /// the reason as a notice).
     pub fn edit_profile(&mut self, block: BlockId) -> Option<Bounds> {
+        if let Err(e) = self.no_drawing() {
+            self.out.notice = Some(e.to_string());
+            return None;
+        }
         self.close_open_group();
         let of = self.doc.block(block)?.bounds_of(AS_DRAWN);
         // Clear of all there is, to the right.
@@ -657,7 +735,7 @@ impl Editor {
             return None;
         }
         self.history.squash_last(2, "Edit profile");
-        self.profile_copies.0.insert(copy, picked);
+        self.profile_copies.picked.insert(copy, picked);
         Some(Bounds {
             min: at + of.min,
             max: at + of.max,

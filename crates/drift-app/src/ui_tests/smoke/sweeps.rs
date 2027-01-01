@@ -271,4 +271,13 @@ fn smoke_sweeps_stock_handles_and_a_profile_drawn() {
     assert_eq!(app.drawing.editor.doc.instances().count(), 0);
     assert_eq!(app.drawing.view.camera.scale, camera.scale);
     assert_eq!(app.drawing.editor.selected_sweeps(), [id].into());
+    // Undone, it is being edited again, in view.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.drawing.editor.block_edit.is_some());
+    assert!(app.drawing.view.camera.scale > 4.0 * camera.scale);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.view.camera.scale, camera.scale);
 }

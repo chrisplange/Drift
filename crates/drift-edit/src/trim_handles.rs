@@ -6,7 +6,7 @@
 //! Of a sweep along a path that is there, they move that path, as dragging it would. Where it
 //! can't be moved by itself (a wall's edge, an offset, a locked layer), they set the reveal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use drift_core::{
     Constraint, DVec2, EntityId, EntityKind, Shape, Sweep, SweepId, SweepPart, tolerance,
@@ -80,14 +80,19 @@ pub struct TrimHandle {
     pub(crate) on_path: bool,
 }
 
-/// A curve the sweep made along one of its path's.
-fn runs_along(part: &SweepPart, line: u16, curve: EntityId) -> bool {
-    match *part {
-        SweepPart::Along { line: l, of, .. } | SweepPart::CarriedOn { line: l, of, .. } => {
-            l == line && of == curve
-        }
-        _ => false,
-    }
+/// The curves a sweep made for `line` of its profile along `curve` of its path.
+fn made_along(s: &Sweep, line: u16, curve: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+    let part = move |n| SweepPart::Along { line, of: curve, n };
+    let on = [false, true].map(|last| SweepPart::CarriedOn {
+        line,
+        of: curve,
+        last,
+    });
+    let along = s.made.curves.range(part(0)..=part(u16::MAX));
+    along.map(|(_, c)| *c).chain(
+        on.into_iter()
+            .filter_map(|p| s.made.curves.get(&p).copied()),
+    )
 }
 
 impl Editor {
@@ -100,6 +105,16 @@ impl Editor {
             || !self.selected_fills.is_empty()
             || self.picks_annotations()
         {
+            return Vec::new();
+        }
+        // (Too many, as all of a big drawing picked can be: told before looking at each.)
+        let owners = self.wall_owners();
+        let mut seen = HashSet::new();
+        let many = self
+            .selection
+            .iter()
+            .any(|c| owners.sweep(*c).is_some_and(|s| seen.insert(s)) && seen.len() > MOST);
+        if many {
             return Vec::new();
         }
         let mut sweeps = self.picked_runs();
@@ -131,13 +146,26 @@ impl Editor {
             }
             self.handles_of(id, s, &runs, &mut all);
         }
-        let mut out: Vec<TrimHandle> = Vec::new();
-        for h in all {
-            if out.iter().all(|o| o.at.distance(h.at) > APART * tol) {
-                out.push(h);
-            }
+        let apart = APART * tol;
+        if apart <= 0.0 {
+            return all;
         }
-        out
+        // (Kept by the square each is in, to look only round it.)
+        let square = |p: DVec2| ((p.x / apart).floor() as i64, (p.y / apart).floor() as i64);
+        let mut kept: HashMap<(i64, i64), Vec<DVec2>> = HashMap::new();
+        all.retain(|h| {
+            let (x, y) = square(h.at);
+            let mut round = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (i, j)));
+            let crowded = round.any(|(i, j)| {
+                let near = kept.get(&(x.saturating_add(i), y.saturating_add(j)));
+                near.is_some_and(|k| k.iter().any(|o| o.distance(h.at) <= apart))
+            });
+            if !crowded {
+                kept.entry((x, y)).or_default().push(h.at);
+            }
+            !crowded
+        });
+        all
     }
 
     /// The handle under `p`, the nearest within `tol`.
@@ -180,6 +208,7 @@ impl Editor {
         // (In two ranks: the path's side of each, then the other.)
         let mut ranks: [Vec<TrimHandle>; 2] = Default::default();
         let free = self.path_moves(s);
+        let level = self.lines_kept_level();
         for (&point, curves) in corners.iter().filter(|_| free) {
             if !curves.iter().any(|c| runs.contains(c)) {
                 continue;
@@ -187,7 +216,7 @@ impl Editor {
             let Ok(v) = self.doc.point(point) else {
                 continue;
             };
-            let held = curves.iter().all(|c| self.keeps_its_way(*c));
+            let held = curves.iter().all(|c| level.contains(c));
             let end = curves.len() == 1;
             // (An end of a run that is held level or plumb only makes it longer.)
             let along = match self.doc.shape(curves[0]) {
@@ -235,7 +264,7 @@ impl Editor {
                 .collect();
             let off = |m: &DVec2| across.dot(*m - foot).abs();
             mids.sort_by(|m, n| off(m).total_cmp(&off(n)));
-            let Some(how) = self.leg_move(s, *c, across) else {
+            let Some(how) = self.leg_move(s, *c, across, free) else {
                 continue;
             };
             for (rank, at) in legs.iter_mut().zip(mids) {
@@ -254,21 +283,19 @@ impl Editor {
         out.extend(legs.into_iter().flatten());
     }
 
-    /// Whether relations hold a line level or plumb.
-    fn keeps_its_way(&self, curve: EntityId) -> bool {
-        self.doc.constraints_on(curve).any(|c| {
-            matches!(
-                self.doc.constraint(c),
-                Some(Constraint::Horizontal { .. } | Constraint::Vertical { .. })
-            )
-        })
+    /// The lines relations hold level or plumb.
+    fn lines_kept_level(&self) -> HashSet<EntityId> {
+        let held = self.doc.constraints().filter_map(|(_, c)| match *c {
+            Constraint::Horizontal { line } | Constraint::Vertical { line } => Some(line),
+            _ => None,
+        });
+        held.collect()
     }
 
     /// The ends of what `line` of the profile made along `curve`.
     fn ends_along(&self, s: &Sweep, line: u16, curve: EntityId) -> Vec<DVec2> {
-        (s.made.curves.iter())
-            .filter(|(part, _)| runs_along(part, line, curve))
-            .filter_map(|(_, c)| self.doc.get(*c)?.kind.ends())
+        made_along(s, line, curve)
+            .filter_map(|c| self.doc.get(c)?.kind.ends())
             .flatten()
             .filter_map(|p| self.doc.point(p).ok())
             .collect()
@@ -301,9 +328,8 @@ impl Editor {
 
     /// The middle of `line` of the profile along `curve`, whose own is `across` its way there.
     fn middle_of(&self, s: &Sweep, line: u16, curve: EntityId, across: DVec2) -> Option<DVec2> {
-        (s.made.curves.iter())
-            .filter(|(part, _)| runs_along(part, line, curve))
-            .filter_map(|(_, c)| match self.doc.shape(*c)? {
+        made_along(s, line, curve)
+            .filter_map(|c| match self.doc.shape(c)? {
                 Shape::Line { a, b } => Some((a.distance(b), (a + b) / 2.0)),
                 Shape::Arc {
                     center,
@@ -351,10 +377,17 @@ impl Editor {
         (across != DVec2::ZERO).then_some((at, across))
     }
 
-    /// How a run of a sweep's path, which `across` is square to, is moved by its middle. None
+    /// How a run of a sweep's path, which `across` is square to, is moved by its middle (`free`: if [it can
+    /// be](Self::path_moves)). None
     /// where it can't be.
-    pub(crate) fn leg_move(&self, s: &Sweep, curve: EntityId, across: DVec2) -> Option<TrimMove> {
-        if !self.path_moves(s) {
+    pub(crate) fn leg_move(
+        &self,
+        s: &Sweep,
+        curve: EntityId,
+        across: DVec2,
+        free: bool,
+    ) -> Option<TrimMove> {
+        if !free {
             // The way the trim goes from its path: as its profile does across, unless flipped.
             let place = |line: u16| Some(self.middle_of(s, line, curve, across)?.dot(across));
             let by_place = |a: &(&u16, &f64), b: &(&u16, &f64)| a.1.total_cmp(b.1);

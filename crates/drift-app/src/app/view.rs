@@ -1344,7 +1344,7 @@ impl DriftApp {
                 self.ease_zoom();
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
-            self.back_from_profile();
+            self.look_at_profile();
             self.pan_and_zoom(ui, response, rect);
             if let Some(bounds) = self.drawing.view.fit_target {
                 self.drawing.view.camera.fit(bounds, view_size, FIT_MARGIN);

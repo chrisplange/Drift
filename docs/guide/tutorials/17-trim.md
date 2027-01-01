@@ -75,7 +75,7 @@ Trim that is too wide for a bend can't be made: Drift says so, and that segment 
 ## Change it
 
 With **Select** (**S**), click a line of the trim. That picks the run you clicked; **Shift**+click
-adds another, and a double-click picks the whole trim.
+adds another, and a double-click, or a selection box, picks the whole trim.
 
 Picked trim has handles on it:
 
@@ -107,8 +107,8 @@ The **Inspector** shows the sweep:
 - **Other side** and **Flip profile**.
 - **Detach**: plain lines that no longer follow anything.
 
-The line that lies on a path drawn for the trim picks that path, to drag it, dimension it or
-relate it: the trim follows. Click there again for the trim.
+Where a line of the trim lies on a path drawn for it, a click picks the run, and a click there
+again picks the path itself, to dimension it or relate it: the trim follows.
 
 If a change leaves the path too tight for the trim, the trim stays as it was and Drift says why.
 It's drawn again once it fits.

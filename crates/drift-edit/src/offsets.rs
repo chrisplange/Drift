@@ -357,12 +357,13 @@ impl Editor {
     /// offset stays outward or inward.
     pub(crate) fn copy_offsets_onto(
         &mut self,
+        picked: &BTreeSet<EntityId>,
         curves: &dyn Fn(EntityId) -> Option<EntityId>,
         mirrored: bool,
     ) {
         let records: Vec<Offset> = self.doc.offsets().map(|(_, o)| o.clone()).collect();
         copy_offsets(&records, &mut self.doc, curves, mirrored);
-        self.copy_sweeps_onto(curves, mirrored);
+        self.copy_sweeps_onto(picked, curves, mirrored);
     }
 }
 

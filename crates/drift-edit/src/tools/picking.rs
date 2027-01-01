@@ -270,7 +270,8 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
         // (#259).
         // (A drag from a line's middle moves the line; a double-click there opens its group.)
         let midpoints = filter.midpoints() && matches!(purpose, Purpose::Hover | Purpose::Click);
-        geometry_at(ed, p, Rule::select(filter, &hidden, true), midpoints)
+        let rule = Rule::select(filter, &hidden, true);
+        geometry_at(ed, p, rule, midpoints).map(|t| trim_over_path(ed, p, rule, t))
     };
     if let Some(t) = geometry {
         return Some(Pick::Geometry(t));
@@ -302,6 +303,33 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
         Some(hit) => Pick::Wall(hit, f),
         None => Pick::Fill(f),
     })
+}
+
+/// Where a path drawn for trim lies under a line of it, the line: a click there picks that run, as
+/// along the trim's other lines, and a click again the path. (Nor do lines of trim have middles
+/// of their own, as walls' faces don't.)
+fn trim_over_path(ed: &Editor, p: &Pointer, rule: Rule, t: Target) -> Target {
+    if !ed.doc.has_sweeps() {
+        return t;
+    }
+    let (Target::Entity(id) | Target::Midpoint(id)) = t;
+    if ed.sweep_of(id).is_some() {
+        return Target::Entity(id);
+    }
+    let Some(at) = (ed.doc.shape(id)).filter(|s| !matches!(s, Shape::Point(_))) else {
+        return t;
+    };
+    let own = (ed.doc.sweeps()).find(|(_, s)| s.own_path && s.source.contains(&id));
+    let Some((sweep, _)) = own else {
+        return t;
+    };
+    // (On each other, they are as near.)
+    let off = drift_geom::distance(&at, p.raw);
+    let near = drift_core::tolerance::NEAR;
+    let over = (ed.index.near(p.raw, p.tolerance)).find(|(c, _, d)| {
+        (d - off).abs() <= near && rule.allows(ed, *c) && ed.trim_run(*c) == Some((sweep, id))
+    });
+    over.map_or(t, |(c, ..)| Target::Entity(c))
 }
 
 /// Everything a plain Select click could pick under the pointer, one per click on the same

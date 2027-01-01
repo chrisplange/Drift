@@ -1263,6 +1263,8 @@ impl Editor {
             scope
                 .into_iter()
                 .filter(|id| !referenced.contains(id) && !centrelines.contains(id))
+                // (Nor what stands for a section that was deleted to draw another.)
+                .filter(|id| !self.profile_copies.stand_ins.contains(id))
                 .collect(),
         )
     }
@@ -1411,6 +1413,14 @@ impl Editor {
             vec![None; block.items.len()]
         };
         block.set_curve_ids(&before, &ids);
+        if self.profile_copies.picked_before(edit.instance).is_some() {
+            if block.items.is_empty() {
+                // (Nothing was drawn in its place: it is as it was.)
+                block = before;
+            } else if let Some(name) = self.stock_renamed(&before, &block) {
+                block.name = name;
+            }
+        }
         Some(Writeback {
             id: edit.block,
             block,

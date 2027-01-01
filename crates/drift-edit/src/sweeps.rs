@@ -75,8 +75,15 @@ impl Editor {
         if s.source.iter().all(|c| runs.contains(c)) {
             return s.made.curves.values().copied().chain(own_path(s)).collect();
         }
+        let next = |after: EntityId| {
+            let at = s.source.iter().position(|c| *c == after)?;
+            s.source.get((at + 1) % s.source.len())
+        };
         let along = |part: &SweepPart| match part {
-            SweepPart::Mitre { .. } => false,
+            // (With the runs on both its sides.)
+            SweepPart::Mitre { after, .. } => {
+                runs.contains(after) && next(*after).is_some_and(|n| runs.contains(n))
+            }
             part => run_of(&self.doc, s, *part).is_some_and(|c| runs.contains(&c)),
         };
         let lines = s.made.curves.iter().filter(|(part, _)| along(part));
@@ -84,6 +91,16 @@ impl Editor {
             .map(|(_, c)| *c)
             .chain(own_path(s).filter(|c| runs.contains(c)))
             .collect()
+    }
+
+    /// Miters are picked with both the runs they join: not once one of those isn't.
+    pub(crate) fn drop_lone_miters(&mut self) {
+        for (id, runs) in self.picked_runs() {
+            let of = self.sweep_curves(id);
+            let set = self.runs_set(id, &runs);
+            self.selection
+                .retain(|c| !of.contains(c) || set.contains(c));
+        }
     }
 
     /// The runs picked of each sweep picked, by its lines.
@@ -115,13 +132,24 @@ impl Editor {
     /// delete for it, in place of its picked lines.
     pub(crate) fn cut_picked_trim(&mut self) -> (BTreeSet<EntityId>, Vec<EntityId>) {
         let (mut keep, mut delete) = (BTreeSet::new(), Vec::new());
-        for (id, runs) in self.picked_runs() {
-            let Some(s) = self.doc.sweep(id).cloned() else {
-                continue;
-            };
-            let left: BTreeSet<EntityId> = (s.source.iter().copied())
-                .filter(|c| !runs.contains(c))
-                .collect();
+        if !self.doc.has_sweeps() {
+            return (keep, delete);
+        }
+        // (A run goes with a path drawn for it, and all that is along that path loses it.)
+        let picked = self.picked_runs();
+        let mut going = self.selection.clone();
+        for (id, runs) in &picked {
+            if let Some(s) = self.doc.sweep(*id) {
+                going.extend(own_path(s).filter(|c| runs.contains(c)));
+            }
+        }
+        let all: Vec<(SweepId, Sweep)> =
+            (self.doc.sweeps()).map(|(id, s)| (id, s.clone())).collect();
+        for (id, s) in all {
+            let of = picked.get(&id);
+            let goes = |c: &EntityId| of.is_some_and(|r| r.contains(c)) || going.contains(c);
+            let (runs, left): (BTreeSet<EntityId>, BTreeSet<EntityId>) =
+                s.source.iter().copied().partition(goes);
             if runs.is_empty() || left.is_empty() {
                 continue;
             }
@@ -135,9 +163,16 @@ impl Editor {
                 .collect();
             delete.extend(s.made.curves.values().filter(|c| !kept.contains(c)));
             delete.extend(own_path(&s).filter(|c| runs.contains(c)));
-            // (The path it runs along stays, unless it was drawn for it or is picked itself.)
             keep.extend(s.made.curves.values().copied());
-            let _ = self.doc.set_sweep(id, first.clone());
+            // (One that can't be made now is put back as it was before the edit, with the run that
+            // goes: what is left of it is trim of its own instead, which keeps what it has.)
+            let fits = (pieces.iter()).all(|p| drift_geom::sweeps::can_be_made(&self.doc, p));
+            let rest = if fits && drift_geom::sweeps::can_be_made(&self.doc, &s) {
+                let _ = self.doc.set_sweep(id, first.clone());
+                rest
+            } else {
+                &pieces[..]
+            };
             let more: Vec<ViewThing> = (rest.iter())
                 .filter_map(|p| self.doc.add_sweep(p.clone()).ok())
                 .map(ViewThing::Sweep)
@@ -145,6 +180,9 @@ impl Editor {
             if !more.is_empty() {
                 let of: Vec<_> = more.into_iter().chain([ViewThing::Sweep(id)]).collect();
                 self.doc.carry_thing(ViewThing::Sweep(id), &of);
+            }
+            if rest.len() == pieces.len() {
+                self.doc.remove_sweep(id);
             }
         }
         (keep, delete)
@@ -376,10 +414,12 @@ impl Editor {
     }
 
     /// Copies of sweeps for copied curves, inside the open transaction: a sweep all of whose
-    /// path was copied (`curves` gives each curve's copy) is a sweep along the copies. A
+    /// path was copied (`curves` gives each curve's copy, of those `picked`), or runs of one whose
+    /// path was drawn for it, is a sweep along the copies. A
     /// `mirrored` copy lies on the other side of its path.
     pub(crate) fn copy_sweeps_onto(
         &mut self,
+        picked: &BTreeSet<EntityId>,
         curves: &dyn Fn(EntityId) -> Option<EntityId>,
         mirrored: bool,
     ) {
@@ -387,10 +427,10 @@ impl Editor {
             return;
         }
         let src = self.doc.clone();
-        for (_, s) in src.sweeps() {
+        for (_, s) in along_copied(&src, picked) {
             copy_sweep(
                 &src,
-                s,
+                &s,
                 &mut self.doc,
                 curves,
                 (s.profile, s.set),

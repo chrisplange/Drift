@@ -222,7 +222,10 @@ impl Grab {
         match self.lock {
             Some(lock) => {
                 let u = lock.dir();
-                u * self.typed[0].unwrap_or(d.dot(u))
+                // (Trim is kept to its way by itself: a distance goes the way it is dragged.)
+                let back = self.trim.is_some() && d.dot(u) < 0.0;
+                let typed = self.typed[0].map(|t| if back { -t } else { t });
+                u * typed.unwrap_or(d.dot(u))
             }
             // A mouse drag: the typed distance along base → pointer (back through the base
             // when negative).
@@ -1085,7 +1088,7 @@ impl SelectTool {
                 let Some((_, across)) = ed.leg_way(run, Some(at)) else {
                     return false;
                 };
-                let Some(how) = ed.leg_move(&s, run, across) else {
+                let Some(how) = ed.leg_move(&s, run, across, free) else {
                     return false;
                 };
                 (handle.along, handle.how) = (Some(across), how);
@@ -3527,8 +3530,10 @@ fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Mo
             None => ed.trim_run_set(id).unwrap_or_else(|| ed.pick_set(id)),
         },
     };
-    if mods.command && ed.selection.contains(&id) {
+    let picked = ed.selection.contains(&id) || ed.sweep_of(id).is_some() && ed.set_picked(&set);
+    if mods.command && picked {
         ed.selection.retain(|e| !set.contains(e));
+        ed.drop_lone_miters();
         if chain.is_some() {
             drop_fills_of(ed, &set);
         }

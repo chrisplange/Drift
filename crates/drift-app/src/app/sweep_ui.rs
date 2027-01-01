@@ -129,12 +129,12 @@ impl DriftApp {
             TrimProfile::Block(..) => block.as_ref().map(|b| b.name.clone()).unwrap_or_default(),
         };
         let (mut picked, mut set_picked) = (None, None);
-        let from_picked = self.drawing.editor.can_make_profile();
         egui::ComboBox::from_id_salt("sweep_profile")
             .icon(crate::theme::combo_icon)
             .selected_text(shown)
             .show_ui(ui, |ui| {
-                picked = self.profile_list(ui, Some(now), from_picked)
+                let from_picked = self.drawing.editor.can_make_profile();
+                picked = self.profile_list(ui, Some(now), from_picked);
             })
             .response
             .on_hover_text(
@@ -275,28 +275,34 @@ impl DriftApp {
     /// Open a profile to change it, with the view on it until that is finished.
     fn edit_profile(&mut self, block: BlockId) {
         self.set_tool(ToolKind::Select);
-        let Some(place) = self.drawing.editor.edit_profile(block) else {
+        if self.drawing.editor.edit_profile(block).is_none() {
             return;
-        };
-        let room = DVec2::splat(0.5 * (place.max - place.min).max_element().max(1.0));
-        let view = &mut self.drawing.view;
-        view.before_profile.get_or_insert(view.camera);
-        view.fit_target = Some(Bounds {
-            min: place.min - room,
-            max: place.max + room,
-        });
+        }
+        self.look_at_profile();
         self.status_next = Some(
             "Draw the section: the wall along its bottom, the path at its left · Esc: done".into(),
         );
     }
 
-    /// Once a profile's edit is finished: the view as it was before.
-    pub(crate) fn back_from_profile(&mut self) {
-        if self.drawing.editor.block_edit.is_none()
-            && let Some(camera) = self.drawing.view.before_profile.take()
-        {
-            self.drawing.view.camera = camera;
-            self.drawing.view.fit_target = None;
+    /// The view goes to a profile while it is edited (back in that by undo too), and after is as
+    /// it was before.
+    pub(crate) fn look_at_profile(&mut self) {
+        let view = &mut self.drawing.view;
+        match (self.drawing.editor.profile_place(), view.before_profile) {
+            (Some(place), None) => {
+                let room = 0.5 * (place.max - place.min).max_element().max(1.0);
+                view.before_profile = Some(view.camera);
+                view.fit_target = Some(Bounds {
+                    min: place.min - DVec2::splat(room),
+                    max: place.max + DVec2::splat(room),
+                });
+            }
+            (None, Some(camera)) => {
+                view.camera = camera;
+                view.fit_target = None;
+                view.before_profile = None;
+            }
+            _ => {}
         }
     }
 

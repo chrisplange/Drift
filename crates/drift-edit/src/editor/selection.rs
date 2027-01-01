@@ -136,6 +136,7 @@ impl Editor {
                 self.doc.delete(op.made.entities().collect::<Vec<_>>());
             }
         }
+        self.keep_profile_open();
         let (trim, cut) = self.cut_picked_trim();
         let curves: Vec<EntityId> = self
             .selection

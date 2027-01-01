@@ -193,3 +193,96 @@ fn a_new_profile_is_drawn_in_place_and_its_copy_goes() {
     assert_eq!(ed.doc.instances().count(), 0);
     near(height(&ed, id), 60.0);
 }
+
+#[test]
+fn a_section_deleted_to_draw_another_stays_open() {
+    for draws in [true, false] {
+        let mut ed = metric();
+        ed.choose_stock(stock(45.0, 18.0)).unwrap();
+        let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+        ed.selection = ed.sweep_pick_set(id);
+        let block = ed.new_profile(&[id]).unwrap();
+        let at = ed.edit_profile(block).unwrap().min;
+        ed.select_all();
+        ed.delete_selection();
+        assert!(ed.block_edit.is_some(), "still open");
+        assert!(ed.doc_as_saved().block(block).unwrap().items.len() == 4);
+        if draws {
+            let mut tool = ToolKind::Line.create();
+            for p in [v(0., 0.), v(0., 10.), v(70., 10.), v(70., 0.)] {
+                click(&mut ed, tool.as_mut(), at + p);
+            }
+            tool.handle(Input::Finish, &mut ed);
+            // (And all of that again.)
+            ed.select_all();
+            ed.delete_selection();
+            assert!(ed.block_edit.is_some());
+            let mut tool = ToolKind::Line.create();
+            for p in [v(0., 0.), v(0., 10.), v(80., 10.), v(80., 0.)] {
+                click(&mut ed, tool.as_mut(), at + p);
+            }
+            tool.handle(Input::Finish, &mut ed);
+        }
+        ed.close_open_group();
+        assert!(ed.block_edit.is_none() && ed.doc.instances().count() == 0);
+        near(height(&ed, id), if draws { 80.0 } else { 45.0 });
+        let items = &ed.doc.block(block).unwrap().items;
+        assert_eq!(items.len(), if draws { 3 } else { 4 });
+        // Nothing of it is left in the drawing.
+        let trim = ed.sweep_pick_set(id);
+        let curves = ed.doc.iter().filter(|(_, e)| !e.kind.is_point());
+        assert!(curves.into_iter().all(|(c, _)| trim.contains(&c)));
+        let loose = ed
+            .doc
+            .iter()
+            .filter(|(p, e)| e.kind.is_point() && ed.doc.users_of(*p).next().is_none());
+        assert_eq!(loose.count(), 0);
+    }
+}
+
+#[test]
+fn a_profile_is_not_drawn_on_a_locked_or_hidden_layer() {
+    for hidden in [true, false] {
+        let mut ed = metric();
+        let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+        let layer = ed.doc.current_layer();
+        let shut = drift_core::Layer {
+            locked: !hidden,
+            visible: !hidden,
+            ..ed.doc.layer(layer).unwrap().clone()
+        };
+        ed.doc.begin();
+        ed.doc.set_layer(layer, shut);
+        ed.commit("Shut");
+        let was = ed.doc.clone();
+        assert!(ed.new_profile(&[id]).is_err());
+        let block = ed.doc.sweep(id).unwrap().profile;
+        assert!(ed.edit_profile(block).is_none());
+        assert!(ed.out.notice.take().is_some());
+        assert!(ed.doc == was);
+    }
+}
+
+#[test]
+fn stock_is_told_by_its_name_and_size_together() {
+    let mut ed = metric();
+    ed.doc.begin();
+    let mine = ed
+        .doc
+        .add_block(stock(50.0, 20.0).block("Stock tank lid".into()));
+    ed.commit("Lid");
+    ed.choose_stock(stock(50.0, 20.0)).unwrap();
+    let id = run(&mut ed, &[v(0., 0.), v(1000., 0.)]);
+    assert_ne!(ed.doc.sweep(id).unwrap().profile, mine);
+    ed.set_sweep_profile(&[id], mine).unwrap();
+    ed.set_sweep_stock(&[id], stock(60.0, 20.0)).unwrap();
+    assert!(ed.doc.block(mine).is_some(), "someone's own");
+    // Changed by hand, it is called what it is.
+    let block = ed.doc.sweep(id).unwrap().profile;
+    let to = stock(75.0, 20.0).block("Stock 60 × 20".into());
+    assert_eq!(
+        ed.stock_renamed(ed.doc.block(block).unwrap(), &to)
+            .as_deref(),
+        Some("Stock 75 × 20")
+    );
+}

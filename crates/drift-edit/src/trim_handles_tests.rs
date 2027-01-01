@@ -812,3 +812,223 @@ fn a_run_copied_is_trim_of_its_own() {
         assert_eq!((r.rebuilt, r.created, r.deleted), (0, 0, 0));
     }
 }
+
+// ----- Found by a review -----------------------------------------------------------------------
+
+fn pick_run(ed: &mut Editor, id: SweepId, k: usize) -> EntityId {
+    let path = ed.doc.sweep(id).unwrap().source.clone();
+    ed.selection = ed.runs_set(id, &[path[k]].into());
+    path[k]
+}
+
+#[test]
+fn a_run_mirrored_or_arrayed_is_trim_and_its_path_alone_is_not() {
+    for k in 0..3 {
+        for how in 0..2 {
+            let mut ed = Editor::default();
+            let id = casing(&mut ed);
+            let run = pick_run(&mut ed, id, k);
+            let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+            let made = |ed: &mut Editor, ids: &[EntityId]| {
+                if how == 0 {
+                    let axis = line(ed, v(2000., 0.), v(2000., 100.));
+                    ed.mirror(ids, axis).unwrap();
+                } else {
+                    ed.linear_array(ids, 2, v(2000.0, 0.0)).unwrap();
+                }
+            };
+            made(&mut ed, &ids);
+            assert_eq!(ed.doc.sweeps().count(), 2, "run {k}, {how}");
+            up_to_date(&ed);
+            let copy = ed.doc.sweeps().last().unwrap();
+            assert_eq!(copy.1.source.len(), 1);
+            // Square at both its ends: as long as its path, and as wide as the trim.
+            let size = bounds(&ed, copy.0);
+            let size = size.max - size.min;
+            let Some(Shape::Line { a, b }) = ed.doc.shape(run) else {
+                panic!("a straight run");
+            };
+            let wide = ed.doc.sweep(id).unwrap().lines.values().copied();
+            let wide = wide.fold(0.0, f64::max);
+            assert!((size.max_element() - a.distance(b)).abs() < 1e-6);
+            assert!((size.min_element() - wide).abs() < 1e-6);
+            made(&mut ed, &[run]);
+            assert_eq!(ed.doc.sweeps().count(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_live_array_of_a_run_is_of_that_run() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    pick_run(&mut ed, id, 0);
+    let ids: BTreeSet<EntityId> = ed.selection.clone();
+    let of = |ed: &Editor| -> BTreeSet<EntityId> {
+        let a = ed.doc.arrays().next().unwrap().1;
+        a.source.iter().copied().collect()
+    };
+    array(&mut ed, &ids);
+    assert_eq!(of(&ed), ids);
+    // Of all of it, still all of it.
+    ed.undo();
+    let all = ed.sweep_pick_set(id);
+    array(&mut ed, &all);
+    assert_eq!(of(&ed), all);
+}
+
+fn array(ed: &mut Editor, ids: &BTreeSet<EntityId>) {
+    let ids: Vec<EntityId> = ids.iter().copied().collect();
+    let ring = drift_core::ArrayLayout::Circular {
+        center: [5000.0.into(), 0.0.into()],
+        count: 3.0.into(),
+        angle: 360.0.into(),
+    };
+    let draft = ed.array_draft(&ids, &[], ring, Default::default());
+    ed.make_array(draft).unwrap();
+}
+
+#[test]
+fn a_typed_distance_goes_the_way_trim_is_dragged() {
+    for (by, typed, x) in [
+        (-30.0, 50.0, -50.0),
+        (30.0, 20.0, 20.0),
+        (-30.0, -20.0, 20.0),
+    ] {
+        let mut ed = Editor::default();
+        let id = casing(&mut ed);
+        let was = bounds(&ed, id);
+        let at = outer_leg(&ed).at;
+        let mut tool = ToolKind::Select.create();
+        let to = Pointer::new(at + v(by, 3.0), TOL);
+        tool.handle(
+            Input::DragStart(Pointer::new(at, TOL), Modifiers::default()),
+            &mut ed,
+        );
+        tool.handle(Input::Drag(to), &mut ed);
+        tool.set_typed([Some(typed), None]);
+        tool.handle(Input::Drag(to), &mut ed);
+        tool.handle(Input::DragEnd(to, Modifiers::default()), &mut ed);
+        close(bounds(&ed, id).min, was.min + v(x, 0.0));
+    }
+}
+
+#[test]
+fn the_edge_on_the_path_picks_and_drags_its_run_and_a_click_again_the_path() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let path = ed.doc.sweep(id).unwrap().source.clone();
+    let run = ed.runs_set(id, &[path[0]].into());
+    for y in [700.0, 1000.0] {
+        ed.selection.clear();
+        ed.pick_cycle.reset();
+        let mut tool = ToolKind::Select.create();
+        let p = Pointer::new(v(0.0, y), TOL);
+        tool.handle(Input::Hover(p), &mut ed);
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        assert_eq!(ed.selection, run);
+        assert!(ed.selected_midpoints.is_empty());
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        assert_eq!(ed.selection, [path[0]].into());
+    }
+    ed.pick_cycle.reset();
+    ed.selection.clear();
+    let was = bounds(&ed, id);
+    drag(&mut ed, v(0.0, 800.0), v(-50.0, 890.0));
+    close(bounds(&ed, id).min, was.min - v(50.0, 0.0));
+    close(bounds(&ed, id).max, was.max);
+}
+
+#[test]
+fn a_path_line_deleted_takes_its_run_from_all_trim_along_it() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let s = ed.doc.sweep(id).unwrap().clone();
+    ed.doc.begin();
+    let other = Sweep {
+        side: s.side.flipped(),
+        ..Sweep::new(s.source.clone(), s.side, s.profile)
+    };
+    ed.doc.add_sweep(other).unwrap();
+    drift_geom::sweeps::regenerate(&mut ed.doc);
+    ed.commit("Inside too");
+    let was = ed.doc.clone();
+    for path_alone in [true, false] {
+        let run = pick_run(&mut ed, id, 1);
+        if path_alone {
+            ed.selection = [run].into();
+        }
+        ed.delete_selection();
+        assert_eq!(ed.doc.sweeps().count(), 4);
+        up_to_date(&ed);
+        ed.undo();
+        assert!(ed.doc == was);
+    }
+}
+
+#[test]
+fn a_run_deleted_goes_while_the_trim_has_no_room() {
+    let mut ed = Editor::default();
+    let id = drawn(
+        &mut ed,
+        Starter::Casing,
+        &[
+            v(0., 0.),
+            v(900., 0.),
+            v(900., 400.),
+            v(300., 400.),
+            v(300., 1200.),
+        ],
+    );
+    let path = ed.doc.sweep(id).unwrap().source.clone();
+    // The run back comes too near the first for the trim between.
+    let points: Vec<EntityId> = ed.doc.defining_points([path[2]]).into_iter().collect();
+    let params: Vec<_> = points.iter().flat_map(|p| Param::point(*p)).collect();
+    ed.doc.begin();
+    ed.drag(&points, v(0.0, -360.0), &params);
+    ed.commit("Too near");
+    let s = ed.doc.sweep(id).unwrap();
+    assert!(!drift_geom::sweeps::can_be_made(&ed.doc, s), "no room");
+    let was = ed.doc.clone();
+    pick_run(&mut ed, id, 3);
+    let gone = ed.selection.clone();
+    ed.delete_selection();
+    assert!(gone.iter().all(|c| !ed.doc.contains(*c)));
+    for (_, s) in ed.doc.sweeps() {
+        assert!(
+            s.made
+                .entities()
+                .chain(s.source.clone())
+                .all(|e| ed.doc.contains(e))
+        );
+        assert!(!s.source.contains(&path[3]) && s.source.len() == 3);
+    }
+    ed.undo();
+    assert!(ed.doc == was);
+}
+
+#[test]
+fn a_miter_is_picked_with_its_two_runs_and_ctrl_takes_a_run_off() {
+    let mut ed = Editor::default();
+    let id = casing(&mut ed);
+    let path = ed.doc.sweep(id).unwrap().source.clone();
+    let b = bounds(&ed, id);
+    let miter = (v(b.min.x, b.max.y) + v(0.0, 2000.0)) / 2.0;
+    ed.selection.clear();
+    let ctrl = Modifiers {
+        command: true,
+        ..Modifiers::default()
+    };
+    click(&mut ed, miter, ctrl);
+    assert_eq!(ed.picked_runs()[&id], [path[0]].into());
+    click(&mut ed, miter, ctrl);
+    assert!(ed.selection.is_empty());
+    let line = ed.doc.sweep(id).unwrap().made.curves[&SweepPart::Mitre {
+        after: path[0],
+        n: 0,
+    }];
+    ed.selection = ed.runs_set(id, &[path[0], path[1]].into());
+    assert!(ed.selection.contains(&line));
+    click(&mut ed, v(400.0, b.max.y), ctrl);
+    assert_eq!(ed.selection, ed.runs_set(id, &[path[0]].into()));
+}

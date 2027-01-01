@@ -26,9 +26,10 @@
 //! frame's own and `toward` points from what is seen to the looker, each 1 long; `width`,
 //! `height`, `near` and `far` are its frame and how far it sees, in the file's unit.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use drift_core::DVec3;
+use drift_core::{BlockLink, DVec3};
 
 use super::{Model, Turn};
 
@@ -38,12 +39,23 @@ const TAG: &str = "# Drift model ";
 const VERSION: u32 = 1;
 /// What follows the drawing's name: `Plan.drift` → `Plan.drift-model.obj`.
 const EXTENSION: &str = "drift-model.obj";
+/// How the first line of the file of moved cameras starts, before the version.
+const LIVE_TAG: &str = "# Drift cameras ";
+/// What follows the drawing's name: `Plan.drift` → `Plan.drift-cameras`.
+const LIVE_EXTENSION: &str = "drift-cameras";
 /// The header ends before this line.
 const MOST_LINES: usize = 20;
 
 /// Where the model file of the drawing at `drawing` is.
 pub fn path_beside(drawing: &Path) -> PathBuf {
     drawing.with_extension(EXTENSION)
+}
+
+/// Where the add-on says how the cameras stand while they are moved, between one sending of the
+/// model and the next: the model file's `# camera:` lines, and nothing else. It goes for the
+/// model file as long as it was written after that.
+pub fn cameras_beside(drawing: &Path) -> PathBuf {
+    drawing.with_extension(LIVE_EXTENSION)
 }
 
 /// What such a file says of itself.
@@ -126,6 +138,16 @@ impl FileCamera {
         Turn::from_axes([self.right, -self.toward, self.up])
     }
 
+    /// A sum of where it stands and what it frames. It is kept in drawings.
+    fn sum(&self) -> u64 {
+        let ways = [self.at, self.right, self.up, self.toward];
+        let sizes = [self.width, self.height, self.near, self.far];
+        let all = ways.iter().flat_map(|v| v.to_array()).chain(sizes);
+        // (Never -0, which would be another sum than 0.)
+        let bytes: Vec<u8> = all.flat_map(|n| (n + 0.0).to_le_bytes()).collect();
+        BlockLink::sum_of(&bytes)
+    }
+
     fn read(line: &str) -> Option<FileCamera> {
         let said: serde_json::Value = serde_json::from_str(line).ok()?;
         let number = |key: &str| said.get(key)?.as_f64().filter(|n| n.is_finite());
@@ -169,6 +191,11 @@ pub struct Extras {
     /// says which objects are the drawing's own, if only that none is), and not a scene that
     /// has nothing of Drift's.
     pub plan: bool,
+    /// The cameras that stand otherwise than the model's file has them, by name, each with a sum
+    /// of how it does ([`Extras::with_moved`]).
+    pub moved: BTreeMap<String, u64>,
+    /// Those of them that the model's file doesn't have at all: sent as views since.
+    pub added: BTreeSet<String>,
 }
 
 impl Extras {
@@ -193,11 +220,7 @@ impl Extras {
             if let Some(said) = line.strip_prefix(SOURCE) {
                 of_drawing = said.trim().to_ascii_lowercase().ends_with(".drift");
             } else if let Some(said) = line.strip_prefix(CAMERA) {
-                let camera = FileCamera::read(said);
-                let new = camera.filter(|c| extras.cameras.iter().all(|o| o.name != c.name));
-                if extras.cameras.len() < MOST_CAMERAS {
-                    extras.cameras.extend(new);
-                }
+                extras.take_camera(said);
             } else if let Some(said) = line.strip_prefix(OWN) {
                 extras.own = serde_json::from_str(said).unwrap_or_default();
                 says_own = true;
@@ -205,6 +228,42 @@ impl Extras {
         }
         extras.plan = of_drawing && says_own;
         extras
+    }
+
+    fn take_camera(&mut self, said: &str) {
+        let camera = FileCamera::read(said);
+        let new = camera.filter(|c| self.cameras.iter().all(|o| o.name != c.name));
+        if self.cameras.len() < MOST_CAMERAS {
+            self.cameras.extend(new);
+        }
+    }
+
+    /// The same with the cameras as the file of moved ones ([`cameras_beside`]) has them. One it
+    /// doesn't have isn't sent as a view any more. `None` if it isn't such a file.
+    pub fn with_moved(&self, bytes: &[u8]) -> Option<Extras> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines = text.lines();
+        let version = lines.next()?.trim().strip_prefix(LIVE_TAG)?;
+        if version.trim().parse() != Ok(VERSION) {
+            return None;
+        }
+        let mut now = Extras {
+            own: self.own.clone(),
+            plan: self.plan,
+            ..Default::default()
+        };
+        for line in lines.take(MOST_COMMENTS) {
+            if let Some(said) = line.trim().strip_prefix(CAMERA) {
+                now.take_camera(said);
+            }
+        }
+        let moved = now.cameras.iter().filter(|c| !self.cameras.contains(c));
+        now.moved = moved.map(|c| (c.name.clone(), c.sum())).collect();
+        let new = |c: &&FileCamera| self.cameras.iter().all(|o| o.name != c.name);
+        now.added = (now.cameras.iter().filter(new))
+            .map(|c| c.name.clone())
+            .collect();
+        Some(now)
     }
 
     pub fn is_empty(&self) -> bool {

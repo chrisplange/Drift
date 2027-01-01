@@ -414,14 +414,14 @@ pub fn unlink(drawing: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The views at marks that are drawn from the model: where each is, and the layers its lines are on.
+/// The views that are drawn from the model that came from Blender: where each is, and the layers its lines are on.
 /// A line of one that was split is two, of which the record has only the one, so what is on
 /// those layers there is taken for the view's too.
-struct MarkViews(Vec<(Bounds, BTreeSet<LayerId>)>);
+struct SentViews(Vec<(Bounds, BTreeSet<LayerId>)>);
 
-impl MarkViews {
+impl SentViews {
     fn of(doc: &Document) -> Self {
-        let marks = doc.models().filter(|(_, m)| m.at_marks());
+        let marks = doc.models().filter(|(_, m)| m.from_blender());
         let views = marks.flat_map(|(_, m)| &m.views).filter_map(|v| {
             let crop = doc.view(v.view?)?.crop();
             let own = v.curves.iter().filter_map(|c| doc.get(c.id?));
@@ -451,13 +451,13 @@ fn curves(doc: &Document) -> Vec<LinkCurves> {
                 .copied()
         })
         .collect();
-    // (Sections and elevations of the model that came from Blender aren't of the plan: sent back,
-    // they would lie beside it there.)
-    let marks = doc.models().filter(|(_, m)| m.at_marks());
+    // (Views of the model that came from Blender aren't of the plan: sent back, they would lie
+    // beside it there, and be sent again each time a camera there moves.)
+    let marks = doc.models().filter(|(_, m)| m.from_blender());
     let drawn: BTreeSet<EntityId> = marks
         .flat_map(|(_, m)| m.curves().filter_map(|c| c.id))
         .collect();
-    let pieces = MarkViews::of(doc);
+    let pieces = SentViews::of(doc);
     let mut by_layer: BTreeMap<LayerId, Vec<Shape>> = BTreeMap::new();
     for (id, e) in doc.iter() {
         if e.style != LineKind::Solid

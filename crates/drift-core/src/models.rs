@@ -241,6 +241,12 @@ impl ModelSource {
         self.views.iter().any(|v| v.mark.is_some())
     }
 
+    /// Whether its views are of what Blender sent back, drawn at the drawing's marks, as a camera
+    /// there sees it or over the plan: they are no part of the plan itself.
+    pub fn from_blender(&self) -> bool {
+        self.at_marks() || self.in_place || !self.camera.is_empty()
+    }
+
     /// The curves there are records of, whichever view they are in.
     pub fn curves(&self) -> impl Iterator<Item = &ModelCurve> {
         self.views.iter().flat_map(|v| &v.curves)

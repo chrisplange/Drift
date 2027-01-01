@@ -90,6 +90,11 @@ fn gone(cut: &MarkCut) -> String {
     }
 }
 
+/// Whether no mark asks for a view, new or drawn before.
+fn asks_nothing(wanted: &Wanted) -> bool {
+    wanted.new.is_empty() && !wanted.views.iter().any(Result::is_ok)
+}
+
 fn asked(doc: &Document, source: Option<&ModelSource>) -> Asked {
     let mut out = Asked::default();
     let mut drawn: BTreeSet<(AnnotationId, usize)> = BTreeSet::new();
@@ -197,6 +202,14 @@ impl Editor {
         })
     }
 
+    /// Whether there is a mark to draw a model at, or a view at one to draw again: with none,
+    /// [`update_at_marks`](Self::update_at_marks) is refused. (A record of views at marks can
+    /// outlast its marks and its views.)
+    pub fn draws_at_marks(&self) -> bool {
+        let known = self.model_at_marks().map(|(_, m)| m);
+        !asks_nothing(&asked(&self.doc, known).wanted)
+    }
+
     /// What [`update_at_marks`](Self::update_at_marks) would do, or why it can't.
     pub fn plan_at_marks(&self, model: &Model, file: &ModelFile) -> Result<ModelReport, String> {
         let mut trial = Editor::new(self.doc.clone());
@@ -214,7 +227,7 @@ impl Editor {
     ) -> Result<ModelReport, String> {
         let known = self.model_at_marks().map(|(id, m)| (id, m.clone()));
         let Asked { wanted, notes } = asked(&self.doc, known.as_ref().map(|(_, m)| m));
-        if wanted.new.is_empty() && !wanted.views.iter().any(Result::is_ok) {
+        if asks_nothing(&wanted) {
             return Err(NO_MARK.into());
         }
         let source = match &known {

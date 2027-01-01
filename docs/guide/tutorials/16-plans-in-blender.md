@@ -224,12 +224,14 @@ sections and elevations from it.
 
 1. Put what you built round the plan in the **Plan** collection, or in a collection of its own.
 2. Select anything of the plan. In the **Drift** tab, under **Send Model to Drift**, if you made a
-   collection of its own, choose it in **With**.
+   collection of its own, choose it in **With**. (With a camera selected the panel is there too, with
+   each plan of the scene to tick.)
 3. Tick **Send Model to Drift** (the box in that panel's header), and save the .blend.
 
 A plan you opened with **Open in Blender** needs no tick where Drift draws views from the model (the
 preference [below](#back-in-drift-sections-and-elevations)) and the drawing has a section or an elevation
-mark: it is sent by itself, until you tick or untick the box, which then stays as you set it.
+mark, or a camera is [sent as a view](#cameras-as-views): it is sent by itself, until you tick or untick
+the box, which then stays as you set it.
 
 From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
 without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
@@ -311,20 +313,38 @@ axonometric, a look down at one room.
 
 1. Select the camera. In **Properties → Object → Drift**, tick **Send as a View**. (A perspective camera
    has no such tick: set its **Type** to **Orthographic** there.)
-2. Save, or click **Send Now**. In Drift, click **Update views**.
+2. Save, or click **Send Now** under **Send Model to Drift**. In Drift, click **Update views**. The
+   drawing needs no mark for this.
 
 Each such camera gets a view to the right of the drawing, called as the camera is, with a view round it to
 put on a sheet. It shows what is in the camera's frame, from where the camera looks: a line that goes on
 past the frame ends at it, and a circle it cuts is an arc. Turn the camera in Blender, move it, or change
 its **Orthographic Scale**, and the same view shows that at the next update; rename it and Drift draws a new view, and leaves the old
-one as it was. Delete the camera and its view stays.
+one as it was. A copy of the camera is ticked too, so it gets a view of its own. Delete the camera and its view stays.
+
+**To have the view move as you move the camera,** tick **Update the views from Blender by itself** in Drift
+(under the same preference as above). While you drag, turn or resize a camera, Drift draws its view again,
+without the .blend being saved. All of one such move is one undo step in Drift. A view waits, and Drift says so, where a dimension on it
+would read something else, or you changed its lines by hand: **File → Update 3D views…** draws it all the
+same. After an undo in Drift, views stay as they are until you change something in the drawing. The rest of the model still
+goes when you save. A big model is drawn less often, so that Drift stays usable. (Not for a scene without a
+plan, below: that waits for the next save.) The camera's properties say whether its view follows it, and what
+it waits for if it doesn't.
 
 **Limit What Is Sent**, the tick beside it, is apart from that: only the objects that reach into that
 camera's frame, between its clip start and end, go into the model at all, each of them whole. Use it to
-keep a big site out of the sections of one house. With several such cameras, what any of them sees goes.
+keep a big site out of the sections of one house. With several such cameras, what any of them sees goes. Moved, such a camera lets through what it did until the
+model is sent again.
 
 - The frame is the camera's, as the render's shape has it: change the scene's resolution and it is another
-  shape. Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
+  shape. For a frame that stays, tick **Own Frame** and set its **Width** and **Height**. It is shown in
+  orange in the 3D view, and your renders are as before. The camera's **Orthographic Scale** doesn't change
+  it either.
+- To fit that frame to the model, select the camera and drag a side or a corner of the frame by its handle:
+  it snaps to the nearest corner to the pointer, also of something behind, and the opposite side stays. Hold
+  **Ctrl** to drag it freely; **Esc** puts it back. Looking through the camera (Numpad 0) is the easiest way
+  to do it. Or select some objects and then the camera, and click **Fit Frame to Selected**.
+- Its clip start and end cut nothing off: what is in front of the frame is drawn, however near or
   far. To see less of that, limit what is sent.
 - A camera that has nothing of the model in its frame draws nothing, and Drift says so. One that had a
   view keeps it as it was.

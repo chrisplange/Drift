@@ -89,6 +89,8 @@ mod wall;
 mod wall_snap_tests;
 #[cfg(test)]
 mod wall_tests;
+#[cfg(test)]
+mod wall_turn_tests;
 
 pub use self::{
     align::AlignTool,

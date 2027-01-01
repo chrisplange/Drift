@@ -59,10 +59,10 @@ fn what_was_built_in_blender_is_drawn_over_the_plan_where_it_is() {
     let all = sights(&model, &extras);
     assert!(all.len() == 1 && all[0].in_place);
     let mut ed = Editor::new(Document::new());
-    assert!(ed.sights_behind(&model, &file, &extras));
+    assert!(ed.sights_behind(&model, &file, &extras).any());
     let done = ed.update_sights(&model, &file, &extras);
     assert_eq!((done.new, done.again, &done.notes[..]), (1, 0, &[][..]));
-    assert!(!ed.sights_behind(&model, &file, &extras));
+    assert!(!ed.sights_behind(&model, &file, &extras).any());
     assert!(ed.update_sights(&model, &file, &extras).is_nothing());
     // One record, of nothing the plan has lines for, with no view round it: it is in the plan.
     let (_, m) = ed.doc.models().next().unwrap();
@@ -80,7 +80,7 @@ fn what_was_built_in_blender_is_drawn_over_the_plan_where_it_is() {
     // Moved in Blender, it moves here, though the whole model would fit better where it was.
     let further = roof_moved(test_plan::MODEL);
     let (model, file, extras) = read(&further);
-    assert!(ed.sights_behind(&model, &file, &extras));
+    assert!(ed.sights_behind(&model, &file, &extras).any());
     let done = ed.update_sights(&model, &file, &extras);
     assert_eq!((done.new, done.again, &done.notes[..]), (0, 1, &[][..]));
     let b = ed.bounds();
@@ -104,7 +104,7 @@ fn a_plan_with_nothing_built_on_it_and_a_scene_draw_nothing_over_the_plan() {
     let (model, file, extras) = read(scene.as_bytes());
     assert!(!extras.plan && sights(&model, &extras).is_empty());
     let mut ed = Editor::new(Document::new());
-    assert!(!ed.sights_behind(&model, &file, &extras));
+    assert!(!ed.sights_behind(&model, &file, &extras).any());
     assert!(ed.update_sights(&model, &file, &extras).is_nothing());
     // Nor is a file that isn't the add-on's, whatever its comments say.
     let other = format!("{SOUTH}\n# own: []\no Box\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
@@ -139,10 +139,10 @@ fn a_camera_of_the_file_is_a_view_beside_the_drawing_and_follows_the_camera() {
     // All of the model from the south: wider than the roof, and as high as its ridge.
     let size = m.views[0].bounds.size();
     assert!(size.x > 6000.0 && (size.y - 4175.0).abs() < 1.0, "{size:?}");
-    assert!(!ed.sights_behind(&model, &file, &extras));
+    assert!(!ed.sights_behind(&model, &file, &extras).any());
     // The camera goes round to the east: the same view is of that side now.
     let (model, file, extras) = read(&plan_with(EAST));
-    assert!(ed.sights_behind(&model, &file, &extras));
+    assert!(ed.sights_behind(&model, &file, &extras).any());
     let done = ed.update_sights(&model, &file, &extras);
     assert_eq!((done.new, done.again, &done.notes[..]), (0, 2, &[][..]));
     let m = south(&ed);

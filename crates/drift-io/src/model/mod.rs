@@ -43,7 +43,7 @@ use drift_core::{
     LineType, LineWeight, Shape, View, ViewId,
 };
 
-pub use beside::{Beside, Extras, FileCamera, path_beside};
+pub use beside::{Beside, Extras, FileCamera, cameras_beside, path_beside};
 pub use cut::{Cut, CutLine, Framing, Pane};
 pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;

@@ -1333,3 +1333,54 @@ fn ends_are_looked_round_farther_for_only_where_they_are_few() {
     assert_eq!(p.stretched, 0);
     assert!(p.snaps.is_empty(), "{:?}", p.snaps);
 }
+
+/// An arc between two lines it meets at unequal angles (one degree off at one end, three at
+/// the other) can't be made the arc that touches both without its ends going far along the
+/// lines. It becomes a Bézier through the same ends that leaves along each line: smooth at
+/// both, and nothing moved farther than the tolerance (#1002).
+#[test]
+fn an_arc_between_lines_at_unequal_angles_is_blended() {
+    let tol = 0.75;
+    // A quarter turn of radius 40 about the origin, from (40, 0) to (0, 40).
+    // (Its ends as an arc has them, to the bit: the lines end at the same points.)
+    let on = |a: f64| DVec2::from_angle(a) * 40.0;
+    let (s, e) = (on(0.0), on(TAU / 4.0));
+    // The lines: into its start a degree off the arc's way there (straight up), and out of
+    // its end three degrees off (straight left).
+    let into = DVec2::from_angle((90.0_f64 - 1.0).to_radians());
+    let out = DVec2::from_angle((180.0_f64 + 3.0).to_radians());
+    let mut sk = Sketch::default();
+    sk.line(s - into * 60.0, s);
+    sk.arc(v(0.0, 0.0), 40.0, 0.0, TAU / 4.0);
+    sk.line(e, e + out * 60.0);
+    let mut options = Options::new(tol);
+    options.smooth = true;
+    let p = plan(&sk.curves, &HashSet::new(), &options);
+    let made: Vec<&Change> = p
+        .changes
+        .iter()
+        .filter(|c| c.pass == Pass::Smooth)
+        .collect();
+    assert_eq!(made.len(), 1, "{:?}", p.changes);
+    let Some(Becomes {
+        shape: Shape::Bezier { p: q },
+        ..
+    }) = made[0].becomes
+    else {
+        panic!("{:?}", made[0]);
+    };
+    // The same ends, leaving along the lines.
+    assert!(q[0].distance(s) < 1e-12 && q[3].distance(e) < 1e-12);
+    assert!((q[1] - q[0]).normalize().dot(into) > 1.0 - 1e-12);
+    assert!((q[3] - q[2]).normalize().dot(out) > 1.0 - 1e-12);
+    assert!(made[0].moved <= tol, "{}", made[0].moved);
+    assert!(p.snaps.is_empty(), "{:?}", p.snaps);
+    // Where that would stand farther off the arc than the tolerance, it is left an arc.
+    options.tolerance = 0.01;
+    let p = plan(&sk.curves, &HashSet::new(), &options);
+    assert!(
+        p.changes.iter().all(|c| c.pass != Pass::Smooth),
+        "{:?}",
+        p.changes
+    );
+}

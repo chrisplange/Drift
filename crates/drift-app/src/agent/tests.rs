@@ -4625,6 +4625,118 @@ fn a_finely_drawn_file_comes_in_as_its_outline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two edges drawn nearly along each other (a millimetre apart at most, over a long run)
+/// close a strip between them that is no part of the thing: it is not numbered, listed or
+/// filled, and the tool says there is one (#1002).
+#[test]
+fn a_sliver_between_two_edges_is_no_area() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-sliver-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    // A plate 200 × 100, and a second top edge that leaves the first at its left end and is
+    // a millimetre under it at its right.
+    let c = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)];
+    let mut entities: String = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
+    entities += &line((0.0, 100.0), (200.0, 99.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("plate.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    // (A tolerance under the strip's width: the two edges stay two.)
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "plate.dxf", "simplify": true, "tolerance": 0.01,
+                "symmetric": false, "picture": false }),
+    );
+    assert_eq!(v["simplified"]["after"]["regions"], 2, "{v}");
+    let listed = v["regions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{v}");
+    assert!(
+        (listed[0]["area_mm2"].as_f64().unwrap() - 19900.0).abs() < 1.0,
+        "{v}"
+    );
+    assert_eq!(v["slivers"]["count"], 1, "{v}");
+    // Filled: the plate alone.
+    let block = v["block"].as_str().unwrap().to_owned();
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "fill", "block": block, "fill": "silhouette", "picture": false }),
+    );
+    assert_eq!(v["fills"], 1, "{v}");
+    // A thin part that is a part (a rail a fortieth of the plate's width) is an area.
+    let mut entities: String = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
+    entities += &line((0.0, 95.0), (200.0, 95.0));
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("rail.dxf"), dxf).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "rail.dxf", "simplify": true, "symmetric": false,
+                "picture": false }),
+    );
+    assert_eq!(v["regions"].as_array().unwrap().len(), 2, "{v}");
+    assert!(v["slivers"].is_null(), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Which half of a nearly symmetric file is kept, where none is asked for: the one that
+/// leaves more closed areas, whichever was drawn in fewer curves (#1002).
+#[test]
+fn the_half_kept_is_the_one_that_leaves_more() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-half-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let c = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        (0..4)
+            .map(|k| line(c[k], c[(k + 1) % 4]))
+            .collect::<String>()
+    };
+    // A body about the x axis with a pad on each side. `open` is the side whose pad was
+    // left open (three sides drawn): that half has fewer curves, and one area fewer.
+    let file = |open: f64| {
+        let mut e = rect(0.0, -50.0, 200.0, 100.0);
+        for side in [1.0, -1.0] {
+            let (near, far) = (side * 60.0, side * 80.0);
+            e += &line((40.0, near), (40.0, far));
+            e += &line((40.0, far), (160.0, far));
+            e += &line((160.0, far), (160.0, near));
+            if side != open {
+                e += &line((160.0, near), (40.0, near));
+            }
+        }
+        format!("0\nSECTION\n2\nENTITIES\n{e}0\nENDSEC\n0\nEOF\n")
+    };
+    for (name, open, kept) in [("a.dxf", 1.0, "bottom"), ("b.dxf", -1.0, "top")] {
+        std::fs::write(dir.join(name), file(open)).unwrap();
+        let mut s = Session::new().with_root(dir.clone());
+        let v = ok(
+            &mut s,
+            "blocks",
+            json!({ "op": "insert_file", "path": name, "simplify": true, "picture": false }),
+        );
+        assert_eq!(
+            v["simplified"]["made_symmetric"]["kept"], kept,
+            "{name}: {v}"
+        );
+        // Either way, both pads are closed.
+        assert_eq!(v["regions"].as_array().unwrap().len(), 3, "{name}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `list_constraints` takes a group of types, `distance` for every straight size however it is
 /// stored, and refuses a name there isn't with the ones there are.
 #[test]

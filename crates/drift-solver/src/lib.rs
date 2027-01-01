@@ -779,6 +779,14 @@ const HOLD_AFTER: usize = 3;
 /// refuses the same frames, and only the work changes.
 const HELD_ROWS_IN: usize = 4;
 
+/// The least a Newton step of the second stage must promise to gain, as a share of the kept
+/// shapes' misfit: a few times its round-off. At a shape the rows hold off, the misfit stays
+/// large while its gradient along them goes to nothing, and with `fold` no stop reads the
+/// gradient. What is left of it is round-off, a step along it goes as far as the region lets
+/// it, and whether the trial came out nearer is round-off too: in slow drags of census sketch
+/// 18970 a point went up to 4.2 mm away for a frame and came back (#926).
+const GAIN_ROUND_OFF: f64 = 8.0 * f64::EPSILON;
+
 /// Where the second stage's steps are Newton's (see `newton`): the bars over which the change
 /// in the gradient is measured (the curvature is that over the step: a millionth of the part,
 /// five decades above round-off), how much of the gradient a step may leave (the next takes it
@@ -2291,6 +2299,9 @@ type HoldRadii<'a> = dyn Fn(&ComponentOutcome, &[f64]) -> (ComponentOutcome, Opt
 struct ComponentOutcome {
     converged: bool,
     iterations: usize,
+    /// How many of `iterations` went into a try at holding its radii as rows that failed (see
+    /// [`Pass::Trying`]): work done, but not the solve's own, which [`HELD_WORK`] goes by.
+    tried: usize,
     /// Steps on the way to the relations that its linearisation badly mispredicted (or that
     /// were refused): see [`SolveReport::wandered`].
     wandered: usize,
@@ -2360,7 +2371,8 @@ enum Stop {
 /// part: they are where the user put them. The solve has settled where the shapes' projected
 /// gradient (in the weighted metric) is below the bar (not while a kept radius is off, nor
 /// with `fold`: at a fold that gradient vanishes where a shape can still be met), or the most
-/// the step could gain is below the bar squared, or the region has shrunk below the bar. A
+/// the step could gain is below the bar squared (or, where the steps are Newton's, below the
+/// misfit's round-off), or the region has shrunk below the bar. A
 /// kept radius the free geometry can change but leaves off is reported (`unkept`): a drag
 /// whose radii can't follow stops, and one whose radius is only weighed against a kept
 /// length or direction is solved again with the radius as a row (see `run`).
@@ -2488,6 +2500,7 @@ fn newton(
         return ComponentOutcome {
             converged: true,
             iterations: 0,
+            tried: 0,
             wandered: 0,
             unkept: false,
             free_radii: Vec::new(),
@@ -2744,6 +2757,7 @@ fn newton(
         ComponentOutcome {
             converged,
             iterations: iteration + tried.get(),
+            tried: tried.get(),
             wandered,
             unkept,
             free_radii: match free_radius.borrow().as_ref() {
@@ -3002,7 +3016,9 @@ fn newton(
             let phi = |terms: &[f64]| 0.5 * terms.iter().map(|off| off * off).sum::<f64>();
             let phi_now = phi(&soft_terms.iter().map(|(_, off)| *off).collect::<Vec<_>>());
             // The shapes' gradient Gᵀ·off, and the step by projected conjugate gradients in
-            // the trust region (Steihaug): exact in as many steps as there are shapes.
+            // the trust region (Steihaug): exact in as many steps as there are shapes, where the
+            // model is `GᵀG`. Newton's curvature isn't held to those directions, and the step is
+            // then as near as that many steps bring it.
             let mut r = vec![0.0; n];
             for (grad, off) in &soft_terms {
                 for &(c, g) in grad {
@@ -3183,20 +3199,20 @@ fn newton(
             // than the bar squared) while moving the misfit itself by far less than the bar,
             // and the solve would creep on.
             let nearer = (2.0 * phi_now).sqrt() - (2.0 * (phi_now - promised).max(0.0)).sqrt();
-            if promised <= bar.get().length * bar.get().length
+            // (Nor is there anything to gain where a Newton step promises less than the
+            // misfit's own round-off: see `GAIN_ROUND_OFF`.)
+            let least = if curved {
+                (bar.get().length * bar.get().length).max(GAIN_ROUND_OFF * phi_now)
+            } else {
+                bar.get().length * bar.get().length
+            };
+            if promised <= least
                 || (!fold
                     && !ablation::off(Switch::PreferenceNearerStop)
                     && !(held || curved)
                     && nearer <= bar.get().length)
             {
-                stage2(
-                    if promised <= bar.get().length * bar.get().length {
-                        2
-                    } else {
-                        3
-                    },
-                    stationary,
-                );
+                stage2(if promised <= least { 2 } else { 3 }, stationary);
                 note_free_at_the_end(values);
                 return finish(
                     Stop::Settled,
@@ -3890,10 +3906,11 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 for (&g, v) in comp.unknowns.iter().zip(&entry) {
                     values[g] = *v;
                 }
-                // (With the work the first solve took, [`HELD_WORK`] times over: see there.)
-                let cap = (HELD_WORK * first.iterations)
-                    .max(HELD_WORK_LEAST)
-                    .min(max_iterations());
+                // (With the work the first solve took, [`HELD_WORK`] times over: see there. Not
+                // a try's that failed on the way: census case 17427's second solves, which creep
+                // to this limit, took 12 iterations more each, and the drag lost a frame to it.)
+                let own = first.iterations - first.tried;
+                let cap = (HELD_WORK * own).max(HELD_WORK_LEAST).min(max_iterations());
                 let again = solve(&held, &mut values, Pass::Held { cap, rows_in });
                 let all_met = first.free_at_first.iter().all(|&k| {
                     let shape = &sys.keep[shapes[k]];

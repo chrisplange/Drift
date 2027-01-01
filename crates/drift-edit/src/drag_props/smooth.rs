@@ -341,6 +341,51 @@ fn a_frame_that_holds_a_radius_as_a_row_lands_where_the_frames_beside_it_do() {
     assert!(s.smooth() && s.kink < 0.1, "{s:?}");
 }
 
+/// Census sketch 18970: an arc dragged by itself, slowly, in two of the directions a point of
+/// it went out and back in for a frame, by 3.2 and 4.2 mm (a kink of 26 and 33 for 1.0 and 0.7;
+/// #926). The solve of that frame had no gradient left, and took a Newton step along its
+/// round-off as far as the region let it (`GAIN_ROUND_OFF`).
+#[test]
+fn a_frame_with_nothing_left_to_gain_stays_where_it_is() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(10.392304845413264, 5.999999999999999),
+            p(16.392304845413264, -4.392304845413265),
+            p(16.049159094905644, 0.34314575050761764),
+            p(21.706013344398023, -5.313708498984762),
+            p(10.392304845413264, -5.313708498984761),
+            p(29.71082137119463, -10.490089401035174),
+            p(0.7330465825225811, -2.7255180479595547),
+            p(-13.755840811813442, 1.1567676285782604),
+            p(37.438227981507175, -8.419537040215008),
+            p(33.438227981507175, -15.347740270490515),
+        ],
+        curves: vec![
+            Curve::Arc(1, 0, 2),
+            Curve::Arc(3, 4, 1),
+            Curve::Line(5, 6),
+            Curve::Line(7, 8),
+            Curve::Arc(9, 6, 10),
+        ],
+        rels: vec![
+            Rel::OnCurve(5, 1),
+            Rel::OnCurve(7, 2),
+            Rel::Parallel(2, 3),
+            Rel::Fix(2),
+        ],
+    };
+    for degrees in [55.0f64, 105.0] {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids = [built.curves[1]];
+        let offset = 20.0 * DVec2::from_angle(degrees.to_radians());
+        let s = slow_drag(&mut built, &ids, offset, FRAME);
+        assert_eq!(s.refused, 0, "{degrees}: {s:?}");
+        assert!(s.smooth() && s.kink < 3.0, "{degrees}: {s:?}");
+    }
+}
+
 property!(
     #[ignore = "known failure: #362"]
     slow_drag_is_smooth, slow_drag_is_smooth_heavy,

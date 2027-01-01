@@ -627,9 +627,50 @@ fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
     }
 }
 
+/// #377's random census case 17427: a try at holding its radii as rows that fails gives the
+/// solve after it no more work to creep through (#926: 9,994 iterations where it did, and a
+/// frame more refused; 9,088 without). Pinned by its work: how many of its frames are refused
+/// turns on round-off, 10 here and 11 at most other places.
+#[test]
+fn a_failed_try_at_holding_a_radius_adds_no_work_to_the_solve_after_it() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(-21.21320343559643, -21.213203435596423),
+            p(-20.0, 0.0),
+            p(-20.000000000000004, 20.0),
+            p(-0.6814834742186342, -5.176380902050414),
+            p(6.389584337646841, 1.8946869098150607),
+            p(-28.485281374238568, 8.485281374238571),
+            p(-19.999999999999996, 16.97056274847714),
+            p(6.389584337646841, 1.8946869098150607),
+            p(25.708100863428207, 7.0710678118654755),
+            p(-20.757874763926022, 10.555833735058737),
+            p(-27.686077994201533, 14.555833735058737),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Arc(2, 3, 0),
+            Curve::Line(4, 5),
+            Curve::Arc(6, 2, 7),
+            Curve::Line(8, 9),
+            Curve::Arc(10, 11, 6),
+        ],
+        rels: vec![Rel::OnCurve(4, 1), Rel::Coincident(8, 5), Rel::Fix(11)],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let ids = [built.curves[2], built.curves[4], built.curves[5]];
+    let _ = drift_solver::exits::take();
+    let run = drag(&mut built, &ids, p(5.955828072338224, 5.96530004822395), 18).unwrap();
+    let iterations = drift_solver::exits::take().drag_iterations;
+    assert!(run.committed);
+    assert!(iterations <= 9_700, "{iterations} iterations");
+}
+
 /// #377's random census cases 4808 and 5549, pinned (#689): each drag goes on every frame
 /// with its held radius kept, and without the work of settling between the radius and a
-/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 172 and 46).
+/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 169 and 46).
 #[test]
 fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
     let p = DVec2::new;

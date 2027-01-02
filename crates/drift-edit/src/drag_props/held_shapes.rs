@@ -670,7 +670,7 @@ fn a_failed_try_at_holding_a_radius_adds_no_work_to_the_solve_after_it() {
 
 /// #377's random census cases 4808 and 5549, pinned (#689): each drag goes on every frame
 /// with its held radius kept, and without the work of settling between the radius and a
-/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 169 and 46).
+/// length first (#926: 4808 took 719 iterations, 5549 took 120; they take 415 and 46).
 #[test]
 fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
     let p = DVec2::new;
@@ -700,7 +700,7 @@ fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
             p(-10.47739235715786, 13.139101467271777),
             4,
             vec![0],
-            200,
+            500,
         ),
         (
             "5549",

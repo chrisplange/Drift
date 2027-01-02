@@ -77,9 +77,6 @@ pub struct System {
     pub keep_rank: Vec<f64>,
     /// Keep shapes as before the audit's PR 6 ([`crate::SolveOptions::shapes_as_before`]).
     pub shapes_as_before: bool,
-    /// The first of the rows a drag's solve added to hold kept radii (`run`), which come after
-    /// every other row. `None`: it has added none.
-    pub held_rows: Option<usize>,
     /// Per group, the indices of the [`keep`](Self::keep) shapes over it, in order (empty
     /// where `solve` hasn't indexed them: `reach` then looks through every shape).
     pub keep_of_group: Vec<Vec<usize>>,
@@ -1561,7 +1558,6 @@ impl System {
             radii_kept: keep_shape.len(),
             keep_rank: Vec::new(),
             shapes_as_before: false,
-            held_rows: None,
             keep_of_group: Vec::new(),
             keep: keep_shape,
             bars: Vec::new(),

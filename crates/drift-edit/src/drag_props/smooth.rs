@@ -308,9 +308,9 @@ fn a_line_hanging_from_a_moved_arc_follows_a_slow_drag_smoothly() {
 
 /// Census case 3613: a line from a fixed point, with an arc centred there and a line hanging
 /// from its end, turned slowly. One frame's solve leaves the held radius off and is made
-/// again with it held as a row, and every shape kept can still be met. With Newton's steps
-/// from that solve's start it met them 0.2 mm from where the frames beside it do, and the
-/// arc's end went there and came back (a kink of 1.7; #926).
+/// again with it held as a row, and every shape kept can still be met. Newton's steps, tried
+/// for that solve in #926, met them 0.2 mm from where the frames beside it do, and the arc's
+/// end went there and came back (a kink of 1.7).
 #[test]
 fn a_frame_that_holds_a_radius_as_a_row_lands_where_the_frames_beside_it_do() {
     let p = DVec2::new;
@@ -341,12 +341,12 @@ fn a_frame_that_holds_a_radius_as_a_row_lands_where_the_frames_beside_it_do() {
     assert!(s.smooth() && s.kink < 0.1, "{s:?}");
 }
 
-/// Census sketch 18970: an arc dragged by itself, slowly, in two of the directions a point of
-/// it went out and back in for a frame, by 3.2 and 4.2 mm (a kink of 26 and 33 for 1.0 and 0.7;
-/// #926). The solve of that frame had no gradient left, and took a Newton step along its
-/// round-off as far as the region let it (`GAIN_ROUND_OFF`).
+/// Census sketch 18970: an arc dragged by itself, slowly, in two of the directions where a
+/// point of it went out and back in for a frame, by 3.2 and 4.2 mm (a kink of 26 and 33 for
+/// 1.0 and 0.7), with the Newton's steps tried in #926: one with nothing left to gain ran
+/// along its round-off.
 #[test]
-fn a_frame_with_nothing_left_to_gain_stays_where_it_is() {
+fn an_arc_held_beside_a_far_off_length_follows_a_slow_drag_smoothly() {
     let p = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -384,6 +384,57 @@ fn a_frame_with_nothing_left_to_gain_stays_where_it_is() {
         assert_eq!(s.refused, 0, "{degrees}: {s:?}");
         assert!(s.smooth() && s.kink < 3.0, "{degrees}: {s:?}");
     }
+}
+
+/// Case 10958 of the census's generator seeded with 8s (the census seeds it with 7s), where
+/// the Newton's steps tried in #926 gained what they promised, but along a shallow valley of a
+/// far-off length's misfit: a point that goes about 0.28 mm a frame went more than 2 on three
+/// of them, once back again (a kink of 18 for 0.1).
+#[test]
+fn a_slow_drag_doesnt_run_along_a_far_off_lengths_valley() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(8.660254037844384, -5.000000000000004),
+            p(-20.0, 0.0),
+            p(-40.0, -2.4492935982947065e-15),
+            p(-28.40889008453118, 3.105828541230246),
+            p(-25.30306154330093, -8.485281374238575),
+            p(-19.92360871029261, 11.591109915468817),
+            p(-22.511799161317814, 1.9318516525781337),
+            p(-21.21770393580521, 6.761480784023475),
+            p(-21.21770393580521, 16.761480784023476),
+            p(-42.588190451025206, 9.65925826289068),
+            p(-20.0, 0.0),
+            p(-5.511112605663975, -3.88228567653781),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Arc(2, 3, 0),
+            Curve::Arc(4, 5, 3),
+            Curve::Line(6, 7),
+            Curve::Line(8, 9),
+            Curve::Line(3, 10),
+            Curve::Line(11, 12),
+        ],
+        rels: vec![
+            Rel::OnCurve(6, 2),
+            Rel::Midpoint(8, 3),
+            Rel::Tangent(5, 2),
+            Rel::Coincident(11, 2),
+            Rel::Equal(0, 3),
+            Rel::Equal(4, 5),
+            Rel::OnCurve(5, 3),
+            Rel::Fix(3),
+        ],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let ids = [built.curves[1], built.curves[5]];
+    let offset = p(-17.496202209471146, 12.339968635773854);
+    let s = slow_drag(&mut built, &ids, offset, FRAME);
+    assert_eq!(s.refused, 0, "{s:?}");
+    assert!(s.smooth() && s.kink < 3.0, "{s:?}");
 }
 
 property!(

@@ -722,7 +722,8 @@
    "edit": [
     "drag_props::a_move_beside_held_arcs_lands_with_or_without_the_carry",
     "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept",
-    "drag_props::smooth::a_frame_with_nothing_left_to_gain_stays_where_it_is"
+    "drag_props::smooth::a_slow_drag_doesnt_run_along_a_far_off_lengths_valley",
+    "drag_props::smooth::an_arc_held_beside_a_far_off_length_follows_a_slow_drag_smoothly"
    ]
   }
  },
@@ -736,16 +737,7 @@
    ]
   }
  },
- "held-rows-curvature": {
-  "tests": {
-   "hung": [],
-   "finished": true,
-   "solver": [],
-   "edit": [
-    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept"
-   ]
-  }
- },
+
  "landing-passes": {
   "corpus": {
    "drags": 9580,

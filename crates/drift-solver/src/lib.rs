@@ -755,7 +755,7 @@ pub const FOLD_MET: f64 = 1e-9;
 /// How many times the iterations of a drag's solve that left a held radius off the solve that
 /// holds its radii as rows may take (see `run`), and the fewest it is allowed. Where the radii
 /// can be held, that solve is the easier of the two: over #377's random census (in #919,
-/// before its steps were Newton's and the first solve tried it part way: #926), of 732 such
+/// before the first solve tried it part way: #926), of 732 such
 /// solves 636 were kept, in 3 iterations at the median and 35 at the ninetieth percentile,
 /// half the first solve's at the median. The other 96 all ran to this limit with their rows
 /// unmet, creeping towards radii the rows can't hold, and would creep to the cap if let. It
@@ -778,22 +778,6 @@ const HOLD_AFTER: usize = 3;
 /// frames are refused either way), and the first solve then goes on. At 2 the random census
 /// refuses the same frames, and only the work changes.
 const HELD_ROWS_IN: usize = 4;
-
-/// The least a Newton step of the second stage must promise to gain, as a share of the kept
-/// shapes' misfit: a few times its round-off. At a shape the rows hold off, the misfit stays
-/// large while its gradient along them goes to nothing, and with `fold` no stop reads the
-/// gradient. What is left of it is round-off, a step along it goes as far as the region lets
-/// it, and whether the trial came out nearer is round-off too: in slow drags of census sketch
-/// 18970 a point went up to 4.2 mm away for a frame and came back (#926).
-const GAIN_ROUND_OFF: f64 = 8.0 * f64::EPSILON;
-
-/// Where the second stage's steps are Newton's (see `newton`): the bars over which the change
-/// in the gradient is measured (the curvature is that over the step: a millionth of the part,
-/// five decades above round-off), how much of the gradient a step may leave (the next takes it
-/// up), and the most times a gradient is projected.
-const BEND_STEP: f64 = 1e3;
-const NEWTON_LEFT: f64 = 1e-4;
-const PROJECTIONS: usize = 8;
 
 /// [`MIN_CHANGE`], [`KEEP_SHAPE`] and [`FOLD_MET`] as a solve reads them: themselves, but
 /// where the heuristic ledger's ablation has thrown their switch (test builds with the
@@ -2371,8 +2355,7 @@ enum Stop {
 /// part: they are where the user put them. The solve has settled where the shapes' projected
 /// gradient (in the weighted metric) is below the bar (not while a kept radius is off, nor
 /// with `fold`: at a fold that gradient vanishes where a shape can still be met), or the most
-/// the step could gain is below the bar squared (or, where the steps are Newton's, below the
-/// misfit's round-off), or the region has shrunk below the bar. A
+/// the step could gain is below the bar squared, or the region has shrunk below the bar. A
 /// kept radius the free geometry can change but leaves off is reported (`unkept`): a drag
 /// whose radii can't follow stops, and one whose radius is only weighed against a kept
 /// length or direction is solved again with the radius as a row (see `run`).
@@ -2382,31 +2365,18 @@ enum Stop {
 /// `dragging` is a drag's solve (for the counts, and `fold`). `fold`: a drag's last resort
 /// (see [`SolveOptions::fold`]), where the rows' minimum change comes down as they close, so
 /// a double root of the rows is met rather than stalled a hair from it. `pass`: which of a
-/// drag's solves this is (see [`Pass`]).
-///
-/// Where the rows hold radii ([`System::held_rows`]), a kept length or direction has mostly
-/// given way to them and is far off, which the second stage allows for in three ways:
-///
-/// - The solve that first holds them isn't settled by how much nearer a step would bring the
-///   shapes, which with a shape that far off leaves the geometry a tenth of a micron or more
-///   from where the shapes are nearest, wherever round-off stopped it (the heavy matrix's
-///   similarity seed 15), but by its other stops.
-/// - Once one of its steps is refused, the rest are Newton's, on the shapes' and the rows' own
-///   curvature, not only the Gauss–Newton `GᵀG`: where a length is as near as the rows let it
-///   be, its gradient along them vanishes and `GᵀG` with it, so every Gauss–Newton step was as
-///   long as the region allowed, and was refused until the region had shrunk to the bar: of
-///   census case 4808's 719 iterations, 469 (#926). Not before one is refused: where every
-///   shape can still be met, Newton's steps meet them elsewhere than Gauss–Newton's do, and a
-///   slow drag, whose frames beside that one hold no radii as rows, went there for a frame and
-///   back (the smoothness census's 3613 and 1052).
-/// - Its gradients are then projected until projecting changes nothing: the share of a
-///   gradient the rows take up that one projection leaves is too small to matter beside most
-///   steps, but with a length that far off it was the most of the last ones, and the way back
-///   onto the rows undid it.
-///
+/// drag's solves this is (see [`Pass`]). Where its rows hold radii a first solve left off, a
+/// kept length or direction has given way to them and is far off; the second stage then isn't
+/// settled by how much nearer a step would bring the shapes, which with a shape that far off
+/// leaves the geometry a tenth of a micron or more from where the shapes are nearest, wherever
+/// round-off stopped it (the heavy matrix's similarity seed 15), but by its other stops.
 /// `values` are in the component's frame, `bar` is what its stops are measured against
 /// (`bar_now` that bar where the geometry stands: the bar only ever tightens within a solve),
 /// and `shapes` are the kept shapes over its unknowns ([`reach`]).
+///
+/// (Newton's steps there, on the shapes' and the rows' own curvature, would take census case
+/// 4808 from 415 iterations to 169, but run along a far-off length's shallow valleys, and slow
+/// drags that are smooth without them went back and forth: #926.)
 #[allow(clippy::too_many_arguments)]
 fn newton(
     sys: &System,
@@ -2800,14 +2770,8 @@ fn newton(
         Pass::Trying(hold) => Some(hold),
         _ => None,
     };
-    let holds_radii = dragging
-        && sys
-            .held_rows
-            .is_some_and(|first| comp.rows.iter().any(|&r| r >= first));
-    // The second stage's steps refused so far, and whether its steps are Newton's: where the
-    // rows hold radii, once one is.
+    // The second stage's steps refused so far.
     let mut refused_steps = 0;
-    let mut curved = false;
     for iteration in 0..cap {
         if !res.iter().all(|f| f.is_finite()) || !jac.iter().flatten().all(|(_, g)| g.is_finite()) {
             return finish(Stop::NoStep, iteration, false, wandered, false);
@@ -3016,101 +2980,17 @@ fn newton(
             let phi = |terms: &[f64]| 0.5 * terms.iter().map(|off| off * off).sum::<f64>();
             let phi_now = phi(&soft_terms.iter().map(|(_, off)| *off).collect::<Vec<_>>());
             // The shapes' gradient Gᵀ·off, and the step by projected conjugate gradients in
-            // the trust region (Steihaug): exact in as many steps as there are shapes, where the
-            // model is `GᵀG`. Newton's curvature isn't held to those directions, and the step is
-            // then as near as that many steps bring it.
+            // the trust region (Steihaug): exact in as many steps as there are shapes.
             let mut r = vec![0.0; n];
             for (grad, off) in &soft_terms {
                 for &(c, g) in grad {
                     r[c] += g * off;
                 }
             }
-            // (Where the steps are Newton's, projected until that changes nothing.)
-            let onto_rows = |r: &[f64]| {
-                let mut v = once(r);
-                if curved {
-                    for _ in 0..PROJECTIONS {
-                        let weighted: Vec<f64> =
-                            v.iter().zip(&mobility).map(|(v, m)| v / m).collect();
-                        let again = once(&weighted);
-                        let change: Vec<f64> = again.iter().zip(&v).map(|(a, v)| a - v).collect();
-                        let settled = moved(&change) <= 1e-6 * moved(&again);
-                        v = again;
-                        if settled {
-                            break;
-                        }
-                    }
-                }
-                v
-            };
-            // The rows' multipliers, where the steps are Newton's: how hard each row holds the
-            // shapes off, which weighs its curvature in the model.
-            let multipliers: Vec<f64> = if curved {
-                let v = once(&r);
-                scaled_jac
-                    .iter()
-                    .zip(&row_scale)
-                    .map(|(row, s)| -s * row.iter().map(|&(c, g)| g * v[c]).sum::<f64>() / mu)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // The gradient of the shapes and of the rows by their multipliers, at `at`, with
-            // the shapes' offsets as they are now: how it changes along a step is what the
-            // shapes' and the rows' curvature adds to `GᵀG`.
-            let bend = |at: &[f64], jac: &[Vec<(usize, f64)>]| {
-                let mut out = vec![0.0; n];
-                for (row, m) in jac.iter().zip(&multipliers) {
-                    for &(c, g) in row {
-                        out[c] += m * g;
-                    }
-                }
-                for (shape, w) in shapes.iter().zip(&shape_weights) {
-                    let (Some((_, off)), Some((gradient, _))) =
-                        (shape.offset(value), shape.offset(|p| at[sys.group_of[p]]))
-                    else {
-                        continue;
-                    };
-                    for (p, g) in shape.params().iter().zip(gradient) {
-                        if let Some(&c) = col_of.get(&sys.group_of[*p]) {
-                            out[c] += w * off * g;
-                        }
-                    }
-                }
-                out
-            };
-            let bend_here = if curved {
-                bend(values, &jac)
-            } else {
-                Vec::new()
-            };
-            // The model's curvature applied to a step: `GᵀG`, and where the steps are Newton's
-            // what the bend adds, by how much it changes over [`BEND_STEP`] bars that way.
-            let curvature = |p: &[f64]| {
-                let mut out = curvature(p);
-                let along = moved(p);
-                if curved && along > 0.0 {
-                    let h = BEND_STEP * bar.get().length / along;
-                    let mut at = values.to_vec();
-                    for (g, p) in comp.unknowns.iter().zip(p) {
-                        at[*g] += h * p;
-                    }
-                    let (_, jac_there) = evaluate(sys, &comp.rows, &at, &col_of);
-                    let there = bend(&at, &jac_there);
-                    for (c, out) in out.iter_mut().enumerate() {
-                        if !pinned[c] {
-                            *out += (there[c] - bend_here[c]) / h;
-                        }
-                    }
-                }
-                out
-            };
-            let gradient = r.clone();
-            let mut v = onto_rows(&r);
+            let mut v = once(&r);
             let mut rv = dot(&r, &v);
-            let rv_first = rv;
-            // (The stop reads the gradient projected twice; the steps, once, but as above.)
-            let stationary = if curved { rv } else { dot(&r, &project(&r)) };
+            // (The stop reads the gradient projected twice; the steps, once.)
+            let stationary = dot(&r, &project(&r));
             // Stationary: the shapes' projected gradient, in the weighted metric, is below the
             // bar. (Not while a kept radius is off, nor with the fold steps, which finish only
             // where every shape is met: at a fold a shape's gradient vanishes where it can
@@ -3152,11 +3032,6 @@ fn newton(
                 let hp = curvature(&p);
                 let kappa = dot(&p, &hp);
                 if kappa <= 0.0 {
-                    // (Newton's model may curve down. A step begun ends there: what is left of
-                    // its gradient is mostly round-off, and would go to the region's edge.)
-                    if curved && x.iter().any(|x| *x != 0.0) {
-                        break;
-                    }
                     let t = to_edge(&x, &p);
                     x.iter_mut().zip(&p).for_each(|(x, p)| *x += t * p);
                     break;
@@ -3170,22 +3045,17 @@ fn newton(
                 }
                 x = next;
                 r.iter_mut().zip(&hp).for_each(|(r, h)| *r += alpha * h);
-                v = onto_rows(&r);
+                v = once(&r);
                 let rv_next = dot(&r, &v);
-                if rv_next.max(0.0).sqrt() <= bar.get().length
-                    || (curved && rv_next <= NEWTON_LEFT * NEWTON_LEFT * rv_first)
-                {
+                if rv_next.max(0.0).sqrt() <= bar.get().length {
                     break;
                 }
                 let beta = rv_next / rv;
                 p.iter_mut().zip(&v).for_each(|(p, v)| *p = -v + beta * *p);
                 rv = rv_next;
             }
-            // What the step promises: the shapes' linearisation, half their offsets squared
-            // (Newton's model of them, where the steps are Newton's).
-            let promised = if curved {
-                -dot(&gradient, &x) - 0.5 * dot(&x, &curvature(&x))
-            } else {
+            // What the step promises: the shapes' linearisation, half their offsets squared.
+            let promised = {
                 let terms: Vec<f64> = soft_terms
                     .iter()
                     .map(|(grad, off)| off + grad.iter().map(|&(c, g)| g * x[c]).sum::<f64>())
@@ -3193,26 +3063,25 @@ fn newton(
                 phi_now - phi(&terms)
             };
             // Settled where the most the step could gain is below the bar squared, or (but
-            // with `fold`, which meets every shape it can, and see `newton`) where
-            // it would bring the shapes' offsets, as one length, no more than a bar nearer: at a
-            // shape the relations hold off, a step can gain a sliver of a large misfit (more
-            // than the bar squared) while moving the misfit itself by far less than the bar,
-            // and the solve would creep on.
+            // with `fold`, which meets every shape it can, and `held`) where it would bring the shapes'
+            // offsets, as one length, no more than a bar nearer: at a shape the relations hold
+            // off, a step can gain a sliver of a large misfit (more than the bar squared) while
+            // moving the misfit itself by far less than the bar, and the solve would creep on.
             let nearer = (2.0 * phi_now).sqrt() - (2.0 * (phi_now - promised).max(0.0)).sqrt();
-            // (Nor is there anything to gain where a Newton step promises less than the
-            // misfit's own round-off: see `GAIN_ROUND_OFF`.)
-            let least = if curved {
-                (bar.get().length * bar.get().length).max(GAIN_ROUND_OFF * phi_now)
-            } else {
-                bar.get().length * bar.get().length
-            };
-            if promised <= least
+            if promised <= bar.get().length * bar.get().length
                 || (!fold
                     && !ablation::off(Switch::PreferenceNearerStop)
-                    && !(held || curved)
+                    && !held
                     && nearer <= bar.get().length)
             {
-                stage2(if promised <= least { 2 } else { 3 }, stationary);
+                stage2(
+                    if promised <= bar.get().length * bar.get().length {
+                        2
+                    } else {
+                        3
+                    },
+                    stationary,
+                );
                 note_free_at_the_end(values);
                 return finish(
                     Stop::Settled,
@@ -3291,14 +3160,7 @@ fn newton(
                 // promised went somewhere the linearisation says nothing about, and taken, it
                 // would slide geometry along a direction the shapes hardly feel, as far as
                 // round-off had it go.)
-                // (Where the steps are Newton's, less what the rows being off within their bars
-                // gives the shapes: with a length far off that is more than a last step gains.)
-                let on_rows = |res: &[f64]| dot(res, &multipliers);
-                let gain = if curved {
-                    (phi_now + on_rows(&res) - phi(&terms) - on_rows(&evaluated.0.0)) / promised
-                } else {
-                    (phi_now - phi(&terms)) / promised
-                };
+                let gain = (phi_now - phi(&terms)) / promised;
                 let kept = if ablation::off(Switch::PreferenceQuarterGain) {
                     gain > 0.0
                 } else {
@@ -3320,7 +3182,6 @@ fn newton(
                 None => {
                     radius = stepped / 4.0;
                     refused_steps += 1;
-                    curved = holds_radii && !ablation::off(Switch::HeldRowsCurvature);
                     if refused_steps >= HOLD_AFTER && hold.is_some() {
                         // (Not where a radius left off has come to a fold: see `still_free`.)
                         note_free_at_the_end(values);
@@ -3854,7 +3715,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 && !ablation::off(Switch::HeldRadiiAsRows);
             // The rows that hold each of the part's radii, by its place in `shapes`, for the
             // solves that hold them: no other solve's component has them.
-            let (rows_before, held_before) = (sys.rows.len(), sys.held_rows);
+            let rows_before = sys.rows.len();
             let mut row_of: Vec<(usize, usize)> = Vec::new();
             if weighed {
                 for (k, &shape) in shapes.iter().enumerate() {
@@ -3872,7 +3733,6 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                         owner,
                     });
                 }
-                sys.held_rows.get_or_insert(rows_before);
             }
             let solve = |comp: &Component, values: &mut [f64], pass| {
                 newton(
@@ -3960,9 +3820,6 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 .zip(&row_of)
                 .filter(|(_, (k, _))| outcome.held.contains(k));
             sys.rows.extend(kept.map(|(row, _)| row));
-            if sys.rows.len() == rows_before {
-                sys.held_rows = held_before;
-            }
             for &g in &comp.unknowns {
                 bars[g] = outcome.bar;
             }

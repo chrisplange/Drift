@@ -68,7 +68,7 @@ mod walls;
 
 pub use block_refs::{BlockRef, BlockSpot};
 pub use entity::{DocumentError, Entity, EntityId, EntityKind, FigureId};
-pub use journal::{Dropped, History, Transaction};
+pub use journal::{Dropped, History, StepMark, StepThing, StepTouch, Transaction};
 use journal::{Key, Record};
 pub use sheets::PortNamers;
 pub use transplant::Transplanted;

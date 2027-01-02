@@ -71,8 +71,8 @@ pub use categories::{Category, CategoryId, Height};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{
     BlockRef, BlockSpot, Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId,
-    History, MeasurementId, Transaction, Variable, VariableId, Variant, VariantId, arc_shape,
-    dimension_kind,
+    History, MeasurementId, StepMark, StepThing, StepTouch, Transaction, Variable, VariableId,
+    Variant, VariantId, arc_shape, dimension_kind,
 };
 pub use drafting::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote,

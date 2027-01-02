@@ -20,6 +20,11 @@ driving dimensions. These tools create and edit one Drift drawing at a time.
 
 Working live in Drift, an answer may carry `ai_assist`: the user pressed AI Assist there after a clean-up (Simplify, Reduce to outline) whose result they don't want. It says what was run, with what settings, what it did, and which curves it was of (`ids`, or their number and `bounds`). Act on it before anything else: `render` that area, tell the user what you see, and improve it with these tools (`simplify` with other settings, or editing curves directly), asking what they want different if they haven't said.
 
+Working live in Drift, call user_context to see what the user has picked, what is on their \
+screen and what they changed: first thing when they say \"this\", \"these\" or \"here\" (your own \
+next change replaces their selection), and when an answer carries `user_edits`, which means they \
+made or undid something since your last call.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
@@ -308,6 +313,12 @@ fn unsealed() -> Vec<ToolSpec> {
         ToolSpec {
             name: "drawing_info",
             description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, how many notes there are in the model and on each sheet (people add them by hand too: notes list says what they are), sheets and views (their ids and names: the sheets and views tools list them in full), blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
+            schema: object(json!({}), &[]),
+            read_only: true,
+        },
+        ToolSpec {
+            name: "user_context",
+            description: "What the user is doing in the open Drift window. `selection`: what they have picked, by kind and id (the ids work in the other tools as they are), with up to 30 curves and points described and the bounds. `view`: the region of the model on their screen (pass it to render as `region` to see that part), or the sheet shown. `tool`: the tool in hand. `editing`: a block or group open for editing. `changes`: what was done since your last user_context, apart from your own calls: the steps, what they added, changed and deleted by id, and what was undone (your own steps too, if the user undid them: don't simply make those again). Call it first when the user says \"this\", \"these\", \"here\" or \"what I just did\", or when a reply carries `user_edits`. It changes nothing. Only for a drawing open in Drift.",
             schema: object(json!({}), &[]),
             read_only: true,
         },

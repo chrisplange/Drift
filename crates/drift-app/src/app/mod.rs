@@ -126,6 +126,8 @@ pub(crate) mod typing;
 pub(crate) mod underlays_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod update_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod user_context;
 pub(crate) mod view;
 pub(crate) mod view_align;
 pub(crate) mod view_templates_ui;

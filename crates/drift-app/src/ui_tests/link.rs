@@ -681,3 +681,209 @@ fn ai_assist_hands_a_clean_up_to_the_assistant() {
     assert!(out.json.get("ai_assist").is_none(), "{}", out.json);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// What the user is doing (#1066).
+
+fn context(h: &mut Harness<'static, DriftApp>, client: &mut LinkClient) -> serde_json::Value {
+    let out = call(h, client, "user_context", json!({}));
+    assert!(!out.is_error, "{}", out.json);
+    out.json
+}
+
+/// The user draws a line, as one step of their own.
+fn user_line(h: &mut Harness<'static, DriftApp>, y: f64) -> drift_core::EntityId {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(DVec2::new(0.0, y));
+    let b = ed.doc.add_point(DVec2::new(1000.0, y));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    h.run_steps(2);
+    line
+}
+
+#[test]
+fn an_assistant_sees_what_the_user_has_picked_and_is_looking_at() {
+    let Some((mut h, mut c, dir)) = linked("context") else {
+        return;
+    };
+    let now = context(&mut h, &mut c);
+    assert_eq!(now["selection"], "nothing");
+    assert_eq!(now["tool"], "Select");
+    let (a, b) = (user_line(&mut h, 0.0), user_line(&mut h, 500.0));
+    {
+        let app = h.state_mut();
+        app.drawing.editor.selection = [a, b].into();
+        app.drawing.view.camera.center = DVec2::new(500.0, 250.0);
+    }
+    h.run_steps(2);
+    let (steps, revision) = {
+        let ed = &h.state().drawing.editor;
+        (ed.history.recorded(), ed.doc.revision())
+    };
+    let now = context(&mut h, &mut c);
+    let ids = json!([a.to_string(), b.to_string()]);
+    assert_eq!(now["selection"]["curves"], ids, "{now}");
+    assert_eq!(now["selection"]["bounds"], json!([0.0, 0.0, 1000.0, 500.0]));
+    assert_eq!(now["selection"]["described"][0]["length"], 1000.0);
+    assert!(
+        now["selection"].get("note").is_none(),
+        "the user's own picks"
+    );
+    assert_eq!(now["view"]["shows"], "the model");
+    let region: Vec<f64> = serde_json::from_value(now["view"]["region"].clone()).unwrap();
+    // (The canvas as it is now: a panel that opened with the picks has changed its edges.)
+    let map = h.state().canvas_map();
+    let (lo, hi) = (
+        map.to_world(map.rect.left_bottom()),
+        map.to_world(map.rect.right_top()),
+    );
+    for (got, want) in region.iter().zip([lo.x, lo.y, hi.x, hi.y]) {
+        assert!((got - want).abs() < 0.01, "{region:?} {lo} {hi}");
+    }
+    assert!(region[0] < region[2] && region[1] < region[3]);
+    // It changed nothing, and the ids are good as they are.
+    {
+        let ed = &h.state().drawing.editor;
+        assert_eq!(
+            (ed.history.recorded(), ed.doc.revision()),
+            (steps, revision)
+        );
+        assert_eq!(ed.selection, [a, b].into());
+    }
+    let out = call(
+        &mut h,
+        &mut c,
+        "add_relations",
+        json!({ "relations": [{ "type": "equal", "a": ids[0], "b": ids[1] }] }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    // What a call leaves picked isn't the user's.
+    call(&mut h, &mut c, "add_geometry", circle());
+    assert!(context(&mut h, &mut c)["selection"]["note"].is_string());
+    h.state_mut().drawing.editor.selection = [a].into();
+    let now = context(&mut h, &mut c);
+    assert_eq!(now["selection"]["curves"], json!([a.to_string()]));
+    assert!(now["selection"].get("note").is_none());
+    // A misspelled argument is refused, as with any tool.
+    assert!(call(&mut h, &mut c, "user_context", json!({ "what": 1 })).is_error);
+    // A sheet.
+    {
+        let app = h.state_mut();
+        let sheet = app.fresh_sheet("Plan");
+        let ed = &mut app.drawing.editor;
+        ed.doc.begin();
+        let id = ed.doc.add_sheet(sheet);
+        ed.commit("Sheet");
+        app.drawing.view.active_sheet = Some(id);
+        app.drawing.view.sheet_preview = true;
+    }
+    h.run_steps(2);
+    let now = context(&mut h, &mut c);
+    assert_eq!(now["view"]["shows"], "a sheet", "{now}");
+    assert_eq!(
+        now["view"]["sheet"]["id"],
+        now["changes"]["added"]["sheets"][0]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_assistant_is_told_once_what_the_user_changed() {
+    let Some((mut h, mut c, dir)) = linked("changes") else {
+        return;
+    };
+    let changes =
+        |h: &mut Harness<'static, DriftApp>, c: &mut LinkClient| context(h, c)["changes"].clone();
+    let none = |v: &serde_json::Value| {
+        v["steps"] == json!([]) && v.get("undone").is_none() && v.get("added").is_none()
+    };
+    assert!(none(&changes(&mut h, &mut c)));
+    // Its own steps are no news.
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert!(out.json.get("user_edits").is_none());
+    assert!(none(&changes(&mut h, &mut c)));
+    // The user's are, once, also when other calls come first; any reply hints at them.
+    let line = user_line(&mut h, 0.0);
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert!(out.json["user_edits"].is_string(), "{}", out.json);
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert!(out.json.get("user_edits").is_none());
+    let told = changes(&mut h, &mut c);
+    assert_eq!(told["steps"], json!([{ "step": "Line", "by": "the user" }]));
+    assert_eq!(told["added"], json!({ "curves": [line.to_string()] }));
+    assert!(told.get("changed").is_none(), "{told}");
+    assert!(none(&changes(&mut h, &mut c)));
+    // A moved end is told by its line.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let end = ed.doc.get(line).unwrap().kind.points().next().unwrap();
+        ed.doc.begin();
+        ed.doc.set_point(end, DVec2::new(-50.0, 0.0)).unwrap();
+        ed.commit("Move");
+    }
+    let told = changes(&mut h, &mut c);
+    assert_eq!(told["changed"], json!({ "curves": [line.to_string()] }));
+    // Undone and redone in between is nothing; undone is told, the assistant's own step too.
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state_mut().drawing.editor.redo());
+    assert!(none(&changes(&mut h, &mut c)));
+    for _ in 0..3 {
+        assert!(h.state_mut().drawing.editor.undo());
+    }
+    let told = changes(&mut h, &mut c);
+    assert_eq!(
+        told["undone"],
+        json!([
+            { "step": "add geometry", "by": "an assistant" },
+            { "step": "Line", "by": "the user" },
+            { "step": "Move", "by": "the user" },
+        ])
+    );
+    // A call refused because a window is open in Drift loses nothing.
+    user_line(&mut h, 200.0);
+    h.state_mut().show_settings = true;
+    assert!(call(&mut h, &mut c, "new_drawing", json!({})).is_error);
+    h.state_mut().show_settings = false;
+    let told = changes(&mut h, &mut c);
+    assert_eq!(told["steps"], json!([{ "step": "Line", "by": "the user" }]));
+    // Made and undone before it asked: it never was.
+    user_line(&mut h, 100.0);
+    call(&mut h, &mut c, "analyze", json!({}));
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(none(&changes(&mut h, &mut c)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_assistant_and_drawing_has_its_own_changes() {
+    let Some((mut h, mut one, dir)) = linked("context-two") else {
+        return;
+    };
+    let mut two = connect(&mut h, &dir);
+    context(&mut h, &mut one);
+    context(&mut h, &mut two);
+    call(&mut h, &mut one, "add_geometry", circle());
+    user_line(&mut h, 0.0);
+    let user = json!({ "step": "Line", "by": "the user" });
+    let steps = |v: serde_json::Value| v["changes"]["steps"].clone();
+    assert_eq!(steps(context(&mut h, &mut one)), json!([user]));
+    assert_eq!(
+        steps(context(&mut h, &mut two)),
+        json!([{ "step": "add geometry", "by": "an assistant" }, user])
+    );
+    // Another drawing: asking is answered at once, says so, and has no news of its own.
+    user_new(&mut h);
+    let now = context(&mut h, &mut one);
+    assert!(now["switched"].is_string(), "{now}");
+    assert_eq!(steps(now), json!([]));
+    let out = call(&mut h, &mut one, "add_geometry", circle());
+    assert!(!out.is_error, "told already: {}", out.json);
+    // Back on the first one, what was done there meanwhile is still told.
+    h.key_press_modifiers(EguiModifiers::CTRL, Key::Tab);
+    h.run_steps(2);
+    user_line(&mut h, 300.0);
+    assert_eq!(steps(context(&mut h, &mut one)), json!([user]));
+    let _ = std::fs::remove_dir_all(&dir);
+}

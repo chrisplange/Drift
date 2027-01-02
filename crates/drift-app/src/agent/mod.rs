@@ -51,6 +51,7 @@ use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 use drift_platform::version::Version;
 
+pub(crate) use schema::check as check_args;
 pub use schema::{INSTRUCTIONS, ToolSpec, tools};
 
 /// What a tool returns: a JSON result (or error), and a picture for `render`.
@@ -183,6 +184,12 @@ pub fn call_live(
     };
     *doc.editor = s.editor;
     (out, change)
+}
+
+/// Entities as `list_entities` gives them.
+pub(crate) fn describe(doc: &drift_core::Document, ids: &[drift_core::EntityId]) -> Value {
+    let described = ids.iter().map(|id| inspect::describe_entity(doc, *id));
+    Value::Array(described.collect())
 }
 
 impl Default for Session {
@@ -321,6 +328,14 @@ impl Session {
             "open_drawing" => files::open(self, a),
             "save_drawing" => files::save(self, a),
             "drawing_info" => inspect::info(self),
+            // (A Drift window answers this itself: `app/user_context.rs`.)
+            "user_context" => Err(if self.live.is_some() {
+                "user_context is a call of its own: it can't go in a batch".into()
+            } else {
+                "there is no user's window to ask about: this is the server's own drawing. \
+                 user_context works on a drawing open in Drift with its AI link on"
+                    .into()
+            }),
             "undo" => self.undo_redo(a, true),
             "redo" => self.undo_redo(a, false),
             // Looking.

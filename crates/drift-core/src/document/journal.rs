@@ -426,14 +426,84 @@ impl Journal {
 /// A constraint left out when opening a document, and why.
 pub type Dropped = (ConstraintId, &'static str);
 
+/// Which step of a [`History`] one is, and as it was when: what tells steps apart between two
+/// looks at a history, which labels and counts can't once some are undone and others made.
+/// The `id` is the step's own (no other step of any drawing has it) and it keeps it through
+/// undo and redo; later steps have higher ones. `grown` goes up when more is merged into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepMark {
+    pub id: u64,
+    pub grown: u32,
+}
+
+impl StepMark {
+    /// A new step's.
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            grown: 0,
+        }
+    }
+}
+
+/// Something with an id of its own that a step touched (see [`Transaction::touched`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepThing {
+    Entity(EntityId),
+    Constraint(ConstraintId),
+    Variable(VariableId),
+    Wall(WallId),
+    Opening(OpeningId),
+    Fill(FillId),
+    Text(TextId),
+    Copy(InstanceId),
+    Block(BlockId),
+    Group(GroupId),
+    Annotation(AnnotationId),
+    Layer(LayerId),
+    Sheet(SheetId),
+    View(ViewId),
+}
+
+/// Whether a [`StepThing`] was there before a step, and after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepTouch {
+    pub thing: StepThing,
+    pub before: bool,
+    pub after: bool,
+    /// It is (or was) a point.
+    pub point: bool,
+}
+
 /// One undoable step: the before and after state of everything it touched.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Transaction {
     pub label: String,
     changes: Vec<(Key, Option<Record>, Option<Record>)>,
     /// [`bytes`](Self::bytes), counted once when it is committed and kept up to date when
     /// changes are merged into it, so the history never has to walk its steps to know it.
     bytes: usize,
+    /// Given by the [`History`] it is pushed to (until then, the default).
+    mark: StepMark,
+}
+
+/// Without its mark, as it is compared: the same edit made twice reads the same.
+impl std::fmt::Debug for Transaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transaction")
+            .field("label", &self.label)
+            .field("changes", &self.changes)
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The same changes under the same label, whichever steps they are.
+impl PartialEq for Transaction {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label && self.changes == other.changes && self.bytes == other.bytes
+    }
 }
 
 impl Transaction {
@@ -444,6 +514,50 @@ impl Transaction {
     /// An estimate of the memory the step holds, from its records' sizes.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Which step it is, once in a [`History`].
+    pub fn mark(&self) -> StepMark {
+        self.mark
+    }
+
+    /// The things with ids of their own it added, changed or removed. What belongs to one (a
+    /// dimension's place or expression) is a change to it; settings of the whole drawing are
+    /// left out. A thing can come more than once.
+    pub fn touched(&self) -> impl Iterator<Item = StepTouch> + '_ {
+        self.changes.iter().filter_map(|(key, before, after)| {
+            let (thing, own) = match *key {
+                Key::Entity(id) => (StepThing::Entity(id), true),
+                Key::Constraint(id) => (StepThing::Constraint(id), true),
+                Key::Placement(id)
+                | Key::ExtensionStarts(id)
+                | Key::LabelSpot(id)
+                | Key::Driven(id)
+                | Key::Expression(id)
+                | Key::DimNote(id) => (StepThing::Constraint(id), false),
+                Key::Variable(id) => (StepThing::Variable(id), true),
+                Key::Wall(id) => (StepThing::Wall(id), true),
+                Key::Opening(id) => (StepThing::Opening(id), true),
+                Key::Fill(id) => (StepThing::Fill(id), true),
+                Key::Text(id) => (StepThing::Text(id), true),
+                Key::Instance(id) => (StepThing::Copy(id), true),
+                Key::Block(id) => (StepThing::Block(id), true),
+                Key::Group(id) => (StepThing::Group(id), true),
+                Key::Annotation(id) => (StepThing::Annotation(id), true),
+                Key::Layer(id) => (StepThing::Layer(id), true),
+                Key::Sheet(id) => (StepThing::Sheet(id), true),
+                Key::View(id) => (StepThing::View(id), true),
+                _ => return None,
+            };
+            let point =
+                |r: &Option<Record>| matches!(r, Some(Record::Entity(e)) if e.kind.is_point());
+            Some(StepTouch {
+                thing,
+                before: !own || before.is_some(),
+                after: !own || after.is_some(),
+                point: point(before) || point(after),
+            })
+        })
     }
 
     /// The entities it added or changed (not those it removed).
@@ -957,6 +1071,7 @@ impl Document {
             label: label.into(),
             changes,
             bytes,
+            mark: StepMark::default(),
         }
     }
 
@@ -1633,6 +1748,12 @@ pub struct History {
     undo_bytes: usize,
     /// The undo stack's byte budget: [`MAX_BYTES`](Self::MAX_BYTES), smaller in tests.
     max_bytes: usize,
+    /// The highest [`StepMark::id`] forgotten from the undo stack for room.
+    forgotten: u64,
+    /// The marks of steps [`take_last`](Self::take_last) took, for
+    /// [`put_back`](Self::put_back) to give back (a step reopened meanwhile is committed
+    /// without one).
+    taken: Vec<StepMark>,
 }
 
 impl Default for History {
@@ -1643,6 +1764,8 @@ impl Default for History {
             recorded: 0,
             undo_bytes: 0,
             max_bytes: Self::MAX_BYTES,
+            forgotten: 0,
+            taken: Vec::new(),
         }
     }
 }
@@ -1672,8 +1795,10 @@ impl History {
     }
 
     /// Record a committed transaction. Empty transactions are dropped.
-    pub fn push(&mut self, tx: Transaction) {
+    pub fn push(&mut self, mut tx: Transaction) {
         if !tx.is_empty() {
+            tx.mark = StepMark::fresh();
+            self.taken.clear();
             self.undo_bytes += tx.bytes;
             self.undo.push(tx);
             self.recorded += 1;
@@ -1692,6 +1817,7 @@ impl History {
             extra += 1;
         }
         if extra > 0 {
+            self.forgotten = self.forgotten.max(self.undo[extra - 1].mark.id);
             self.undo.drain(..extra);
             self.undo_bytes -= bytes;
         }
@@ -1705,14 +1831,16 @@ impl History {
 
     /// Append a transaction's changes to the most recent undo step (so they undo together).
     /// With nothing to merge into, it is pushed as its own step.
-    pub fn merge_into_last(&mut self, tx: Transaction) {
+    pub fn merge_into_last(&mut self, mut tx: Transaction) {
         if tx.is_empty() {
             return;
         }
         // A change made now can't be redone over.
         self.redo.clear();
+        self.taken.clear();
         match self.undo.last_mut() {
             Some(last) => {
+                last.mark.grown += 1;
                 let was = last.bytes;
                 for (key, before, after) in tx.changes {
                     match last.changes.iter_mut().find(|(k, ..)| *k == key) {
@@ -1730,6 +1858,7 @@ impl History {
                 self.undo_bytes = self.undo_bytes - was + last.bytes;
             }
             None => {
+                tx.mark = StepMark::fresh();
                 self.undo_bytes += tx.bytes;
                 self.undo.push(tx);
                 self.recorded += 1;
@@ -1742,14 +1871,26 @@ impl History {
     pub fn take_last(&mut self) -> Option<Transaction> {
         let tx = self.undo.pop()?;
         self.undo_bytes -= tx.bytes;
+        self.taken.push(tx.mark);
         Some(tx)
     }
 
     /// Put back the step [`take_last`](Self::take_last) took: still the same one step, with
     /// the redo stack as it was.
-    pub fn put_back(&mut self, tx: Transaction) {
+    pub fn put_back(&mut self, mut tx: Transaction) {
+        tx.mark = self.taken.pop().unwrap_or_else(StepMark::fresh);
         self.undo_bytes += tx.bytes;
         self.undo.push(tx);
+    }
+
+    /// The steps that can be undone, oldest first.
+    pub fn steps(&self) -> impl Iterator<Item = &Transaction> {
+        self.undo.iter()
+    }
+
+    /// Whether step `mark` left the undo stack for room, rather than by being undone.
+    pub fn forgot(&self, mark: StepMark) -> bool {
+        mark.id <= self.forgotten
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1971,6 +2112,73 @@ mod history_tests {
             6,
             "forgotten steps still count as recorded"
         );
+    }
+
+    /// A step is the same one through undo, redo, being taken and put back, and a later one
+    /// has a higher id; merging says it grew.
+    #[test]
+    fn a_step_keeps_its_mark() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let marks = |h: &History| h.steps().map(Transaction::mark).collect::<Vec<_>>();
+        for label in ["A", "B"] {
+            let tx = step(&mut doc, 2, label);
+            history.push(tx);
+        }
+        let two = marks(&history);
+        assert!(two[0].id < two[1].id);
+        history.undo(&mut doc);
+        assert_eq!(marks(&history), two[..1]);
+        history.redo(&mut doc);
+        assert_eq!(marks(&history), two);
+        // Both taken off, the older one reopened and committed anew.
+        let (b, a) = (history.take_last().unwrap(), history.take_last().unwrap());
+        let mut back = History::default();
+        back.put_back(b.clone());
+        back.undo(&mut doc);
+        doc.reopen(a);
+        let a = doc.commit("A");
+        history.put_back(a);
+        back.redo(&mut doc);
+        history.put_back(b);
+        assert_eq!(marks(&history), two);
+        // More merged into the last: the same step, grown.
+        let tx = step(&mut doc, 1, "");
+        history.merge_into_last(tx);
+        let grown = marks(&history)[1];
+        assert_eq!(grown.id, two[1].id);
+        assert!(grown.grown > two[1].grown);
+        // Undone and drawn over, it is gone, which isn't being forgotten for room.
+        history.undo(&mut doc);
+        let tx = step(&mut doc, 1, "C");
+        history.push(tx);
+        assert!(marks(&history)[1].id > two[1].id);
+        assert!(!history.forgot(two[1]));
+        for _ in 0..History::MAX_STEPS {
+            let tx = step(&mut doc, 1, "more");
+            history.push(tx);
+        }
+        assert!(history.forgot(two[0]));
+    }
+
+    #[test]
+    fn a_step_says_what_it_touched() {
+        let mut doc = Document::new();
+        doc.begin();
+        let a = doc.add_point(DVec2::ZERO);
+        let b = doc.add_point(DVec2::new(10.0, 0.0));
+        let line = doc.add_line(a, b).unwrap();
+        let tx = doc.commit("Line");
+        let of = |tx: &Transaction, id| {
+            let found = tx.touched().find(|t| t.thing == StepThing::Entity(id));
+            found.map(|t| (t.before, t.after, t.point))
+        };
+        assert_eq!(of(&tx, a), Some((false, true, true)));
+        assert_eq!(of(&tx, line), Some((false, true, false)));
+        doc.begin();
+        doc.delete([line]);
+        let tx = doc.commit("Delete");
+        assert_eq!(of(&tx, line), Some((true, false, false)));
     }
 
     /// Small steps never reach the budget: the 500-step rule still forgets the oldest.

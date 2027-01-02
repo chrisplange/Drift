@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::agent::{self, LiveChange, LiveDoc, ToolOutput, link::LinkServer};
+use crate::app::user_context::{self, Picks, Seen};
 use crate::*;
 
 /// The link while it is on, and what it last told assistants about this window.
@@ -34,6 +35,10 @@ pub(crate) struct Link {
     /// call ran on, or was told of. (By connection: one assistant being told of a switch
     /// doesn't tell the others.)
     on: BTreeMap<u64, u64>,
+    /// The undo steps each assistant knows of, by its connection and the drawing.
+    seen: BTreeMap<(u64, u64), Seen>,
+    /// What an assistant's call last left picked, and in which drawing: not the user's picks.
+    pub(crate) picked: Option<(u64, Picks)>,
     /// What the user asked an assistant's help with (AI Assist), and the drawing
     /// ([`Drawing::id`]) it is about: given to the assistant with the answer to its next
     /// call on that drawing, once.
@@ -60,6 +65,8 @@ impl DriftApp {
             self.link.server = None;
             self.link.failed = None;
             self.link.on.clear();
+            self.link.seen.clear();
+            self.link.picked = None;
             return;
         }
         if self.link.server.is_none() && self.link.failed.is_none() {
@@ -198,12 +205,35 @@ impl DriftApp {
         // Another drawing is in front than the one this assistant was on, and it wasn't the
         // assistant that put it there: told once, and on that drawing from then on.
         let front = self.drawing.id;
-        if self
-            .link
-            .on
-            .insert(job.client, front)
-            .is_some_and(|on| on != front)
-        {
+        let switched = (self.link.on.insert(job.client, front)).is_some_and(|on| on != front);
+        // What the user did since its last call here.
+        let here = (job.client, front);
+        let history = &self.drawing.editor.history;
+        let seen = (self.link.seen.entry(here)).or_insert_with(|| Seen::new(history));
+        let edited = seen.catch_up(history);
+        // (Asking what the user is doing is how to learn of a switch: it is answered.)
+        if job.tool == user_context::TOOL {
+            let mut out = match agent::check_args(&job.tool, &job.args) {
+                Ok(()) => {
+                    let mut seen = self.link.seen.remove(&here).unwrap_or_default();
+                    let out = self.user_context(&mut seen);
+                    self.link.seen.insert(here, seen);
+                    out
+                }
+                Err(e) => refusal(e),
+            };
+            out.json["drawing"] = json!(self.drawing.file.name);
+            if switched {
+                out.json["switched"] = json!(
+                    "the user switched to this drawing since your last call: ids from the other \
+                     one don't apply here"
+                );
+            }
+            self.give_assist(&mut out);
+            job.reply(out);
+            return;
+        }
+        if switched {
             let name = &self.drawing.file.name;
             job.reply(refusal(format!(
                 "the user switched to {name}: that drawing is in front in Drift now, not the \
@@ -228,6 +258,7 @@ impl DriftApp {
         }
         let before: std::collections::BTreeSet<_> =
             self.drawing.editor.doc.iter().map(|(id, _)| id).collect();
+        let picks = self.picks();
         let root = job.root.as_deref();
         let (mut out, change) = self.call_front(ctx, &job.tool, &job.args, root);
         match change {
@@ -293,6 +324,21 @@ impl DriftApp {
             }
         }
         self.drawing.editor.sync();
+        // What the call did is the assistant's, in the drawing now in front.
+        let id = self.drawing.id;
+        let history = &self.drawing.editor.history;
+        if id == front {
+            if let Some(seen) = self.link.seen.get_mut(&here) {
+                seen.settle(history);
+            }
+            let left = self.picks();
+            if left != picks {
+                self.link.picked = Some((id, left));
+            }
+        } else {
+            let other = self.link.seen.entry((job.client, id));
+            other.or_insert_with(|| Seen::new(history));
+        }
         if out.is_error
             && let Some(e) = out.json["error"].as_str()
         {
@@ -300,19 +346,30 @@ impl DriftApp {
         }
         if let Some(o) = out.json.as_object_mut() {
             o.insert("drawing".into(), json!(self.drawing.file.name));
-            // What the user asked help with on this drawing goes with the first answer.
-            if self
-                .link
-                .assist
-                .as_ref()
-                .is_some_and(|(on, _)| *on == self.drawing.id)
-                && let Some((_, request)) = self.link.assist.take()
-            {
-                o.insert("ai_assist".into(), request);
+            if edited && id == front {
+                o.insert(
+                    "user_edits".into(),
+                    json!(
+                        "the drawing was changed in Drift, not by you, between your last call \
+                         and this one: user_context says what was done or undone"
+                    ),
+                );
             }
         }
+        self.give_assist(&mut out);
         job.reply(out);
         ctx.request_repaint();
+    }
+
+    /// What the user asked help with on this drawing (AI Assist) goes with the first answer.
+    fn give_assist(&mut self, out: &mut ToolOutput) {
+        let here = self.drawing.id;
+        if let Some(o) = out.json.as_object_mut()
+            && (self.link.assist.as_ref()).is_some_and(|(on, _)| *on == here)
+            && let Some((_, request)) = self.link.assist.take()
+        {
+            o.insert("ai_assist".into(), request);
+        }
     }
 
     /// The status bar's pill while the link is on: whether an assistant is connected, and a

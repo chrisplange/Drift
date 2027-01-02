@@ -631,6 +631,8 @@ struct CanvasView {
     /// While set, the view keeps fitting these bounds as the canvas resizes (e.g. while the
     /// browser lays out the page), until the user pans or zooms.
     fit_target: Option<Bounds>,
+    /// Where the view was before it went to a profile being edited: it goes back there after.
+    before_profile: Option<Camera>,
     /// Last pointer position of an in-progress pan drag.
     pan_anchor: Option<egui::Pos2>,
     /// A zoom easing into place.
@@ -825,6 +827,7 @@ impl Default for CanvasView {
         Self {
             camera: Camera::default(),
             fit_target: None,
+            before_profile: None,
             zoom: Default::default(),
             pan_anchor: None,
             pointer: None,

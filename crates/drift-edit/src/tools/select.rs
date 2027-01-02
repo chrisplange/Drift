@@ -10,6 +10,7 @@ use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::editor::clicked::On;
 use crate::picks::{BoxMode, toggle_each};
+use crate::trim_handles::{TrimHandle, TrimMove, TrimSpot};
 use drift_geom::SelectArea;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,6 +130,23 @@ pub(super) struct Grab {
     /// (none for Paste): cancelling removes the copy, which was never meant to stay stacked
     /// on them, and picks the originals again (#264).
     pub(super) from_copy: Option<crate::clipboard::Picked>,
+    /// A handle of a picked sweep is dragged: that sweep, and all that is of it, which isn't
+    /// snapped to while it goes along.
+    pub(super) trim: Option<TrimDrag>,
+}
+
+/// A drag of trim, by a handle or a line of it.
+pub(super) struct TrimDrag {
+    sweep: drift_core::SweepId,
+    /// All that is of it.
+    of: BTreeSet<EntityId>,
+    how: TrimMove,
+    /// The way out it goes.
+    along: DVec2,
+    /// The run's curve as the drag found it.
+    was: Option<Shape>,
+    /// Where what is dragged is now.
+    now: DVec2,
 }
 
 /// A move by dragging with the mouse.
@@ -170,6 +188,7 @@ impl Grab {
             dir: DVec2::ZERO,
             units: None,
             from_copy: None,
+            trim: None,
         }
     }
 
@@ -203,7 +222,10 @@ impl Grab {
         match self.lock {
             Some(lock) => {
                 let u = lock.dir();
-                u * self.typed[0].unwrap_or(d.dot(u))
+                // (Trim is kept to its way by itself: a distance goes the way it is dragged.)
+                let back = self.trim.is_some() && d.dot(u) < 0.0;
+                let typed = self.typed[0].map(|t| if back { -t } else { t });
+                u * typed.unwrap_or(d.dot(u))
             }
             // A mouse drag: the typed distance along base → pointer (back through the base
             // when negative).
@@ -292,6 +314,66 @@ impl Grab {
         self.points.iter().copied().flat_map(Param::point).collect()
     }
 
+    /// Move trim so that the place it is dragged by is `offset` from where it was; anything else,
+    /// as [`apply`](Self::apply).
+    fn apply_trim(&mut self, offset: DVec2, ed: &mut Editor) {
+        // (A few steps do where runs turn as their corner goes: each is out by what is left
+        // of the last, in the ratio of the trim's width to a run's length.)
+        const STEPS: usize = 16;
+        let Some(trim) = &self.trim else {
+            return self.apply(offset, ed);
+        };
+        let (sweep, how, was) = (trim.sweep, trim.how.clone(), trim.was);
+        let Some(&moves) = self.ids.first() else {
+            return;
+        };
+        let by = offset.dot(trim.along);
+        let to = self.base + offset;
+        let went = match how {
+            TrimMove::Along => {
+                self.apply(offset, ed);
+                false
+            }
+            TrimMove::Corner { line, curves } => {
+                let mut left = f64::INFINITY;
+                for _ in 0..STEPS {
+                    let Some(now) = ed.trim_corner_now(sweep, line, &curves, moves) else {
+                        break;
+                    };
+                    if let Some(trim) = &mut self.trim {
+                        trim.now = now;
+                    }
+                    let off = to - now;
+                    // (Held by its relations, it gets no nearer.)
+                    if off.length() <= drift_core::tolerance::same(to.abs().max_element())
+                        || off.length() > 0.9 * left
+                    {
+                        break;
+                    }
+                    left = off.length();
+                    let next = self.applied + off;
+                    self.apply(next, ed);
+                    if self.applied != next {
+                        break;
+                    }
+                }
+                false
+            }
+            TrimMove::Bend => was.is_some_and(|was| ed.bend_arc(moves, &was, by)),
+            TrimMove::Radius { was } => {
+                let r = was + by;
+                r > drift_core::tolerance::NEAR && ed.drag_radius(moves, r)
+            }
+            TrimMove::Reveal { was, out } => ed.drag_reveal(sweep, was + out * by),
+        };
+        if went {
+            self.applied = offset;
+            if let Some(trim) = &mut self.trim {
+                trim.now = to;
+            }
+        }
+    }
+
     /// Move the geometry to `offset` (live, in steps from the last offset so constraints
     /// follow smoothly).
     pub(super) fn apply(&mut self, offset: DVec2, ed: &mut Editor) {
@@ -328,6 +410,9 @@ pub(super) struct Rest {
     /// The points relations keep level or plumb with what moves: lining up with one would
     /// say nothing, and only hold the move where it began.
     tied: std::collections::HashSet<EntityId>,
+    /// What trim along the moving curves is made of: it goes with them from the first, where it
+    /// would catch the move on itself, and where that puts it again, for ever.
+    trim: std::collections::HashSet<EntityId>,
 }
 
 /// How far a point may drift (in mm) and still count as where it was: well under anything
@@ -338,6 +423,7 @@ impl Rest {
     pub(super) fn of(doc: &drift_core::Document, moving: &BTreeSet<EntityId>) -> Self {
         let mut rest = Self {
             tied: tied_to(doc, moving),
+            trim: trim_on(doc, moving),
             ..Self::default()
         };
         for (id, e) in doc.iter() {
@@ -368,6 +454,9 @@ impl Rest {
         let Some(e) = doc.get(id) else {
             return false;
         };
+        if self.trim.contains(&id) {
+            return true;
+        }
         if e.kind.is_point() {
             return self.point_moved(doc, id);
         }
@@ -409,7 +498,8 @@ impl Rest {
             if !near {
                 continue;
             }
-            if moving.contains(&id) || self.tied.contains(&id) || self.point_moved(doc, id) {
+            let goes = moving.contains(&id) || self.tied.contains(&id) || self.trim.contains(&id);
+            if goes || self.point_moved(doc, id) {
                 moving_here = true;
             } else {
                 // A point that stays put sits here: a guide from it is a real one.
@@ -418,6 +508,21 @@ impl Rest {
         }
         moving_here
     }
+}
+
+/// What the sweeps along curves with a point among `moving` made.
+fn trim_on(
+    doc: &drift_core::Document,
+    moving: &BTreeSet<EntityId>,
+) -> std::collections::HashSet<EntityId> {
+    let goes = |c: &EntityId| {
+        let mut on = doc.get(*c).into_iter().flat_map(|e| e.kind.points());
+        on.any(|p| moving.contains(&p))
+    };
+    (doc.sweeps())
+        .filter(|(_, s)| s.source.iter().any(goes))
+        .flat_map(|(_, s)| s.made.entities().collect::<Vec<_>>())
+        .collect()
 }
 
 /// The points relations keep level, or plumb, with one of `moving`, however many steps away.
@@ -959,6 +1064,95 @@ impl SelectTool {
         }
     }
 
+    /// A drag that starts on a handle of a picked sweep moves that corner, end or leg of its
+    /// path, the handle itself landing on what it snaps to. True when it did.
+    fn start_trim_drag(&mut self, p: &Pointer, ed: &mut Editor) -> bool {
+        let Some(h) = ed.trim_handle_at(p.raw, p.tolerance) else {
+            return false;
+        };
+        let joins = h.on_path.then_some(h.moves);
+        self.grab_trim(&h, vec![h.moves], joins, p, ed);
+        ed.hovered = None;
+        true
+    }
+
+    /// A drag of a line of a sweep with that run alone picked moves the run square to itself,
+    /// the rest staying on it, and the line lands on what the pointer snaps to. Picked whole, a
+    /// sweep along a path that is there takes the path along. True when it did.
+    fn start_run_drag(&mut self, id: EntityId, p: &Pointer, ed: &mut Editor) -> bool {
+        let Some((sweep, run)) = ed.trim_run(id) else {
+            return false;
+        };
+        let (Some(s), Some(line)) = (ed.doc.sweep(sweep).cloned(), ed.doc.shape(id)) else {
+            return false;
+        };
+        let one = ed.trim_run_set(id).is_some_and(|set| set == ed.selection);
+        let whole = ed.selection == ed.sweep_pick_set(sweep);
+        // (Trim of one run, its path drawn for it, goes anywhere.)
+        if !(one || whole) || s.own_path && (whole || s.source.len() < 2) {
+            return false;
+        }
+        let at = line.point_at(drift_geom::param_of(&line, p.raw));
+        let arc = matches!(ed.doc.shape(run), Some(Shape::Arc { .. }));
+        let free = ed.path_moves(&s);
+        let mut handle = TrimHandle {
+            sweep,
+            spot: TrimSpot::Leg,
+            at,
+            along: None,
+            how: TrimMove::Along,
+            moves: run,
+            on_path: false,
+        };
+        let ids = if free && whole && s.source.len() > 1 {
+            s.source.clone()
+        } else {
+            if !arc || !free {
+                let Some((_, across)) = ed.leg_way(run, Some(at)) else {
+                    return false;
+                };
+                let Some(how) = ed.leg_move(&s, run, across, free) else {
+                    return false;
+                };
+                (handle.along, handle.how) = (Some(across), how);
+            }
+            vec![run]
+        };
+        self.grab_trim(&handle, ids, None, p, ed);
+        true
+    }
+
+    /// Drag `ids`, a point or curves of a sweep's path, by a place of the trim, as `h` has it.
+    fn grab_trim(
+        &mut self,
+        h: &TrimHandle,
+        ids: Vec<EntityId>,
+        joins: Option<EntityId>,
+        p: &Pointer,
+        ed: &mut Editor,
+    ) {
+        let mut of = ed.sweep_pick_set(h.sweep);
+        of.extend(ed.doc.sweep(h.sweep).into_iter().flat_map(|s| &s.source));
+        of.extend(ed.doc.defining_points(of.iter().copied()));
+        let points = ed.doc.defining_points(ids.iter().copied());
+        self.grab = Some(Grab {
+            arrays: ed.arrays_moving(&ids, &[]),
+            by_mouse: Some(MouseMove { point: joins }),
+            units: Some(ed.doc.units()),
+            lock: h.along.map(Lock::to),
+            trim: Some(TrimDrag {
+                sweep: h.sweep,
+                of,
+                how: h.how.clone(),
+                along: h.along.unwrap_or_default(),
+                was: ed.doc.shape(h.moves),
+                now: h.at,
+            }),
+            ..Grab::new(ids, points, h.at, p.raw)
+        });
+        ed.doc.begin();
+    }
+
     /// A drag that starts inside a picked area moves it (its outline), from its centroid.
     /// True when it did.
     fn start_region_drag(&mut self, p: &Pointer, ed: &mut Editor) -> bool {
@@ -1079,6 +1273,8 @@ impl SelectTool {
     /// there); on a midpoint or a curve, it keeps to it with Auto relations.
     fn finish_mouse_move(&mut self, p: &Pointer, ed: &mut Editor) {
         let Some(grab) = self.grab.take() else { return };
+        // (What a handle of was dragged stays picked, whatever its path joined.)
+        let trim = grab.trim.as_ref().map(|_| ed.picked_runs());
         // Moved by a typed distance, the point doesn't land on what is under the pointer:
         // nothing to join it to (or keep it on).
         let point = grab
@@ -1151,7 +1347,16 @@ impl SelectTool {
                 ed.hold_on_crossing(from, curve, p.pos());
             }
         }
-        ed.commit("Move");
+        ed.commit(if trim.is_some() {
+            "Reshape trim"
+        } else {
+            "Move"
+        });
+        if let Some(runs) = trim {
+            ed.selection
+                .retain(|e| ed.doc.get(*e).is_some_and(|e| !e.kind.is_point()));
+            ed.pick_runs(&runs);
+        }
     }
 
     /// A move that ends with none of what it moves moved, though the pointer went somewhere,
@@ -1167,6 +1372,13 @@ impl SelectTool {
             || !grab.instances.is_empty()
             || !grab.slides.is_empty()
             || !grab.riders.only_names()
+        {
+            return false;
+        }
+        // (A reveal or a radius changes with no point of the path moved.)
+        if grab.applied != DVec2::ZERO
+            && (grab.trim.as_ref())
+                .is_some_and(|t| matches!(t.how, TrimMove::Reveal { .. } | TrimMove::Radius { .. }))
         {
             return false;
         }
@@ -1432,6 +1644,14 @@ impl Tool for SelectTool {
         }
         let d = grab.offset();
         let length = |l: f64| p.units.format_readout(l);
+        // (Trim is kept to its way by itself: how far it has gone is all there is to say.)
+        if let Some(trim) = &grab.trim {
+            let gone = match trim.how {
+                TrimMove::Corner { .. } => trim.now - grab.base,
+                _ => grab.applied,
+            };
+            return Some(length(gone.length()));
+        }
         let lock = grab
             .lock
             .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
@@ -1487,6 +1707,14 @@ impl Tool for SelectTool {
             };
         }
         if let Some(grab) = &self.grab {
+            if let Some(trim) = grab.trim.as_ref().filter(|_| grab.lock.is_some()) {
+                let what = match trim.how {
+                    TrimMove::Reveal { .. } => "Setting the trim's reveal",
+                    TrimMove::Bend => "Bending the trim",
+                    _ => "Moving the trim",
+                };
+                return format!("{what} · type a distance · Esc to cancel");
+            }
             let lock = match grab.lock {
                 Some(_) => format!("{}: type a distance", grab.lock_hint()),
                 None => grab.lock_hint().into(),
@@ -1698,6 +1926,7 @@ impl Tool for SelectTool {
                     .get(id)
                     .is_some_and(|e| e.kind.points().any(|q| points.contains(&q)))
                 || self.rest.as_ref().is_some_and(|r| r.moved(&ed.doc, id))
+                || (self.grab.iter()).any(|g| g.trim.as_ref().is_some_and(|t| t.of.contains(&id)))
         })
     }
 
@@ -1828,7 +2057,11 @@ impl Tool for SelectTool {
         let near = |a: DVec2, b: DVec2| {
             a.distance(b) <= 1e3 * drift_core::tolerance::same(b.abs().max_element())
         };
-        near(grab.base + grab.applied, guide.at)
+        let now = match &grab.trim {
+            Some(t) if t.how != TrimMove::Along => t.now,
+            _ => grab.base + grab.applied,
+        };
+        near(now, guide.at)
             && self.rest.as_ref().is_none_or(|rest| {
                 grab.points.iter().take(LOOK_AT).all(|id| {
                     match (rest.points.get(id), ed.doc.point(*id)) {
@@ -1900,14 +2133,14 @@ impl SelectTool {
                 grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                 grab.heading(&p);
                 let offset = grab.offset();
-                grab.apply(offset, ed);
+                grab.apply_trim(offset, ed);
             }
             Input::DragEnd(p, _) => {
                 // A typed distance lands where it says, whatever was typed since the
                 // last frame.
                 if grab.typed_distance().is_some() {
                     let offset = grab.offset();
-                    grab.apply(offset, ed);
+                    grab.apply_trim(offset, ed);
                 }
                 self.finish_mouse_move(&p, ed)
             }
@@ -2008,7 +2241,7 @@ impl SelectTool {
     /// A drag began: on a transform handle, on something to resize, slide or move, or on
     /// nothing (a selection box).
     fn drag_start(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
-        if self.start_handle_drag(p, ed) {
+        if is_plain(mods) && self.start_trim_drag(p, ed) || self.start_handle_drag(p, ed) {
             return;
         }
         // What Tab took, as was lit.
@@ -2084,7 +2317,7 @@ impl SelectTool {
             note_pick(ed, id, whole, set);
             ed.set_active(active_pick(ed, id));
         }
-        if self.start_own_drag(id, p, ed) {
+        if self.start_own_drag(id, p, ed) || self.start_run_drag(id, p, ed) {
             return;
         }
         let is_point = ed.doc.get(id).is_some_and(|e| e.kind.is_point());
@@ -3333,11 +3566,13 @@ fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Mo
         Some(set) if !set.is_empty() => set,
         _ => match &chain {
             Some(chain) => (**chain).clone(),
-            None => ed.pick_set(id),
+            None => ed.trim_run_set(id).unwrap_or_else(|| ed.pick_set(id)),
         },
     };
-    if mods.command && ed.selection.contains(&id) {
+    let picked = ed.selection.contains(&id) || ed.sweep_of(id).is_some() && ed.set_picked(&set);
+    if mods.command && picked {
         ed.selection.retain(|e| !set.contains(e));
+        ed.drop_lone_miters();
         if chain.is_some() {
             drop_fills_of(ed, &set);
         }
@@ -3474,6 +3709,13 @@ fn double_click(ed: &mut Editor, p: &Pointer, first: Option<Pick>) {
         Some(Pick::Copy(c)) => {
             ed.open_array = None;
             ed.edit_block(c);
+        }
+        // A line of a sweep: all of the trim.
+        Some(Pick::Geometry(Target::Entity(id))) if let Some(s) = ed.sweep_of(id) => {
+            let all = ed.sweep_pick_set(s);
+            ed.selection = all.clone();
+            ed.set_active(None);
+            ed.note_click(On::Inside, all);
         }
         // A wall, by any part but its centreline's points: all its segments.
         Some(Pick::Geometry(Target::Entity(id)))

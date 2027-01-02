@@ -239,6 +239,7 @@ impl MirrorTool {
         match ed.mirror_about(&ids, &instances, axis, &riders) {
             Ok((copies, instances, (texts, notes))) => {
                 ed.selection = copies.into_iter().collect();
+                ed.pick_trim_of_paths();
                 ed.pick_made_copies(instances);
                 ed.selected_texts = texts.into_iter().collect();
                 ed.selected_annotation = None;

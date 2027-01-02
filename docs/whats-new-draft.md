@@ -13,6 +13,11 @@ lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Bl
   point, or pick a line or curve that is there. Corners are mitered for you.
 - **Four profiles to start with**, or use any block as the profile. Set the reveal, side, flip, miters and
   end caps on the bar or in the Inspector.
+- **Square stock** in any width and thickness, or **draw your own** profile, or take one from a shape
+  you have drawn.
+- **Handles on the trim itself** move a corner, an end or one run. A click picks one run; a double-click
+  picks it all.
+- **Align** (Shift+A) brings a run of trim, or its end, flush with anything else.
 - **Trim follows its path** and its profile as you edit either, and is copied with its path.
 
 ## Pictures

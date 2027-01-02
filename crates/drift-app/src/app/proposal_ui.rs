@@ -37,6 +37,15 @@ pub(crate) struct Proposal {
     tried: Result<Tried, String>,
 }
 
+/// What a proposal draws: no colour the canvas has for something else (the accent is what is
+/// picked, blue what can still move), and solid where what goes is dashed.
+fn new_color(dark: bool) -> egui::Color32 {
+    match dark {
+        true => egui::Color32::from_rgb(0x3d, 0xd6, 0x8c),
+        false => egui::Color32::from_rgb(0x0f, 0x8a, 0x4f),
+    }
+}
+
 fn answer(json: Value, is_error: bool) -> ToolOutput {
     ToolOutput {
         json,
@@ -207,7 +216,7 @@ impl DriftApp {
         self.tell_answer(p.client, json!({ "answer": "rejected", "note": p.note }));
     }
 
-    /// The proposal over the model: what it would draw in the accent colour, and what would go
+    /// The proposal over the model: what it would draw in green, and what would go
     /// dashed in red. Fainter once the drawing has changed under it.
     pub(crate) fn paint_proposal(&self, painter: &egui::Painter, map: &ScreenMap) {
         let Some(Ok(tried)) = self.drawing.proposal.as_ref().map(|p| p.tried.as_ref()) else {
@@ -228,9 +237,9 @@ impl DriftApp {
             min: a.min(b).min(c).min(d),
             max: a.max(b).max(c).max(d),
         };
-        let accent = theme::accent(dark).gamma_multiply(strength);
+        let green = new_color(dark).gamma_multiply(strength);
         for shape in tried.new.iter().filter(|s| s.bounds().intersects(&seen)) {
-            parameters::paint_shape(painter, map, shape, egui::Stroke::new(2.0, accent));
+            parameters::paint_shape(painter, map, shape, egui::Stroke::new(2.0, green));
         }
         let red = theme::error_color(dark).gamma_multiply(strength);
         let tol = drift_core::tolerance::FLATTEN_PX / map.camera.scale;

@@ -130,7 +130,7 @@ What happens then:
 - It can also see what you changed since it last asked: your steps, what they added, changed and
   deleted, and anything you undid, its own steps included.
 - It can propose a change instead of making it: ask it to show you first. What it would draw
-  shows over the drawing in colour, what it would take away dashed in red, and a panel says what it is.
+  shows over the drawing in green, what it would take away dashed in red, and a panel says what it is.
   **Accept** makes it, as one undo step; **Reject** leaves the drawing as it was. Nothing is
   changed before that. If you edit the drawing meanwhile, **Update preview** shows what the change
   would do now. The assistant hears your answer with its next call, so tell it to go on. To have

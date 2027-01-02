@@ -377,7 +377,7 @@ impl Editor {
             self.copy_walls_onto(&walls, &reflect, true);
             // (The axis is its own image, but wasn't picked: what is along it isn't copied.)
             let of = |e: EntityId| images.get(&e).copied().filter(|_| picked.contains(&e));
-            self.copy_offsets_onto(&of, true);
+            self.copy_offsets_onto(&picked, &of, true);
             self.copy_groups_onto(|e| images.get(&e).or_else(|| map.get(&e)).copied());
             // Block copies: a new copy on the far side. `mirror` flips the block's x before
             // the turn, so the image's turn is 2θ + 180° − angle for an axis at θ, and a

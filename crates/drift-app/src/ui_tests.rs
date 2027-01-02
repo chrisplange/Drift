@@ -185,10 +185,11 @@ mod stacking;
 mod text_size_units;
 /// The title block template editor (#846).
 mod title_block_editor;
-/// The types table: a block's types edited, pasted and replaced (#610).
-mod types_table;
 /// The update notice and Preferences → General → Updates.
 #[cfg(not(target_arch = "wasm32"))]
+mod trim;
+/// The types table: a block's types edited, pasted and replaced (#610).
+mod types_table;
 mod updates;
 /// A placed view's title, dragged and set up (#805).
 /// View templates and layer combinations (#805).

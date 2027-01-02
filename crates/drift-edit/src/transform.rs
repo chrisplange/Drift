@@ -273,6 +273,10 @@ impl Editor {
         {
             return None;
         }
+        // (Trim is changed by handles of its own, on it: see `trim_handles`.)
+        if !self.trim_handles(0.0).is_empty() {
+            return None;
+        }
         let region = self.region().filter(|r| {
             let outline = self.region_curves(r);
             self.selection.iter().all(|id| outline.contains(id))

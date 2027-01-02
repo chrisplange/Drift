@@ -7,13 +7,14 @@ use std::collections::{BTreeSet, HashMap};
 
 use drift_core::{
     Bounds, Constraint, ConstraintId, DVec2, EntityId, EntityKind, Instance, InstanceId, Layer,
-    Shape, WallId,
+    Shape, SweepId, SweepPart, WallId,
 };
 use drift_solver::Param;
 
 use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::editor::{Editor, Lifted, is_quarter_turn};
+use crate::sweeps::sweep_end;
 
 pub mod once;
 
@@ -133,7 +134,11 @@ fn drawn(
                 .filter_map(|id| ed.doc.shape(id))
                 .collect()
         }
-        None => ids.iter().filter_map(|id| ed.doc.shape(*id)).collect(),
+        None => ids
+            .iter()
+            .chain(&ed.trim_along(ids))
+            .filter_map(|id| ed.doc.shape(*id))
+            .collect(),
     };
     for (id, _) in instances {
         shapes.extend(ed.doc.instance_shown(*id).into_iter().map(|i| i.shape));
@@ -152,6 +157,15 @@ struct Thing {
     body: Option<DVec2>,
     /// It may turn, or why not.
     turns: Result<(), &'static str>,
+}
+
+/// Whether `e` lies on the line of `on`.
+fn lies_on(on: &Edge, e: &Edge) -> bool {
+    let u = on.direction();
+    let same = |p: DVec2| 1e3 * drift_core::tolerance::same(p.abs().max_element());
+    [e.a, e.b]
+        .iter()
+        .all(|p| u.perp_dot(*p - on.a).abs() <= same(*p).max(same(on.a)))
 }
 
 fn unlocked(layer: &Layer) -> Result<(), Refusal> {
@@ -301,6 +315,9 @@ impl Editor {
                 });
             }
         };
+        if let Some(s) = self.sweep_of(id) {
+            return self.trim_thing(s, id, side);
+        }
         if let Some(thing) = self.owned_thing(id, side)? {
             return Ok(thing);
         }
@@ -330,6 +347,72 @@ impl Editor {
         })
     }
 
+    /// What moves for a line of a sweep: the run of the path it is along;
+    /// for a line across its end, that end.
+    fn trim_thing(&self, s: SweepId, id: EntityId, side: bool) -> Result<Thing, Refusal> {
+        unlocked(self.doc.layer_of(id))?;
+        let gone = || Refusal::from(crate::sweeps::FOLLOWS);
+        let sweep = self.doc.sweep(s).ok_or_else(gone)?;
+        let part = sweep.made.curves.iter().find(|(_, c)| **c == id);
+        match *part.ok_or_else(gone)?.0 {
+            SweepPart::Along { of, .. } | SweepPart::CarriedOn { of, .. } => {
+                // (Of a path in a group, or a wall's face, what a click on that moves.)
+                if let Some(thing) = self.owned_thing(of, side)? {
+                    return Ok(thing);
+                }
+                // That run alone, of a closed trim too: the rest stays, and meets it.
+                Ok(Thing {
+                    name: "Trim".into(),
+                    ids: vec![of],
+                    instances: Vec::new(),
+                    wall: None,
+                    body: None,
+                    turns: Ok(()),
+                })
+            }
+            SweepPart::Cap { last } => {
+                let (point, curve) = sweep_end(&self.doc, sweep, last).ok_or_else(gone)?;
+                unlocked(self.doc.layer_of(curve))?;
+                if !matches!(self.doc.shape(curve), Some(Shape::Line { .. })) {
+                    return Err("The end of an arc turns as it moves: drag it instead".into());
+                }
+                Ok(Thing {
+                    name: "Trim's end".into(),
+                    ids: vec![point],
+                    instances: Vec::new(),
+                    wall: None,
+                    body: None,
+                    turns: Err("Not parallel: the end stays square to the trim"),
+                })
+            }
+            SweepPart::Mitre { .. } => {
+                Err("A miter follows its corner: click a line along the trim".into())
+            }
+        }
+    }
+
+    /// The lines of sweeps along the curves of `ids`, and across the ends whose points are
+    /// among them.
+    fn trim_along(&self, ids: &[EntityId]) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        for (_, s) in self.doc.sweeps() {
+            let ends = [false, true].map(|last| sweep_end(&self.doc, s, last));
+            out.extend(s.made.curves.iter().filter_map(|(part, c)| {
+                let goes = match *part {
+                    SweepPart::Along { of, .. } | SweepPart::CarriedOn { of, .. } => {
+                        ids.contains(&of)
+                    }
+                    SweepPart::Cap { last } => {
+                        ends[usize::from(last)].is_some_and(|(p, _)| ids.contains(&p))
+                    }
+                    SweepPart::Mitre { .. } => false,
+                };
+                goes.then_some(*c)
+            }));
+        }
+        out
+    }
+
     /// The bounds of `ids` as they are.
     fn box_round(&self, ids: &[EntityId]) -> Bounds {
         let shapes = ids.iter().filter_map(|id| self.doc.shape(*id));
@@ -341,9 +424,6 @@ impl Editor {
     fn owned_thing(&self, id: EntityId, side: bool) -> Result<Option<Thing>, Refusal> {
         if self.array_of(id).is_some() {
             return Err(crate::arrays::FOLLOWS.into());
-        }
-        if self.sweep_of(id).is_some() {
-            return Err(crate::sweeps::FOLLOWS.into());
         }
         if self.offset_of(id).is_some() {
             return Err("An offset's curves follow its source: align the source".into());
@@ -585,10 +665,29 @@ impl Editor {
         if !turned || !was.iter().all(there) {
             return Err(self.held(held));
         }
-        if stays
-            .iter()
-            .any(|(p, at)| self.doc.point(*p).ok() != Some(*at))
+        // A line of a sweep is made again after its path has moved: not where it was asked to
+        // go, the trim couldn't follow.
+        if let Source::Entity(id) = target.of
+            && self.sweep_of(id).is_some()
+            && !ask.parallel
+            && !matches!(self.doc.shape(id), Some(Shape::Line { a, b })
+                if lies_on(reference, &Edge { a, b, ..*target }))
         {
+            // (Said here, not twice.)
+            self.out.notice = None;
+            return Err("Can't align: the trim is too wide for its path there".into());
+        }
+        // (A sweep's own line can get longer or shorter with what is lined up with it.)
+        let line_stays = match reference.of {
+            Source::Entity(id) if self.sweep_of(id).is_some() => {
+                matches!(self.doc.shape(id), Some(Shape::Line { a, b })
+                    if lies_on(reference, &Edge { a, b, ..*reference }))
+            }
+            _ => stays
+                .iter()
+                .all(|(p, at)| self.doc.point(*p).ok() == Some(*at)),
+        };
+        if !line_stays {
             return Err(Refusal {
                 why: "Can't align: the reference would move".into(),
                 held_by: held,
@@ -858,6 +957,7 @@ impl Thing {
     /// Whether `id` is part of it: one of its curves, or what its walls make.
     fn holds(&self, ed: &Editor, id: EntityId) -> bool {
         self.ids.contains(&id)
+            || ed.sweep_of(id).is_some() && ed.trim_along(&self.ids).contains(&id)
             || ed.build_at(id).is_some_and(|hit| {
                 let curves = ed.wall_curves(hit.wall());
                 !curves.is_empty() && curves.iter().all(|c| self.ids.contains(c))

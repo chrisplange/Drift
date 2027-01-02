@@ -112,7 +112,9 @@ pub(super) struct Runner<'s> {
     /// The arrays made, by name, with their ids.
     arrays: Vec<(String, drift_core::ArrayId)>,
     /// What each line refers to (and whether it uses it up), for the arrays before it.
-    pub uses: Vec<(usize, Path, bool)>,
+    pub uses: Vec<(usize, usize, Path, bool)>,
+    /// Which statement is being run, from 0.
+    pub step: usize,
     /// What each array in the script is of, by name.
     array_of: HashMap<String, Path>,
     /// What is as asked now but won't stay so (a door set out from a grid line).
@@ -135,7 +137,9 @@ pub(super) struct Runner<'s> {
     dim_bands: Vec<Vec<DVec2>>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
-    pub sources: HashMap<usize, String>,
+    pub sources: Vec<(usize, String)>,
+    /// Which statement made each name.
+    steps_of: HashMap<String, usize>,
     /// The inside of each name as it was before a `trim` first cut it, so that a shape
     /// trimmed open (the first half of a union) can still be trimmed by.
     trim_areas: HashMap<String, Value>,
@@ -738,7 +742,8 @@ impl<'s> Runner<'s> {
             dims_later: Default::default(),
             dim_bands: Vec::new(),
             image: None,
-            sources: HashMap::new(),
+            sources: Vec::new(),
+            steps_of: HashMap::new(),
             trim_areas: HashMap::new(),
             trimmed_into: HashMap::new(),
             exploded: BTreeSet::new(),
@@ -748,6 +753,7 @@ impl<'s> Runner<'s> {
             filled: Vec::new(),
             line: 0,
             uses: Vec::new(),
+            step: 0,
             array_of: HashMap::new(),
             arrays: Vec::new(),
         }
@@ -976,6 +982,21 @@ impl<'s> Runner<'s> {
         })
     }
 
+    /// An entity known by its id, or its `.start`, `.end` or `.center`.
+    fn entity_or_part(&self, id: EntityId, parts: &[Part], path: &Path) -> R<Target> {
+        match parts {
+            _ if !self.doc().contains(id) => Err(format!(
+                "{id} isn't there any more: an earlier line used it up (in a block, a trim …)"
+            )),
+            [] => self.entity_target(id),
+            [Part::Field(f)] => (self.doc().get(id))
+                .and_then(|e| super::names::entity_part(&e.kind, f))
+                .map(Target::Point)
+                .ok_or_else(|| format!("{path}: {id} has no part `{f}`")),
+            _ => Err(format!("{path}: no such part")),
+        }
+    }
+
     fn obj_curves(&self, obj: &Obj) -> Vec<EntityId> {
         let face = |f: usize| self.faces[f].pieces.clone();
         // (Walls by their centrelines: what a wall makes goes with it.)
@@ -1013,7 +1034,7 @@ impl<'s> Runner<'s> {
                         .parse()
                         .map_err(|_| format!("bad id {}", path.root))?,
                 );
-                return self.entity_target(id);
+                return self.entity_or_part(id, &path.parts, path);
             }
             return Err(format!("`{}` isn't defined", path.root));
         };
@@ -1134,8 +1155,11 @@ impl<'s> Runner<'s> {
             }
             (Obj::Used(ids), []) if ids.len() == 1 => return self.entity_target(ids[0]),
             (Obj::Used(ids), []) => Target::Group(ids.clone()),
-            (Obj::Used(ids), [Part::Index(k)]) => {
-                return self.entity_target(*ids.get(k - 1).ok_or_else(bad)?);
+            (Obj::Used(ids), [Part::Index(k), rest @ ..]) => {
+                return self.entity_or_part(*ids.get(k - 1).ok_or_else(bad)?, rest, path);
+            }
+            (Obj::Used(ids), rest) if ids.len() == 1 => {
+                return self.entity_or_part(ids[0], rest, path);
             }
             _ => return Err(bad()),
         })
@@ -1262,6 +1286,7 @@ impl<'s> Runner<'s> {
     fn define(&mut self, name: &str, line: usize, obj: Obj) {
         self.objs.insert(name.to_owned(), obj);
         self.lines_of.insert(name.to_owned(), line);
+        self.steps_of.insert(name.to_owned(), self.step);
     }
 
     fn face(&mut self, line: EntityId, start: EntityId, end: EntityId) -> usize {
@@ -2254,7 +2279,7 @@ impl<'s> Runner<'s> {
 
     /// The names every line refers to, for [`array`](Self::array).
     pub fn note_uses(&mut self, statements: &[Statement]) {
-        for st in statements {
+        for (step, st) in statements.iter().enumerate() {
             if let Stmt::Array { name, of, .. } = &st.stmt {
                 self.array_of.insert(name.clone(), of.clone());
             }
@@ -2263,19 +2288,13 @@ impl<'s> Runner<'s> {
                 Stmt::Block { .. } | Stmt::Explode { .. } | Stmt::Trim { .. }
             );
             let of = paths_of(&st.stmt).into_iter();
-            self.uses.extend(of.map(|p| (st.line, p.clone(), up)));
+            self.uses.extend(of.map(|p| (step, st.line, p.clone(), up)));
         }
     }
 
     /// The line after `ln` that needs array `name`'s copies to be geometry of their own, or
     /// uses up what it copies, `src`; and which of the two it does.
-    fn needs_plain(
-        &self,
-        ln: usize,
-        name: &str,
-        of: &Path,
-        src: &[EntityId],
-    ) -> Option<(usize, bool)> {
+    fn needs_plain(&self, name: &str, of: &Path, src: &[EntityId]) -> Option<(usize, bool)> {
         // (`[1]` of an array is what it is of.)
         let original = |p: &Path| p.parts.first() == Some(&Part::Index(1));
         let drawn = |p: &Path| (self.curves(p)).is_ok_and(|c| c.iter().any(|c| src.contains(c)));
@@ -2294,8 +2313,8 @@ impl<'s> Runner<'s> {
             false
         };
         (self.uses.iter())
-            .filter(|(line, ..)| *line > ln)
-            .find_map(|(line, p, up)| {
+            .filter(|(step, ..)| *step > self.step)
+            .find_map(|(_, line, p, up)| {
                 if p.root == name && !original(p) {
                     return Some((*line, false));
                 }
@@ -2313,7 +2332,7 @@ impl<'s> Runner<'s> {
         src: &[EntityId],
         args: Value,
     ) -> R<Option<Vec<EntityId>>> {
-        if let Some((line, up)) = self.needs_plain(ln, name, of, src) {
+        if let Some((line, up)) = self.needs_plain(name, of, src) {
             let does = if up {
                 format!("uses up {of}")
             } else {
@@ -2893,19 +2912,17 @@ impl<'s> Runner<'s> {
 
     /// An error on statement `st`, with what it meant and the lines it involves.
     pub fn error(&self, st: &Statement, message: String) -> ScriptError {
-        let mut e =
-            ScriptError::new(st.line, &st.source, message.clone()).meant(Some(meant(&st.stmt)));
-        let mut related: Vec<usize> = paths_of(&st.stmt)
+        let mut e = ScriptError::new(st.line, &st.source, message.clone())
+            .meant(Some(meant(&st.stmt)))
+            .within(st.within.clone());
+        let mut related: Vec<(usize, String)> = paths_of(&st.stmt)
             .iter()
-            .filter_map(|p| self.lines_of.get(&p.root).copied())
-            .filter(|l| *l != st.line)
+            .filter_map(|p| self.sources.get(*self.steps_of.get(&p.root)?).cloned())
+            .filter(|(line, _)| *line != st.line)
             .collect();
-        related.sort_unstable();
+        related.sort();
         related.dedup();
-        e.related = related
-            .into_iter()
-            .map(|l| (l, self.sources.get(&l).cloned().unwrap_or_default()))
-            .collect();
+        e.related = related;
         let lower = message.to_lowercase();
         if matches!(st.stmt, Stmt::Dim { .. })
             && (lower.contains("already defined")

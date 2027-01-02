@@ -51,6 +51,8 @@ use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 use drift_platform::version::Version;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use schema::check as check_args;
 pub use schema::{INSTRUCTIONS, ToolSpec, tools};
 
 /// What a tool returns: a JSON result (or error), and a picture for `render`.
@@ -87,6 +89,8 @@ pub struct Session {
     /// A script's arrays are copies of their own, as if each said `plain`: the solver's test
     /// drawings are of related copies, which is what they are there to try.
     pub(crate) plain_arrays: bool,
+    /// While a batch runs: when its scripts with loops are given up.
+    scripts_by: Option<web_time::Instant>,
     /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
     /// changed, as it was.
     ghost: Vec<drift_core::Shape>,
@@ -160,6 +164,7 @@ pub fn call_live(
         new_rules: doc.new_rules,
         to_write: None,
         plain_arrays: false,
+        scripts_by: None,
         ghost: Vec::new(),
         marks: Vec::new(),
         tinted: false,
@@ -185,6 +190,43 @@ pub fn call_live(
     (out, change)
 }
 
+/// Entities as `list_entities` gives them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn describe(doc: &drift_core::Document, ids: &[drift_core::EntityId]) -> Value {
+    let described = ids.iter().map(|id| inspect::describe_entity(doc, *id));
+    Value::Array(described.collect())
+}
+
+/// What was picked before a call, for one that changes nothing in the end: what it took apart
+/// or used up on the way is picked again once it is undone.
+struct Picked {
+    entities: std::collections::BTreeSet<drift_core::EntityId>,
+    copies: std::collections::BTreeSet<drift_core::InstanceId>,
+    fills: std::collections::BTreeSet<drift_core::FillId>,
+    texts: std::collections::BTreeSet<drift_core::TextId>,
+    midpoints: std::collections::BTreeSet<drift_core::EntityId>,
+    notes: Vec<drift_core::AnnotationRef>,
+    annotation: Option<drift_core::AnnotationId>,
+    area: Option<drift_core::DVec2>,
+    room: Option<drift_core::RoomId>,
+    underlay: Option<drift_core::UnderlayId>,
+}
+
+impl Picked {
+    fn put_back(self, ed: &mut Editor) {
+        ed.selection = self.entities;
+        ed.selected_instances = self.copies;
+        ed.selected_fills = self.fills;
+        ed.selected_texts = self.texts;
+        ed.selected_midpoints = self.midpoints;
+        ed.annotation_picks = self.notes;
+        ed.selected_annotation = self.annotation;
+        ed.selected_region = self.area;
+        ed.selected_room = self.room;
+        ed.selected_underlay = self.underlay;
+    }
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self::new()
@@ -206,6 +248,7 @@ impl Session {
             new_rules: drift_core::DrawingRules::default(),
             to_write: None,
             plain_arrays: false,
+            scripts_by: None,
             ghost: Vec::new(),
             marks: Vec::new(),
             tinted: false,
@@ -229,6 +272,22 @@ impl Session {
         } else {
             editor.prefs.pick_any_area = true;
             self.editor = editor;
+        }
+    }
+
+    fn picked(&self) -> Picked {
+        let ed = &self.editor;
+        Picked {
+            entities: ed.selection.clone(),
+            copies: ed.selected_instances.clone(),
+            fills: ed.selected_fills.clone(),
+            texts: ed.selected_texts.clone(),
+            midpoints: ed.selected_midpoints.clone(),
+            notes: ed.annotation_picks.clone(),
+            annotation: ed.selected_annotation,
+            area: ed.selected_region,
+            room: ed.selected_room,
+            underlay: ed.selected_underlay,
         }
     }
 
@@ -274,6 +333,7 @@ impl Session {
         self.editor.settle_areas();
         // (Left by a call that hit a bug part way.)
         self.to_write = None;
+        self.scripts_by = None;
         let mut image = None;
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
@@ -321,6 +381,14 @@ impl Session {
             "open_drawing" => files::open(self, a),
             "save_drawing" => files::save(self, a),
             "drawing_info" => inspect::info(self),
+            // (A Drift window answers this itself: `app/user_context.rs`.)
+            "user_context" => Err(if self.live.is_some() {
+                "user_context is a call of its own: it can't go in a batch".into()
+            } else {
+                "there is no user's window to ask about: this is the server's own drawing. \
+                 user_context works on a drawing open in Drift with its AI link on"
+                    .into()
+            }),
             "undo" => self.undo_redo(a, true),
             "redo" => self.undo_redo(a, false),
             // Looking.
@@ -378,7 +446,10 @@ impl Session {
             "import_file" => self.step(&step("import"), |s| files::import(s, a, image)),
             "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a, image)),
             "batch" => self.step(&step("batch"), |s| {
-                let done = s.holding_files(|s| s.batch(a, image))?;
+                s.scripts_by = Some(web_time::Instant::now() + script::LONGEST);
+                let done = s.holding_files(|s| s.batch(a, image));
+                s.scripts_by = None;
+                let done = done?;
                 s.write_held()?;
                 Ok(done)
             }),
@@ -396,6 +467,7 @@ impl Session {
         let info_before = self.editor.out.info.clone();
         // Where every point is, to say so if the edit shifts the sketch as a whole.
         let was = self.point_places();
+        let picked = self.picked();
         let result = f(self);
         if self.editor.doc.in_transaction() {
             self.editor.doc.rollback();
@@ -448,6 +520,7 @@ impl Session {
                 ed.out.notice = None;
                 ed.out.info = None;
                 ed.out.fill_changes.clear();
+                picked.put_back(ed);
                 ed.sync();
                 Err(format!("{e} (nothing was changed)"))
             }

@@ -31,6 +31,8 @@ pub(super) struct Detail {
     /// Other lines it involves (line number, its source).
     pub related: Vec<(usize, String)>,
     pub hint: Option<String>,
+    /// The loops its line is a turn of, with their variables then (`i = 3`).
+    pub within: Option<String>,
 }
 
 impl ScriptError {
@@ -54,6 +56,11 @@ impl ScriptError {
 
     pub fn span(mut self, start: usize, end: usize) -> Self {
         self.span = Some((start, end.max(start)));
+        self
+    }
+
+    pub fn within(mut self, within: Option<String>) -> Self {
+        self.within = within;
         self
     }
 
@@ -112,6 +119,9 @@ impl ScriptError {
                 ));
             }
         }
+        if let Some(w) = &self.within {
+            out.push_str(&format!("\n  in the loop, with {w}"));
+        }
         if let Some(m) = &self.meant {
             out.push_str(&format!("\n  meant: {m}"));
         }
@@ -130,6 +140,9 @@ impl ScriptError {
         });
         if let Some(c) = self.column() {
             v["column"] = json!(c);
+        }
+        if let Some(w) = &self.within {
+            v["with"] = json!(w);
         }
         if let Some(m) = &self.meant {
             v["meant"] = json!(m);

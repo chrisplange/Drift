@@ -9,10 +9,11 @@
 //! Requests: `{"id": 1, "tool": "add_geometry", "args": {...}, "root": "C:/Drawings"}`.
 //! Answers: `{"id": 1, "json": {...}, "image": "<base64 PNG>" | null, "is_error": false}`.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -158,7 +159,8 @@ pub struct LinkServer {
     token: String,
     jobs: mpsc::Receiver<Job>,
     stop: Arc<AtomicBool>,
-    clients: Arc<AtomicUsize>,
+    /// The connections open now, by [`Job::client`].
+    clients: Arc<Mutex<BTreeSet<u64>>>,
     streams: Arc<Mutex<Vec<TcpStream>>>,
     title: String,
 }
@@ -178,7 +180,7 @@ impl LinkServer {
         let token = random_token();
         let (send, jobs) = mpsc::channel::<Job>();
         let stop = Arc::new(AtomicBool::new(false));
-        let clients = Arc::new(AtomicUsize::new(0));
+        let clients: Arc<Mutex<BTreeSet<u64>>> = Arc::default();
         let streams: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         {
@@ -255,7 +257,12 @@ impl LinkServer {
 
     /// How many assistants are connected.
     pub fn connected(&self) -> usize {
-        self.clients.load(Ordering::Relaxed)
+        self.clients.lock().map_or(0, |c| c.len())
+    }
+
+    /// Whether connection `client` ([`Job::client`]) is still open.
+    pub fn is_connected(&self, client: u64) -> bool {
+        self.clients.lock().is_ok_and(|c| c.contains(&client))
     }
 
     /// Drop every assistant's connection (they can connect again).
@@ -286,7 +293,7 @@ fn serve(
     token: &str,
     jobs: &mpsc::Sender<Job>,
     wake: &(dyn Fn() + Send + Sync),
-    clients: &AtomicUsize,
+    clients: &Mutex<BTreeSet<u64>>,
     streams: &Mutex<Vec<TcpStream>>,
 ) {
     let _ = stream.set_nonblocking(false);
@@ -330,8 +337,10 @@ fn serve(
     {
         s.push(clone);
     }
-    clients.fetch_add(1, Ordering::Relaxed);
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut c) = clients.lock() {
+        c.insert(client);
+    }
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -371,7 +380,9 @@ fn serve(
             break;
         }
     }
-    clients.fetch_sub(1, Ordering::Relaxed);
+    if let Ok(mut c) = clients.lock() {
+        c.remove(&client);
+    }
 }
 
 // ----- The assistant's side ----------------------------------------------------------------

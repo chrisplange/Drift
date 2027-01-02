@@ -123,9 +123,16 @@ What happens then:
   with your own. Undo one and carry on drawing.
 - You can keep working while it works. A call that arrives while you're in the middle of
   an edit (dragging, say) waits until you finish.
+- The assistant can see what you have picked, the part of the drawing on your screen (or the
+  sheet), and the tool in your hand. So pick two lines and say "make these equal", or zoom to a
+  corner and ask what's wrong here. It sees them when it asks, which it does when you speak to
+  it; it isn't watching in between. What it draws next takes the place of your picks.
+- It can also see what you changed since it last asked: your steps, what they added, changed and
+  deleted, and anything you undid, its own steps included.
 - The assistant works on the drawing in front. If you switch to another tab while it is
   working, its next call is refused and changes nothing: it is told which drawing is in front
-  now, and carries on there only by calling again. Every answer it gets names the drawing it
+  now, and carries on there only by calling again. (`user_context` only looks, so it is answered,
+  and says that you switched.) Every answer it gets names the drawing it
   is about.
 - A drawing the assistant starts or opens gets a tab of its own. Yours stays open as it was,
   unsaved changes included. It saves only when asked, with Drift's own save.
@@ -147,6 +154,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | Tools | For |
 |---|---|
 | `new_drawing`, `open_drawing`, `save_drawing`, `drawing_info` | Files and an overview: units, scale, layers, variables, how many notes there are and where, degrees of freedom. |
+| `user_context` | Working live in Drift: what you have picked, what is on your screen, the tool in hand, and what you changed or undid since it last asked. |
 | `set_scale` | The scale dimensions and new text are sized for, such as `"1:50"` or `"1/4\" = 1'-0\""`. |
 | `list_entities`, `list_constraints`, `measure` | Reading the drawing: ids, coordinates, lengths, relations, dimensions, and where each block copy is. |
 | `add_geometry` | Points, lines, polylines, rectangles, regular polygons, circles, arcs, ellipses and Bézier curves. Shapes that share a point are joined. |

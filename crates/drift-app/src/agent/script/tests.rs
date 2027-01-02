@@ -4670,3 +4670,378 @@ fn a_rooms_sizes_are_there_once_and_as_asked() {
         "{e}"
     );
 }
+
+// ----- Loops, conditions and what is picked (#683) -----------------------------------------
+
+/// The lines a script comes to with its loops and conditions worked out.
+fn written_out(s: &Session, script: &str, picks: Result<&flow::Picks, &str>) -> Vec<String> {
+    let lines = lex::lines(script).expect("its lines");
+    match flow::expand(lines, &s.editor.doc, picks, soon()) {
+        Ok(lines) => lines.iter().map(|l| l.text.trim().to_owned()).collect(),
+        Err(e) => panic!("{}", e.text()),
+    }
+}
+
+/// A deadline no test comes to.
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(600)
+}
+
+fn no_picks() -> Result<&'static flow::Picks, &'static str> {
+    Err("nobody is there to pick")
+}
+
+#[test]
+fn loops_and_conditions_are_written_out() {
+    let s = Session::new();
+    let out = |script: &str| written_out(&s, script, no_picks());
+    assert_eq!(
+        out("for i in 1..3\n  point p{i} at i*280,(i-1)\nend"),
+        [
+            "point p1 at 1*280,(1-1)",
+            "point p2 at 2*280,(2-1)",
+            "point p3 at 3*280,(3-1)"
+        ]
+    );
+    // `{…}` and `[…]` are worked out; a part's name, and quotes without the variable, aren't.
+    assert_eq!(
+        out(
+            "for i in 2..2\n  dim a.i to cols[i+1].center = {i*2} # i\n  label r{i} \"R {i} of {n}\"\nend"
+        ),
+        ["dim a.i to cols[3].center = 4", "label r2 \"R 2 of {n}\""]
+    );
+    // Below 0 it stays one value; `by` goes by fractions, and back.
+    assert_eq!(
+        out("for i in -1..0\n  point p at i^2,0\nend"),
+        ["point p at (-1)^2,0", "point p at 0^2,0"]
+    );
+    assert_eq!(out("for y in 0..0.6 by 0.2\n  on {y}\nend").len(), 4);
+    assert_eq!(
+        out("for i in 3..1 by -1\n  on a{i}\nend"),
+        ["on a3", "on a2", "on a1"]
+    );
+    // Nothing in a range that is over before it starts.
+    assert!(out("for i in 2..1\n  on a\nend").is_empty());
+    // By the lets before, each as it is then; in the drawing's unit or its own.
+    let chosen = "let N = 2\nlet W = 3 m\nif N = 1\n  on one\nelse if N >= 2 and W < 2 m + 1100 or no\n  on two\nelse\n  on three\nend";
+    assert_eq!(out(chosen).last().unwrap(), "on two");
+    assert_eq!(
+        out("let N = 1\nif N != 1\n  on a\nend\nlet N = 5\nif N > 4\n  on b\nend")
+            .last()
+            .unwrap(),
+        "on b"
+    );
+    // One in another.
+    assert_eq!(
+        out("for i in 1..2\n for j in i..2\n  if i = j\n   on d{i}{j}\n  end\n end\nend"),
+        ["on d11", "on d22"]
+    );
+}
+
+/// The guide's example.
+#[test]
+fn a_row_of_posts_by_a_loop_is_one_step_that_solves() {
+    let mut s = Session::new();
+    let script = |n: usize| {
+        format!(
+            "let N = {n} number\nlet S = 1.2 m\n\
+             for i in 1..N\n  rect post{{i}} 90 mm x 90 mm at (i-1)*S,0\n  \
+             if i = 1\n    fix post1.sw\n  else\n    \
+             dim post{{i-1}}.sw to post{{i}}.sw = S horizontal\n    \
+             horizontal post{{i-1}}.sw post{{i}}.sw\n  end\nend"
+        )
+    };
+    let v = run(&mut s, &script(5));
+    assert_eq!(s.editor.history.undo_depth(), 1);
+    assert_eq!(v["sketch"]["fully_defined"], true, "{}", v["sketch"]);
+    // A loop's line is told once.
+    let rect: Vec<_> = (v["lines"].as_array().unwrap().iter())
+        .filter(|l| l["line"] == 4)
+        .collect();
+    assert_eq!((rect.len(), &rect[0]["times"]), (1, &json!(5)));
+    // The dimensions follow their variable, though the loop is done.
+    run(&mut s, "let S = 1.5 m");
+    let last = at(&s, &id(&v, "post5.sw"));
+    assert!((last.x - 6000.0).abs() < 1e-6, "{last}");
+    // With one post the other branch is never read.
+    run(&mut Session::new(), &script(1));
+}
+
+/// An array in a loop is plain where a later turn takes one of its copies.
+#[test]
+fn an_array_in_a_loop_knows_what_later_turns_use() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "for i in 1..2\n  if i = 2\n    fix a1[2].center\n  end\n  \
+         circle c{i} r 50 at 0,i*1000\n  array a{i} of c{i} 3 x 400\nend",
+    );
+    let live: Vec<_> = v["arrays"].as_object().unwrap().keys().collect();
+    assert_eq!(live, ["a2"]);
+}
+
+#[test]
+fn a_slip_in_a_loop_is_told_with_its_turn_and_changes_nothing() {
+    let mut s = Session::new();
+    let said = |s: &mut Session, script: &str, line: usize, words: &str| {
+        let e = run_err(s, script);
+        let text = e["error"].as_str().unwrap_or_default().to_owned();
+        assert!(text.contains(words), "{words:?} isn't in:\n{text}");
+        assert_eq!(e["line"], line, "{text}");
+        assert!(s.editor.doc.is_empty());
+        e
+    };
+    // Where: the line, and which turn of its loop.
+    let e = said(
+        &mut s,
+        "for i in 1..3\n  point p{i} at i,0\n  fix q{i}\nend",
+        3,
+        "q1",
+    );
+    assert_eq!(e["with"], "i = 1");
+    said(
+        &mut s,
+        "for i in 1..3\n  point p at i,0\nend",
+        2,
+        "as in `p{i}`",
+    );
+    for (script, line, words) in [
+        ("for i in 1..3\n  point p{i} at 0,0", 1, "has no `end`"),
+        ("point p at 0,0\nend", 2, "belongs to no"),
+        ("for i in 1..3\nelse\nend", 2, "not an `if`"),
+        ("if 1\nelse\nelse\nend", 3, "nothing comes after `else`"),
+        ("for m in 1..3\nend", 1, "means something else"),
+        ("let i = 2\nfor i in 1..3\nend", 2, "already a variable"),
+        ("for i in 1..2.5\nend", 1, "whole numbers"),
+        ("for i in 1..3 by 0\nend", 1, "nowhere"),
+        ("for i in 1..9999999\nend", 1, "turns"),
+        ("for i in 1..3000\n  on a\nend", 2, "over 2000 lines"),
+        ("for i in 1..N\nend", 1, "N"),
+        ("for i in 1\nend", 1, "range"),
+        ("if 3 m > 30°\nend", 1, "can't be compared"),
+        ("if 1 < 2 < 3\nend", 1, "one comparison at a time"),
+        ("if\nend", 1, "needs a condition"),
+        ("if 1 and\nend", 1, "missing"),
+        ("point p at {1,0", 1, "has no `}`"),
+        (
+            "for i in 1..2\n  point p{i-2} at 0,0\nend",
+            2,
+            "part of a name",
+        ),
+        ("point p at selection", 1, "server's own drawing"),
+    ] {
+        said(&mut s, script, line, words);
+    }
+    let deep = format!("{}{}", "if 1\n".repeat(40), "end\n".repeat(40));
+    said(&mut s, &deep, 17, "deep");
+}
+
+#[test]
+fn a_script_takes_what_is_picked() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "line a from 0,0 to 1000,0\nline b from 0,500 to 800,510\npoint p at 5 m,5 m",
+    );
+    let eid = |name: &str| drift_core::EntityId(id(&v, name)[1..].parse().unwrap());
+    let (a, b, p) = (eid("a"), eid("b"), eid("p"));
+    let picks = flow::Picks {
+        curves: vec![a, b],
+        points: vec![p],
+        copies: Vec::new(),
+    };
+    let out = |script: &str| written_out(&s, script, Ok(&picks));
+    assert_eq!(out("equal selection"), [format!("equal {a} {b}")]);
+    assert_eq!(out("fix selection[2].start"), [format!("fix {b}.start")]);
+    assert_eq!(out("fix selection.points"), [format!("fix {p}")]);
+    assert_eq!(
+        out("for c in selection\n  horizontal c\n  use {c} as u_{c}\nend"),
+        [
+            format!("horizontal {a}"),
+            format!("use {a} as u_{a}"),
+            format!("horizontal {b}"),
+            format!("use {b} as u_{b}")
+        ]
+    );
+    assert_eq!(out("if selection.count = 2\n  on two\nend"), ["on two"]);
+    // Where one name is taken, they are given one, once.
+    assert_eq!(
+        out("array k of selection 3 by 0,2 m\nfill selection"),
+        [
+            format!("use {a} {b} as selection"),
+            "array k of selection 3 by 0,2 m".into(),
+            "fill selection".into()
+        ]
+    );
+    // A script's own `selection` stays its own.
+    let own = "line selection from 0,0 to 1,0\nfix selection.start";
+    assert_eq!(out(own).len(), 2);
+    assert_eq!(out(own)[1], "fix selection.start");
+    let err = |script: &str| {
+        let lines = lex::lines(script).unwrap();
+        let none = flow::Picks::default();
+        flow::expand(lines, &s.editor.doc, Ok(&none), soon())
+            .unwrap_err()
+            .text()
+    };
+    assert!(err("equal selection").contains("picked in Drift"));
+    assert!(err("for c in selection.copies\nend").contains("no block copy"));
+}
+
+// (What a review of #1067 found.)
+
+/// Parts of a curve known by its id, or named with `use`, as scripts run.
+#[test]
+fn curves_known_by_id_have_ends_and_centres() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "line a from 0,0 to 1000,0\ncircle c r 50 at 0,500\narc k centre 0,0 from 100,0 to 0,100",
+    );
+    let (a, c, k) = (id(&v, "a"), id(&v, "c"), id(&v, "k"));
+    let v = run(
+        &mut s,
+        &format!(
+            "fix {a}.start\nuse {a} {c} as both\nuse {c} as one\n\
+             line j from {a}.end to {c}.center\nline m from both[1].start to one.center\n\
+             line n from {k}.start to 900,900"
+        ),
+    );
+    let ends = |l: &str| {
+        let e = drift_core::EntityId(id(&v, l)[1..].parse().unwrap());
+        let drift_core::EntityKind::Line { a, b } = s.editor.doc.get(e).unwrap().kind else {
+            panic!("{l} is a line")
+        };
+        [a, b].map(|p| s.editor.doc.point(p).unwrap())
+    };
+    assert_eq!(ends("j"), [(1000.0, 0.0).into(), (0.0, 500.0).into()]);
+    assert_eq!(ends("m"), [(0.0, 0.0).into(), (0.0, 500.0).into()]);
+    assert_eq!(ends("n")[0], (100.0, 0.0).into());
+    let e = run_err(&mut s, &format!("fix {c}.start"));
+    assert!(
+        e["error"].as_str().unwrap().contains("no part `start`"),
+        "{e}"
+    );
+}
+
+/// Only what a script with loops asks for is given up by the clock, and nothing is kept.
+#[test]
+fn a_loop_that_takes_too_long_is_given_up() {
+    let mut s = Session::new();
+    let by =
+        |s: &mut Session, script: &str| call_by(s, &json!({ "script": script }), Instant::now());
+    let out = by(
+        &mut s,
+        "point o at 0,0\nfor i in 1..3\n  point p{i} at i,0\nend",
+    );
+    assert!(
+        out.is_error && out.json.to_string().contains("split it"),
+        "{}",
+        out.json
+    );
+    assert!(s.editor.doc.is_empty());
+    // Nothing written out, but still looked at.
+    let out = by(&mut s, "for i in 1..3\n  if i > 5\n    on a\n  end\nend");
+    assert!(out.is_error, "{}", out.json);
+    let out = by(&mut s, "point a at 0,0\npoint b at 1,0");
+    assert!(!out.is_error, "{}", out.json);
+}
+
+#[test]
+fn conditions_go_by_units_and_stop_when_known() {
+    let s = Session::new();
+    let mut inch = Session::new();
+    ok(&mut inch, "new_drawing", json!({ "units": "in" }));
+    let out = |s: &Session, script: &str| written_out(s, script, no_picks()).pop().unwrap();
+    // An area and a plain number: the drawing's unit, squared.
+    let area = "let W = 30\nlet D = 2\nif W*D = 60\n  on yes_it_is\nend";
+    assert_eq!(out(&inch, area), "on yes_it_is");
+    assert_eq!(out(&s, area), "on yes_it_is");
+    // What is left to see doesn't matter once it is known.
+    let guard =
+        "for i in 1..2\n  let v{i} = i number\n  if i > 1 and v{i-1} = 1\n    on a{i}\n  end\nend";
+    assert_eq!(out(&s, guard), "on a2");
+    assert_eq!(out(&s, "if 1 or nowhere > 2\n  on a\nend"), "on a");
+    // (Brackets and braces together; the other values in quotes with a loop's.)
+    let names = "let N = 3\nfor i in 2..2\n  label q[{i}] \"{i} of {N}, {huh}\"\nend";
+    assert_eq!(out(&s, names), "label q[2] \"2 of 3, {huh}\"");
+}
+
+#[test]
+fn errors_say_the_line_and_turn_at_fault() {
+    let mut s = Session::new();
+    // A `let` that can't be worked out, not the line that goes by it.
+    let e = run_err(&mut s, "let W = Q*2\nif W > 3\n  on a\nend");
+    assert_eq!(e["line"], 1, "{e}");
+    assert!(e["error"].as_str().unwrap().contains('Q'));
+    // The turn that made what is at fault.
+    let e = run_err(
+        &mut s,
+        "for i in 1..3\n  line t{i} from 0,i*500 to i*100,i*500 length i*100 mm\nend\ndim t1.start to t1.end = 70",
+    );
+    let text = e["error"].as_str().unwrap();
+    assert!(
+        text.contains("line t1 from") && !text.contains("line t3"),
+        "{text}"
+    );
+}
+
+#[test]
+fn errors_show_the_whole_condition_and_the_first_let_at_fault() {
+    let mut s = Session::new();
+    let e = run_err(&mut s, "let W = Q*2\nlet V = W+1\nif V > 3\n  on a\nend");
+    assert_eq!(e["line"], 1, "{e}");
+    let e = run_err(
+        &mut s,
+        "for i in 1..2\n  if i = 1 and q{i} > 2 or i = 5\n  end\nend",
+    );
+    let text = e["error"].as_str().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("if i = 1 and q1 > 2 or i = 5"))
+        .expect(text);
+    assert_eq!(lines[at].find("q1"), lines[at + 1].find('^'), "{text}");
+    // A curve an earlier line used up.
+    let v = run(&mut s, "circle c r 5 at 0,0");
+    let c = id(&v, "c");
+    let e = run_err(&mut s, &format!("block B of {c}\nfix {c}.center"));
+    assert!(e["error"].as_str().unwrap().contains("any more"), "{e}");
+}
+
+/// The run that finds a new drawing's scale says itself that it took too long, and a batch's
+/// scripts share one limit.
+#[test]
+fn a_trial_and_a_batch_keep_to_the_limit() {
+    let mut s = Session::new();
+    let script = "for i in 1..3\n  rect r{i} 90 x 90 at i*200,0\nend";
+    let out = call_by(&mut s, &json!({ "script": script }), Instant::now());
+    assert!(out.is_error && s.editor.doc.is_empty(), "{}", out.json);
+    s.scripts_by = Some(Instant::now());
+    let out = call(&mut s, &json!({ "script": script }));
+    assert!(out.is_error, "{}", out.json);
+    s.scripts_by = None;
+    let run = json!({ "tool": "run_script", "args": { "script": script } });
+    let out = s.call("batch", &json!({ "calls": [run] }));
+    assert!(!out.is_error && s.scripts_by.is_none(), "{}", out.json);
+}
+
+/// A drawing with a layer or block called `selection` from before is as it was.
+#[test]
+fn a_drawings_own_selection_stays_its_own() {
+    let mut s = Session::new();
+    run(&mut s, "layer selection\npoint p at 0,0 on selection");
+    run(&mut s, "point q at 10,0 on selection");
+    // (What is picked is still that, beside such a layer.)
+    let picks = flow::Picks {
+        points: vec![drift_core::EntityId(1)],
+        ..Default::default()
+    };
+    assert_eq!(
+        written_out(&s, "fix selection on selection", Ok(&picks)),
+        ["fix e1 on selection"]
+    );
+    let mut s = Session::new();
+    run(&mut s, "circle c r 5 at 0,0\nblock selection of c");
+    run(&mut s, "place q selection at 100,0");
+}

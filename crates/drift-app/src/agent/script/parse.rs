@@ -400,6 +400,8 @@ pub(super) struct Statement {
     pub source: String,
     /// `… on Walls`: the layer for this statement only.
     pub layer: Option<String>,
+    /// The loops it is a turn of, with their variables now (`i = 3`).
+    pub within: Option<String>,
     /// Where the statement's own name is, for errors about it.
     pub name_span: Option<(usize, usize)>,
 }
@@ -470,6 +472,10 @@ pub(super) fn is_keyword(w: &str) -> bool {
     KEYWORDS.contains(&w)
 }
 
+pub(super) fn is_unit(w: &str) -> bool {
+    UNITS.contains(&w)
+}
+
 /// Every statement's keyword, for errors and help.
 pub(super) const STATEMENTS: &[&str] = &[
     "let",
@@ -517,6 +523,10 @@ pub(super) const STATEMENTS: &[&str] = &[
     "type",
     "insert",
     "save",
+    "for",
+    "if",
+    "else",
+    "end",
 ];
 
 /// What `place` places.
@@ -976,12 +986,20 @@ fn range(a: &str, b: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Every statement in a script.
+/// Every statement in a script without loops or conditions.
+#[cfg(test)]
 pub(super) fn parse(script: &str) -> R<Vec<Statement>> {
-    super::lex::lines(script)?.iter().map(statement).collect()
+    statements(&super::lex::lines(script)?)
 }
 
-fn statement(line: &Line) -> R<Statement> {
+/// The statements of a script's lines, its loops and conditions worked out.
+pub(super) fn statements(lines: &[Line]) -> R<Vec<Statement>> {
+    (lines.iter())
+        .map(|l| statement(l).map_err(|e| e.within(l.within.clone())))
+        .collect()
+}
+
+pub(super) fn statement(line: &Line) -> R<Statement> {
     let mut toks: &[Token] = &line.tokens;
     // `… on Layer` at the end: that statement's layer.
     let mut layer = None;
@@ -1942,6 +1960,7 @@ fn statement(line: &Line) -> R<Statement> {
         line: line.number,
         source: line.text.clone(),
         layer,
+        within: line.within.clone(),
         name_span,
     })
 }

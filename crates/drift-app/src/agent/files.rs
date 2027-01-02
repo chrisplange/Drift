@@ -634,11 +634,24 @@ pub(crate) struct ToWrite {
 }
 
 impl ToWrite {
-    /// Its file's name, and whether there is one there that it replaces.
+    /// What writing it does, for the user to agree to: the file, its folder, and whether there
+    /// is one there that it replaces.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn said(&self) -> (String, bool) {
+    pub(crate) fn said(&self) -> String {
         let name = self.path.file_name().unwrap_or(self.path.as_os_str());
-        (name.to_string_lossy().into_owned(), self.path.exists())
+        let name = name.to_string_lossy();
+        let folder = self.path.parent().filter(|f| !f.as_os_str().is_empty());
+        let folder = folder.map_or(String::new(), |f| format!(" in {}", shown(f)));
+        let over = match self.path.exists() {
+            true => ", in place of the file there",
+            false => "",
+        };
+        format!("Writes {name}{folder}{over}")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Whether writing it keeps the file it replaces: one that is there and wasn't exported

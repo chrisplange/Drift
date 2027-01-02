@@ -77,17 +77,10 @@ fn summary(tried: &Tried) -> Vec<String> {
     if tried.settings {
         lines.push("Changes settings of the drawing".into());
     }
-    if lines.is_empty() {
-        lines.push("Changes something in the drawing that isn't counted here".into());
+    if tried.other || lines.is_empty() {
+        lines.push("Changes other things in the drawing, not counted here".into());
     }
-    for (name, there) in tried.files.iter().map(|f| f.said()) {
-        let over = if there {
-            ", in place of the file there"
-        } else {
-            ""
-        };
-        lines.push(format!("Writes {name}{over}"));
-    }
+    lines.extend(tried.writes.iter().cloned());
     lines
 }
 
@@ -112,8 +105,7 @@ impl DriftApp {
             return Err(why.into());
         }
         let on = Trying {
-            doc: &self.drawing.editor.doc,
-            prefs: &self.drawing.editor.prefs,
+            live: &self.drawing.editor,
             path: self.drawing.file.path.clone(),
             root,
             ctx: ctx.clone(),
@@ -226,28 +218,40 @@ impl DriftApp {
         let Some(mut p) = self.drawing.proposal.take_if(|p| p.tried.is_ok()) else {
             return;
         };
-        // (What can fail goes first.)
+        // (What can fail goes first. A file that has become an open drawing's own since isn't
+        // written over.)
         let Ok(tried) = &p.tried else { return };
-        if let Some(e) = tried.files.iter().find_map(|f| f.write().err()) {
-            p.tried = Err(format!(
-                "Nothing was changed: a file couldn't be written ({e})"
-            ));
+        let open = (tried.files.iter()).find(|f| self.tab_with_file(f.path()).is_some());
+        let mut written = Vec::new();
+        let failed = match open {
+            Some(f) => Some(format!(
+                "{} is the file of a drawing that is open",
+                f.path().display()
+            )),
+            None => tried.files.iter().find_map(|f| match f.write() {
+                Ok(_) => {
+                    written.push(f.path().display().to_string());
+                    None
+                }
+                Err(e) => Some(format!("a file couldn't be written: {e}")),
+            }),
+        };
+        if let Some(e) = failed {
+            let mut said = format!("The drawing wasn't changed: {e}");
+            if !written.is_empty() {
+                said.push_str(&format!(" (written before that: {})", written.join(", ")));
+            }
+            p.tried = Err(said);
             self.drawing.proposal = Some(p);
             return;
         }
         let Ok(tried) = p.tried else { return };
         self.catch_up_assistant(p.client);
         let ed = &mut self.drawing.editor;
-        let layer = ed.doc.current_layer();
         let was: BTreeSet<EntityId> = ed.doc.iter().map(|(id, _)| id).collect();
-        ed.doc = tried.doc;
-        // (Which layer is current can change without an edit: it stays what the user has it.)
-        if !tried.step.sets_current_layer() && ed.doc.layer(layer).is_some() {
-            let _ = ed.doc.set_current_layer_unrecorded(layer);
-        }
         let mut step = tried.step;
         step.label = format!("Assistant: {}", p.note);
-        ed.history.push(step);
+        ed.take_over(tried.editor, step);
         // What it made is picked, so it shows; or else what the user has picked stays so.
         let made: BTreeSet<EntityId> = (ed.doc.iter())
             .filter(|(id, e)| !was.contains(id) && !e.kind.is_point())

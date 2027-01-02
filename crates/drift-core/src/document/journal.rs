@@ -562,6 +562,33 @@ impl Transaction {
         })
     }
 
+    /// Whether it changed anything that neither [`touched`](Self::touched) nor
+    /// [`touches_settings`](Self::touches_settings) tells of: rooms, offsets, sweeps, options,
+    /// underlays, how an annotation is shown… (Not what only goes with something told of: a
+    /// run of curves, an array's kinds, a pattern or a font brought in.)
+    pub fn touches_other(&self) -> bool {
+        self.changes.iter().any(|(key, ..)| {
+            matches!(
+                key,
+                Key::Variant(_)
+                    | Key::Measurement(_)
+                    | Key::ShownWhen(_)
+                    | Key::Shown(_)
+                    | Key::OnlyIn(_)
+                    | Key::Style(_)
+                    | Key::Room(_)
+                    | Key::Keynote(_)
+                    | Key::Model(_)
+                    | Key::Underlay(_)
+                    | Key::PropertyDim(_)
+                    | Key::Offset(_)
+                    | Key::Sweep(_)
+                    | Key::LinkedView(_)
+                    | Key::Link(_)
+            )
+        })
+    }
+
     /// Whether it says which layer is current.
     pub fn sets_current_layer(&self) -> bool {
         (self.changes.iter()).any(|(key, ..)| *key == Key::CurrentLayer)

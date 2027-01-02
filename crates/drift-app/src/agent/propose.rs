@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use drift_core::{
     Bounds, DVec2, Document, EntityId, InstanceId, LayerId, Shape, StepThing, TextId, Transaction,
 };
+use drift_edit::editor::Editor;
 use serde_json::{Value, json};
 
 use super::{Live, Session, ToolOutput, files::ToWrite};
 
 /// What a proposal is tried on, and with.
 pub(crate) struct Trying<'a> {
-    pub doc: &'a Document,
-    pub prefs: &'a drift_edit::editor::EditPrefs,
+    pub live: &'a Editor,
     pub path: Option<std::path::PathBuf>,
     pub root: Option<std::path::PathBuf>,
     pub ctx: eframe::egui::Context,
@@ -24,11 +24,12 @@ pub(crate) struct Trying<'a> {
 
 /// What the calls would do.
 pub(crate) struct Tried {
-    /// The drawing with it done, and that as the one undo step it is.
-    pub doc: Document,
+    /// The copy with it done, and that as the one undo step it is.
+    pub editor: Editor,
     pub step: Transaction,
-    /// The files it writes.
+    /// The files it writes, and that in words, for the user to see.
     pub files: Vec<ToWrite>,
+    pub writes: Vec<String>,
     /// The batch's answer: what each call would return.
     pub results: Value,
     /// A picture of the drawing with it done, if asked for.
@@ -41,6 +42,8 @@ pub(crate) struct Tried {
     pub counts: [BTreeMap<&'static str, usize>; 3],
     /// Settings of the whole drawing change.
     pub settings: bool,
+    /// Something changes that isn't among the [`counts`](Self::counts).
+    pub other: bool,
     /// Some of it can't be seen in [`new`](Self::new) and [`gone`](Self::gone).
     pub unseen: bool,
 }
@@ -48,8 +51,7 @@ pub(crate) struct Tried {
 /// Run `calls` on a copy of the drawing, as one batch. Nothing is written to files.
 pub(crate) fn try_calls(on: Trying<'_>, calls: &Value, picture: bool) -> Result<Tried, String> {
     let mut s = Session::new();
-    s.editor.doc = on.doc.clone();
-    s.editor.prefs = on.prefs.clone();
+    s.editor.try_on(on.live);
     s.path = on.path;
     if let Some(root) = on.root {
         s = s.with_root(root);
@@ -58,11 +60,10 @@ pub(crate) fn try_calls(on: Trying<'_>, calls: &Value, picture: bool) -> Result<
     // (As in the window: a script may take what is picked there.)
     s.live = Some(Live::default());
     s.trying = true;
-    s.editor.sync();
     s.editor.selection = on.picks.0.clone();
     s.editor.selected_instances = on.picks.1.clone();
     // (Where the texts are now, for those that go.)
-    let texts: BTreeMap<TextId, Bounds> = (on.doc.texts())
+    let texts: BTreeMap<TextId, Bounds> = (on.live.doc.texts())
         .filter_map(|(id, _)| Some((id, s.editor.text_outline(id)?.bounds)))
         .collect();
     let before = s.editor.history.recorded();
@@ -82,23 +83,27 @@ pub(crate) fn try_calls(on: Trying<'_>, calls: &Value, picture: bool) -> Result<
             "these calls change nothing in the drawing: there is nothing to propose".into(),
         );
     };
-    let (new, gone, moved) = differing(on.doc, &s, &texts);
+    let (new, gone, moved) = differing(&on.live.doc, &s, &texts);
     let (counts, unseen) = counted(&s, &step, &moved);
-    let settings = step.touches_settings();
+    let (settings, other) = (step.touches_settings(), step.touches_other());
+    // (Said once: a file's folder can be slow to ask.)
+    let writes = files.iter().map(ToWrite::said).collect();
     let picture = picture
         .then(|| s.call("render", &json!({})).image)
         .flatten();
     Ok(Tried {
-        doc: s.editor.doc,
+        editor: s.editor,
         step,
         files,
+        writes,
         results: out.json["results"].clone(),
         picture,
         new,
         gone,
         counts,
         settings,
-        unseen: unseen || settings,
+        other,
+        unseen: unseen || settings || other,
     })
 }
 
@@ -139,7 +144,10 @@ fn counted(
         }
         unseen |= match thing {
             _ if point => true,
-            StepThing::Entity(id) => before && after && !moved.contains(&id),
+            StepThing::Entity(id) => {
+                let hidden = after && !s.editor.doc.is_visible(id);
+                hidden || (before && after && !moved.contains(&id))
+            }
             StepThing::Wall(_) | StepThing::Opening(_) | StepThing::Array(_) => false,
             StepThing::Copy(_) | StepThing::Text(_) | StepThing::Block(_) => false,
             _ => true,

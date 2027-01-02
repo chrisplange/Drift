@@ -1372,7 +1372,7 @@ fn what_is_accepted_is_what_was_shown() {
     let args = json!({ "calls": [circle_call()], "note": "A disc" });
     let out = call(&mut h, &mut c, "propose", args);
     assert!(!out.is_error, "{}", out.json);
-    let shown = tried(&h).doc.clone();
+    let shown = tried(&h).editor.doc.clone();
     {
         let app = h.state_mut();
         app.set_tool(crate::ToolKind::Line);
@@ -1475,7 +1475,10 @@ fn a_proposal_says_and_shows_what_it_does() {
         file.display()
     );
     let said = propose(&mut h, "run_script", json!({ "script": script }));
-    assert!(said.contains("Writes B.drift\""), "{said}");
+    assert!(
+        said.contains("Writes B.drift in ") && !said.contains("in place"),
+        "{said}"
+    );
     std::fs::write(&file, b"mine").unwrap();
     let said = propose(&mut h, "run_script", json!({ "script": script }));
     assert!(said.contains("in place of the file there"), "{said}");
@@ -1491,6 +1494,7 @@ fn a_proposal_says_and_shows_what_it_does() {
         "transform",
         json!({ "op": "move", "ids": ids, "by": [0, 50] }),
     );
+    assert!(tried(&h).unseen);
     assert!(tried(&h).new.is_empty() && tried(&h).gone.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1533,5 +1537,139 @@ fn a_proposal_for_a_closed_drawing_gets_an_answer() {
     assert!(answer.contains("closed"), "{}", out.json);
     let out = call(&mut h, &mut c, "analyze", json!({}));
     assert!(out.json.get("proposal_answer").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Proposed and accepted, a change comes out as made directly, rooms and fills that follow the
+/// curves round them too; and so does the next edit.
+#[test]
+fn an_accepted_proposal_is_as_the_change_made_directly() {
+    let corners = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+    let set_up = |h: &mut Harness<'static, DriftApp>, kind: &str| -> Vec<String> {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let at = corners.map(|[x, y]| ed.doc.add_point(DVec2::new(x.into(), y.into())));
+        let lines: Vec<_> = (0..4)
+            .map(|k| ed.doc.add_line(at[k], at[(k + 1) % 4]).unwrap())
+            .collect();
+        ed.commit("Square");
+        match kind {
+            "room" => {
+                ed.doc.begin();
+                ed.doc.add_room(drift_core::Room {
+                    name: "Hall".into(),
+                    number: String::new(),
+                    at: DVec2::new(500.0, 500.0),
+                    lines: true,
+                });
+                ed.commit("Room");
+            }
+            _ => {}
+        }
+        h.run_steps(3);
+        lines.iter().map(ToString::to_string).collect()
+    };
+    for (kind, tool) in [
+        ("room", "move"),
+        ("fill", "move"),
+        ("fill", "across"),
+        ("room", "delete"),
+    ] {
+        let saved = [false, true].map(|proposed| {
+            let (mut h, mut c, dir) = linked(&format!("same-{kind}-{tool}-{proposed}"))?;
+            let ids = set_up(&mut h, kind);
+            if kind == "fill" {
+                let out = call(&mut h, &mut c, "add_fill", json!({ "at": [500, 500] }));
+                assert!(!out.is_error, "{}", out.json);
+            }
+            let one = match tool {
+                "move" => json!({ "tool": "transform",
+                    "args": { "op": "move", "ids": ids, "by": [5000, 0] } }),
+                "across" => json!({ "tool": "add_geometry", "args": { "items": [
+                    { "type": "line", "from": [500, -100], "to": [500, 1100] }] } }),
+                _ => json!({ "tool": "delete", "args": { "ids": [ids[0]] } }),
+            };
+            let args = json!({ "calls": [one], "note": "So" });
+            let how = if proposed { "propose" } else { "batch" };
+            let args = if proposed {
+                args
+            } else {
+                json!({ "calls": args["calls"] })
+            };
+            let out = call(&mut h, &mut c, how, args);
+            assert!(!out.is_error, "{}", out.json);
+            if proposed {
+                accept(&mut h);
+            }
+            h.run_steps(3);
+            let text = |h: &Harness<'static, DriftApp>| {
+                drift_io::save(&h.state().drawing.editor.doc, &Default::default())
+            };
+            let first = text(&h);
+            user_line(&mut h, 20_000.0);
+            h.run_steps(3);
+            let next = text(&h);
+            let ed = &mut h.state_mut().drawing.editor;
+            assert!(ed.undo() && ed.undo());
+            let back = text(&h);
+            let _ = std::fs::remove_dir_all(&dir);
+            Some([first, next, back])
+        });
+        let [Some(direct), Some(proposed)] = saved else {
+            return;
+        };
+        for (k, when) in ["after it", "after the next edit", "undone"]
+            .iter()
+            .enumerate()
+        {
+            assert!(
+                direct[k] == proposed[k],
+                "{kind}, {tool}: not the same {when}"
+            );
+        }
+    }
+}
+
+/// What is written over is asked about; an open drawing's own file never is; and a write that
+/// fails says what was done.
+#[test]
+fn accepting_writes_only_what_it_may() {
+    let Some((mut h, mut c, dir)) = linked("propose-files") else {
+        return;
+    };
+    let propose = |h: &mut Harness<'static, DriftApp>,
+                   c: &mut LinkClient,
+                   files: &[&std::path::Path]| {
+        let mut script = String::from("circle k r 5 at 0,0\nblock B of k\n");
+        for f in files {
+            script.push_str(&format!("save B to \"{}\"\n", f.display()));
+        }
+        let args = json!({ "note": "So", "calls": [{ "tool": "run_script", "args": { "script": script } }] });
+        let out = call(h, c, "propose", args);
+        assert!(!out.is_error, "{}", out.json);
+    };
+    let steps = h.state().drawing.editor.history.recorded();
+    let plan = dir.join("plan.drift");
+    propose(&mut h, &mut c, &[&plan]);
+    std::fs::write(&plan, b"the drawing").unwrap();
+    h.state_mut().drawing.file.path = Some(plan.clone());
+    accept(&mut h);
+    assert!(
+        h.query_by_label_contains("a drawing that is open")
+            .is_some()
+    );
+    assert_eq!(std::fs::read(&plan).unwrap(), b"the drawing");
+    h.state_mut().drawing.file.path = None;
+    let (a, sub) = (dir.join("a.drift"), dir.join("sub"));
+    std::fs::create_dir(&sub).unwrap();
+    propose(&mut h, &mut c, &[&a, &sub.join("b.drift")]);
+    std::fs::remove_dir(&sub).unwrap();
+    accept(&mut h);
+    assert!(
+        h.query_by_label_contains("The drawing wasn't changed")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains("written before that").is_some() && a.exists());
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps);
     let _ = std::fs::remove_dir_all(&dir);
 }

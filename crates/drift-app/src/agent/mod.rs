@@ -51,6 +51,7 @@ use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 use drift_platform::version::Version;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use schema::check as check_args;
 pub use schema::{INSTRUCTIONS, ToolSpec, tools};
 
@@ -187,6 +188,7 @@ pub fn call_live(
 }
 
 /// Entities as `list_entities` gives them.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn describe(doc: &drift_core::Document, ids: &[drift_core::EntityId]) -> Value {
     let described = ids.iter().map(|id| inspect::describe_entity(doc, *id));
     Value::Array(described.collect())

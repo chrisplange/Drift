@@ -448,7 +448,7 @@ impl StepMark {
 }
 
 /// Something with an id of its own that a step touched (see [`Transaction::touched`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StepThing {
     Entity(EntityId),
     Constraint(ConstraintId),
@@ -458,6 +458,7 @@ pub enum StepThing {
     Fill(FillId),
     Text(TextId),
     Copy(InstanceId),
+    Array(ArrayId),
     Block(BlockId),
     Group(GroupId),
     Annotation(AnnotationId),
@@ -541,6 +542,7 @@ impl Transaction {
                 Key::Fill(id) => (StepThing::Fill(id), true),
                 Key::Text(id) => (StepThing::Text(id), true),
                 Key::Instance(id) => (StepThing::Copy(id), true),
+                Key::Array(id) => (StepThing::Array(id), true),
                 Key::Block(id) => (StepThing::Block(id), true),
                 Key::Group(id) => (StepThing::Group(id), true),
                 Key::Annotation(id) => (StepThing::Annotation(id), true),
@@ -560,6 +562,36 @@ impl Transaction {
         })
     }
 
+    /// What the walls, openings, offsets, arrays and sweeps it touched had generated, before
+    /// it and after: see [`Document::generated_things`], which has only what is there now.
+    pub fn generated(&self) -> HashSet<StepThing> {
+        let mut out = HashSet::new();
+        for (_, before, after) in &self.changes {
+            for record in [before, after].into_iter().flatten() {
+                match record {
+                    Record::Wall(w) => wall_made(w, &mut out),
+                    Record::Array(a) => array_made(a, &mut out),
+                    Record::Opening(o) => out.extend(o.made.entities().map(StepThing::Entity)),
+                    Record::Offset(o) => out.extend(o.made.entities().map(StepThing::Entity)),
+                    Record::Sweep(s) => out.extend(s.made.entities().map(StepThing::Entity)),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The points that the curves it changed or removed were on before it.
+    pub fn points_of_curves_before(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.changes
+            .iter()
+            .filter_map(|(_, before, _)| match before {
+                Some(Record::Entity(e)) if !e.kind.is_point() => Some(e.kind.points()),
+                _ => None,
+            })
+            .flatten()
+    }
+
     /// The entities it added or changed (not those it removed).
     pub fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.changes
@@ -571,7 +603,50 @@ impl Transaction {
     }
 }
 
+fn wall_made(w: &Wall, out: &mut HashSet<StepThing>) {
+    out.extend(w.made.entities().map(StepThing::Entity));
+    out.extend(w.made.fills.values().copied().map(StepThing::Fill));
+}
+
+fn array_made(a: &Array, out: &mut HashSet<StepThing>) {
+    out.extend(a.made.entities().map(StepThing::Entity));
+    out.extend(a.made.fills.values().copied().map(StepThing::Fill));
+    out.extend(a.made.blocks.values().copied().map(StepThing::Copy));
+}
+
 impl Document {
+    /// Everything walls, openings, offsets, arrays and sweeps generate: their
+    /// [entities](Self::generated_entities), walls' fills, and arrays' fills and block copies.
+    pub fn generated_things(&self) -> HashSet<StepThing> {
+        let mut out: HashSet<_> = (self.generated_entities().into_iter())
+            .map(StepThing::Entity)
+            .collect();
+        self.walls.values().for_each(|w| wall_made(w, &mut out));
+        self.arrays.values().for_each(|a| array_made(a, &mut out));
+        out
+    }
+
+    /// Whether `thing` is in the drawing.
+    pub fn has_thing(&self, thing: StepThing) -> bool {
+        match thing {
+            StepThing::Entity(id) => self.entities.contains_key(&id),
+            StepThing::Constraint(id) => self.constraints.contains_key(&id),
+            StepThing::Variable(id) => self.variables.contains_key(&id),
+            StepThing::Wall(id) => self.walls.contains_key(&id),
+            StepThing::Opening(id) => self.openings.contains_key(&id),
+            StepThing::Fill(id) => self.fills.contains_key(&id),
+            StepThing::Text(id) => self.texts.contains_key(&id),
+            StepThing::Copy(id) => self.instances.contains_key(&id),
+            StepThing::Array(id) => self.arrays.contains_key(&id),
+            StepThing::Block(id) => self.blocks.contains_key(&id),
+            StepThing::Group(id) => self.groups.contains_key(&id),
+            StepThing::Annotation(id) => self.annotations.contains_key(&id),
+            StepThing::Layer(id) => self.layers.contains_key(&id),
+            StepThing::Sheet(id) => self.sheets.contains_key(&id),
+            StepThing::View(id) => self.views.contains_key(&id),
+        }
+    }
+
     /// Start recording changes. Nested calls are ignored; the outer transaction wins.
     pub fn begin(&mut self) {
         if self.journal.is_none() {
@@ -1888,7 +1963,8 @@ impl History {
         self.undo.iter()
     }
 
-    /// Whether step `mark` left the undo stack for room, rather than by being undone.
+    /// Whether step `mark`, no longer on the undo stack, left it for room rather than by being
+    /// undone. (A step undone just before a later one was forgotten reads as forgotten too.)
     pub fn forgot(&self, mark: StepMark) -> bool {
         mark.id <= self.forgotten
     }

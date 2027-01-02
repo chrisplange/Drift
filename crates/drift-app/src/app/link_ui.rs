@@ -49,6 +49,14 @@ pub(crate) struct Link {
 /// where they are).
 const ASSIST_IDS: usize = 200;
 
+impl Link {
+    /// How many drawings assistants are known to know, for the tests.
+    #[cfg(test)]
+    pub(crate) fn known(&self) -> usize {
+        self.seen.len()
+    }
+}
+
 fn refusal(error: String) -> ToolOutput {
     ToolOutput {
         json: json!({ "error": error }),
@@ -98,6 +106,14 @@ impl DriftApp {
             if let Some(server) = &mut self.link.server {
                 server.touch(&self.drawing.file.name);
             }
+        }
+        // Once the user has picked anything else, no picks are an assistant's (not those same
+        // ones picked again either).
+        if let Some((on, picks)) = &self.link.picked
+            && *on == self.drawing.id
+            && !self.picks_are(picks)
+        {
+            self.link.picked = None;
         }
         // Calls wait while the user is in the middle of an edit.
         while !self.tool.is_busy() && !self.drawing.editor.doc.in_transaction() {
@@ -208,9 +224,10 @@ impl DriftApp {
         let switched = (self.link.on.insert(job.client, front)).is_some_and(|on| on != front);
         // What the user did since its last call here.
         let here = (job.client, front);
+        self.forget_gone();
         let history = &self.drawing.editor.history;
         let seen = (self.link.seen.entry(here)).or_insert_with(|| Seen::new(history));
-        let edited = seen.catch_up(history);
+        seen.catch_up(history);
         // (Asking what the user is doing is how to learn of a switch: it is answered.)
         if job.tool == user_context::TOOL {
             let mut out = match agent::check_args(&job.tool, &job.args) {
@@ -331,9 +348,8 @@ impl DriftApp {
             if let Some(seen) = self.link.seen.get_mut(&here) {
                 seen.settle(history);
             }
-            let left = self.picks();
-            if left != picks {
-                self.link.picked = Some((id, left));
+            if !self.picks_are(&picks) {
+                self.link.picked = Some((id, self.picks()));
             }
         } else {
             let other = self.link.seen.entry((job.client, id));
@@ -344,14 +360,15 @@ impl DriftApp {
         {
             self.set_status(format!("Assistant: {e}"), false, now);
         }
+        let news = (self.link.seen.get_mut(&(job.client, id))).is_some_and(Seen::hint);
         if let Some(o) = out.json.as_object_mut() {
             o.insert("drawing".into(), json!(self.drawing.file.name));
-            if edited && id == front {
+            if news {
                 o.insert(
                     "user_edits".into(),
                     json!(
-                        "the drawing was changed in Drift, not by you, between your last call \
-                         and this one: user_context says what was done or undone"
+                        "the drawing was changed in Drift, not by you, since you last \
+                         looked: user_context says what was done or undone"
                     ),
                 );
             }
@@ -359,6 +376,21 @@ impl DriftApp {
         self.give_assist(&mut out);
         job.reply(out);
         ctx.request_repaint();
+    }
+
+    /// Forget what assistants that have gone knew, and what any knew of drawings since closed.
+    fn forget_gone(&mut self) {
+        let open: Vec<u64> = (0..self.drawing_count())
+            .filter_map(|i| Some(self.tab(i)?.id))
+            .collect();
+        let Some(server) = &self.link.server else {
+            return;
+        };
+        (self.link.seen)
+            .retain(|(client, id), _| open.contains(id) && server.is_connected(*client));
+        self.link
+            .on
+            .retain(|client, _| server.is_connected(*client));
     }
 
     /// What the user asked help with on this drawing (AI Assist) goes with the first answer.

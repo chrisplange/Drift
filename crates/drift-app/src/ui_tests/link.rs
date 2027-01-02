@@ -836,7 +836,7 @@ fn an_assistant_is_told_once_what_the_user_changed() {
     assert_eq!(
         told["undone"],
         json!([
-            { "step": "add geometry", "by": "an assistant" },
+            { "step": "add geometry", "by": "you" },
             { "step": "Line", "by": "the user" },
             { "step": "Move", "by": "the user" },
         ])
@@ -846,6 +846,12 @@ fn an_assistant_is_told_once_what_the_user_changed() {
     h.state_mut().show_settings = true;
     assert!(call(&mut h, &mut c, "new_drawing", json!({})).is_error);
     h.state_mut().show_settings = false;
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert!(
+        out.json["user_edits"].is_string(),
+        "the hint waits: {}",
+        out.json
+    );
     let told = changes(&mut h, &mut c);
     assert_eq!(told["steps"], json!([{ "step": "Line", "by": "the user" }]));
     // Made and undone before it asked: it never was.
@@ -871,7 +877,7 @@ fn each_assistant_and_drawing_has_its_own_changes() {
     assert_eq!(steps(context(&mut h, &mut one)), json!([user]));
     assert_eq!(
         steps(context(&mut h, &mut two)),
-        json!([{ "step": "add geometry", "by": "an assistant" }, user])
+        json!([{ "step": "add geometry", "by": "another assistant" }, user])
     );
     // Another drawing: asking is answered at once, says so, and has no news of its own.
     user_new(&mut h);
@@ -884,6 +890,153 @@ fn each_assistant_and_drawing_has_its_own_changes() {
     h.key_press_modifiers(EguiModifiers::CTRL, Key::Tab);
     h.run_steps(2);
     user_line(&mut h, 300.0);
+    // (Refused for the switch, the hint comes with the next answer.)
+    assert_told(
+        &call(&mut h, &mut one, "analyze", json!({})),
+        crate::UNTITLED,
+    );
+    let out = call(&mut h, &mut one, "analyze", json!({}));
+    assert!(out.json["user_edits"].is_string(), "{}", out.json);
     assert_eq!(steps(context(&mut h, &mut one)), json!([user]));
+    // What is known of a closed drawing, or to an assistant that has gone, is let go.
+    drop(two);
+    for _ in 0..100 {
+        if h.state().link.server.as_ref().unwrap().connected() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    context(&mut h, &mut one);
+    assert_eq!(h.state().link.known(), 2, "one assistant, two drawings");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Walls are told of without the faces and fills they make, when deleted too.
+#[test]
+fn what_walls_make_isnt_told_as_the_users() {
+    let Some((mut h, mut c, dir)) = linked("context-walls") else {
+        return;
+    };
+    let out = call(
+        &mut h,
+        &mut c,
+        "add_walls",
+        json!({ "walls": [{ "points": [[0, 0], [4000, 0], [4000, 3000]], "thickness": 200 }] }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    context(&mut h, &mut c);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let wall = ed.doc.walls().next().unwrap().0;
+        assert_eq!(ed.selected_walls(), [wall].into(), "left picked");
+        ed.delete_selection();
+        assert!(ed.doc.is_empty(), "the wall and all of it is gone");
+    }
+    let now = context(&mut h, &mut c);
+    let deleted = &now["changes"]["deleted"];
+    assert_eq!(deleted["walls"].as_array().map(Vec::len), Some(1), "{now}");
+    assert!(deleted.get("fills").is_none(), "{now}");
+    let centre = deleted["curves"].as_array().map_or(0, Vec::len);
+    assert!(centre <= 2, "only its centreline, if anything: {now}");
+    // And undone, it is back, and no more.
+    assert!(h.state_mut().drawing.editor.undo());
+    let now = context(&mut h, &mut c);
+    assert_eq!(now["changes"]["undone"].as_array().map(Vec::len), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What was picked or changed and has gone since isn't given; areas and lone points are.
+#[test]
+fn an_assistant_is_given_only_what_is_there() {
+    let Some((mut h, mut c, dir)) = linked("context-gone") else {
+        return;
+    };
+    context(&mut h, &mut c);
+    let line = user_line(&mut h, 0.0);
+    let point = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let point = ed.doc.add_point(DVec2::new(5.0, 900.0));
+        ed.commit("Point");
+        point
+    };
+    let out = call(
+        &mut h,
+        &mut c,
+        "delete",
+        json!({ "ids": [line.to_string()] }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let now = context(&mut h, &mut c);
+    assert_eq!(
+        now["changes"]["added"],
+        json!({ "points": [point.to_string()] }),
+        "{now}"
+    );
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection.clear();
+        ed.selected_region = Some(DVec2::new(10.0, 20.0));
+        ed.selected_texts = [drift_core::TextId(999)].into();
+        ed.doc.begin();
+        ed.doc.delete([point]);
+        ed.commit("Delete");
+    }
+    let now = context(&mut h, &mut c);
+    assert_eq!(
+        now["changes"]["deleted"],
+        json!({ "points": [point.to_string()] })
+    );
+    assert!(now["selection"].get("texts").is_none(), "{now}");
+    if h.state().drawing.editor.selected_region.is_some() {
+        assert_eq!(now["selection"]["area"]["at"], json!([10.0, 20.0]));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Picks an assistant left are the user's once they pick anything else, even if they come
+/// back to the same.
+#[test]
+fn picks_become_the_users_when_they_pick() {
+    let Some((mut h, mut c, dir)) = linked("context-picks") else {
+        return;
+    };
+    call(&mut h, &mut c, "add_geometry", circle());
+    let note = |now: &serde_json::Value| now["selection"]["note"].is_string();
+    assert!(note(&context(&mut h, &mut c)));
+    let left = std::mem::take(&mut h.state_mut().drawing.editor.selection);
+    h.run_steps(2);
+    h.state_mut().drawing.editor.selection = left;
+    h.run_steps(2);
+    let now = context(&mut h, &mut c);
+    assert!(
+        !note(&now) && now["selection"]["curves"].is_array(),
+        "{now}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A long list is its first ids and how many there are.
+#[test]
+fn a_long_list_of_changes_is_cut_short() {
+    let Some((mut h, mut c, dir)) = linked("context-big") else {
+        return;
+    };
+    context(&mut h, &mut c);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        for k in 0..300 {
+            let y = f64::from(k) * 10.0;
+            let a = ed.doc.add_point(DVec2::new(0.0, y));
+            let b = ed.doc.add_point(DVec2::new(100.0, y));
+            ed.doc.add_line(a, b).unwrap();
+        }
+        ed.commit("Import");
+    }
+    let now = context(&mut h, &mut c);
+    let curves = &now["changes"]["added"]["curves"];
+    assert_eq!(curves["count"], 300, "{curves}");
+    assert_eq!(curves["first"].as_array().map(Vec::len), Some(200));
     let _ = std::fs::remove_dir_all(&dir);
 }

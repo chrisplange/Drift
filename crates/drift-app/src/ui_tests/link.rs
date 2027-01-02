@@ -1553,18 +1553,15 @@ fn an_accepted_proposal_is_as_the_change_made_directly() {
             .map(|k| ed.doc.add_line(at[k], at[(k + 1) % 4]).unwrap())
             .collect();
         ed.commit("Square");
-        match kind {
-            "room" => {
-                ed.doc.begin();
-                ed.doc.add_room(drift_core::Room {
-                    name: "Hall".into(),
-                    number: String::new(),
-                    at: DVec2::new(500.0, 500.0),
-                    lines: true,
-                });
-                ed.commit("Room");
-            }
-            _ => {}
+        if kind == "room" {
+            ed.doc.begin();
+            ed.doc.add_room(drift_core::Room {
+                name: "Hall".into(),
+                number: String::new(),
+                at: DVec2::new(500.0, 500.0),
+                lines: true,
+            });
+            ed.commit("Room");
         }
         h.run_steps(3);
         lines.iter().map(ToString::to_string).collect()

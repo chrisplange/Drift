@@ -25,6 +25,8 @@ screen and what they changed: first thing when they say \"this\", \"these\" or \
 draw next takes the place of their selection), and when an answer carries `user_edits`, which means \
 they, or another assistant, made or undid something since you last looked.
 
+To show the user a change before it is made, use propose.
+
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \
 blocks b1, block copies i5, groups g2.
@@ -1100,6 +1102,21 @@ delete {sheet, ids}.",
                     "calls": { "type": "array", "items": { "type": "object", "properties": {
                         "tool": { "type": "string" }, "args": { "type": "object" }
                     }, "required": ["tool"] } }
+                }),
+                &["calls"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "propose",
+            description: "Offer the user a change instead of making it: Drift shows what the calls would do over the drawing in the open window (new and moved things in colour, what goes dashed in red) with Accept and Reject, and changes nothing until they accept. `calls` is what `batch` takes, `note` says what it is in a few words (the user reads it, and it names the undo step). Use it when the user asks to see something first, when a change is large or you aren't sure it is what they mean, and always when Drift refuses a direct change because the user wants proposals. The answer says what it would do; an error means nothing was shown. Then tell the user and end your turn: your first call after they answer carries `proposal_answer`, accepted (with the calls' results, whose ids are the ones to use) or rejected. A new proposal takes the place of yours that is waiting; an empty `calls` withdraws it. No exports in it.",
+            schema: object(
+                json!({
+                    "calls": { "type": "array", "items": { "type": "object", "properties": {
+                        "tool": { "type": "string" }, "args": { "type": "object" }
+                    }, "required": ["tool"] } },
+                    "note": { "type": "string", "description": "What the change is, such as \"Move the door to the middle of the wall\"" },
+                    "render": { "type": "boolean", "description": "Attach a picture of the drawing as it would be (default false)" }
                 }),
                 &["calls"],
             ),

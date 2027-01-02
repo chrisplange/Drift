@@ -422,6 +422,8 @@ impl DriftApp {
         self.simplify_review_window(ctx);
         self.outline_review_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.proposal_window(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.model_notice(ctx);

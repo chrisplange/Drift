@@ -1100,3 +1100,235 @@ fn an_assistants_script_takes_the_users_picks() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Proposals (#1068).
+
+/// What a proposal must leave as it was: the document's revision, steps, picks and curves.
+fn state(
+    h: &Harness<'static, DriftApp>,
+) -> (
+    u64,
+    u64,
+    std::collections::BTreeSet<drift_core::EntityId>,
+    usize,
+) {
+    let ed = &h.state().drawing.editor;
+    let (doc, history) = (&ed.doc, &ed.history);
+    (
+        doc.revision(),
+        history.recorded(),
+        ed.selection.clone(),
+        doc.len(),
+    )
+}
+
+fn circle_call() -> serde_json::Value {
+    json!({ "tool": "add_geometry", "args": circle() })
+}
+
+#[test]
+fn a_proposal_changes_nothing_until_it_is_accepted() {
+    let Some((mut h, mut c, dir)) = linked("propose") else {
+        return;
+    };
+    let line = user_line(&mut h, 0.0);
+    h.state_mut().drawing.editor.selection = [line].into();
+    h.run_steps(2);
+    context(&mut h, &mut c);
+    let was = state(&h);
+    let file = dir.join("never.drift");
+    let calls = json!([
+        circle_call(),
+        { "tool": "delete", "args": { "ids": [line.to_string()] } },
+        { "tool": "run_script", "args": { "script":
+            format!("circle k r 5 at 0,0\nblock B of k\nsave B to \"{}\"", file.display()) } },
+    ]);
+    let out = call(
+        &mut h,
+        &mut c,
+        "propose",
+        json!({ "calls": calls, "note": "Swap the line for a circle", "render": true }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    assert!(out.image.is_some());
+    let would = out.json["would"].to_string();
+    assert!(
+        would.contains("Adds") && would.contains("Deletes 1 curve"),
+        "{would}"
+    );
+    assert_eq!(state(&h), was);
+    assert!(!file.exists());
+    h.run_steps(2);
+    assert!(h.query_by_label("Swap the line for a circle").is_some());
+    save_png("drift_ui_proposal.png", &mut h);
+    assert_eq!(
+        context(&mut h, &mut c)["proposal_waiting"],
+        "Swap the line for a circle"
+    );
+    // Accepted: one step, with its words, which the assistant is told of once, as its own.
+    h.get_by_label("Accept").click();
+    h.run_steps(3);
+    assert!(h.state().drawing.proposal.is_none());
+    assert!(file.exists(), "what it saves is saved now");
+    {
+        let ed = &h.state().drawing.editor;
+        assert_eq!(ed.history.recorded(), was.1 + 1);
+        let label = ed.history.undo_label();
+        assert_eq!(label, Some("Assistant: Swap the line for a circle"));
+        assert!(!ed.doc.contains(line));
+    }
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    let told = &out.json["proposal_answer"][0];
+    assert_eq!(told["answer"], "accepted", "{}", out.json);
+    let made = told["results"][0]["result"].to_string();
+    assert!(made.contains("\"e"), "its ids: {made}");
+    assert!(out.json.get("user_edits").is_none(), "{}", out.json);
+    let now = context(&mut h, &mut c);
+    assert!(now.get("proposal_answer").is_none());
+    assert_eq!(now["changes"]["steps"], json!([]));
+    // One undo, and it is as it was.
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.contains(line));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_proposal_is_rejected_withdrawn_or_refused() {
+    let Some((mut h, mut c, dir)) = linked("propose-no") else {
+        return;
+    };
+    let was = state(&h);
+    let propose = |calls: serde_json::Value| json!({ "calls": calls, "note": "A disc" });
+    assert!(!call(&mut h, &mut c, "propose", propose(json!([circle_call()]))).is_error);
+    h.run_steps(2);
+    h.get_by_label("Reject").click();
+    h.run_steps(3);
+    assert!(h.state().drawing.proposal.is_none());
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert_eq!(out.json["proposal_answer"][0]["answer"], "rejected");
+    // Withdrawn by its assistant; held against another's.
+    assert!(!call(&mut h, &mut c, "propose", propose(json!([circle_call()]))).is_error);
+    let mut two = connect(&mut h, &dir);
+    let out = call(&mut h, &mut two, "propose", propose(json!([circle_call()])));
+    assert!(out.is_error && out.json.to_string().contains("another assistant"));
+    let out = call(&mut h, &mut c, "propose", json!({ "calls": [] }));
+    assert_eq!(out.json["withdrawn"], true);
+    // What doesn't work, does nothing, writes a file or says nothing isn't shown.
+    for (calls, words) in [
+        (
+            json!([{ "tool": "delete", "args": { "ids": ["e999"] } }]),
+            "e999",
+        ),
+        (json!([{ "tool": "analyze" }]), "change nothing"),
+        (
+            json!([circle_call(), { "tool": "export", "args": { "path": "a.svg" } }]),
+            "export",
+        ),
+        (
+            json!([circle_call(), { "tool": "propose", "args": { "calls": [] } }]),
+            "of its own",
+        ),
+    ] {
+        let out = call(&mut h, &mut c, "propose", propose(calls));
+        assert!(
+            out.is_error && out.json.to_string().contains(words),
+            "{}",
+            out.json
+        );
+    }
+    let out = call(
+        &mut h,
+        &mut c,
+        "propose",
+        json!({ "calls": [circle_call()] }),
+    );
+    assert!(out.is_error && out.json.to_string().contains("note"));
+    assert!(h.state().drawing.proposal.is_none());
+    assert_eq!(state(&h), was);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After an edit, what is shown is brought up to date before it can be accepted, and says so if
+/// it no longer fits. What the user did meanwhile is still told.
+#[test]
+fn a_proposal_follows_the_drawing_before_it_is_accepted() {
+    let Some((mut h, mut c, dir)) = linked("propose-edit") else {
+        return;
+    };
+    let line = user_line(&mut h, 0.0);
+    h.state_mut().drawing.editor.selection = [line].into();
+    context(&mut h, &mut c);
+    let args = json!({ "note": "Level it", "calls": [
+        { "tool": "run_script", "args": { "script": "horizontal selection" } }] });
+    assert!(!call(&mut h, &mut c, "propose", args).is_error);
+    // (The picks are those it was proposed with.)
+    h.state_mut().drawing.editor.selection.clear();
+    user_line(&mut h, 700.0);
+    assert!(h.query_by_label("Accept").is_none());
+    let steps = h.state().drawing.editor.history.recorded();
+    h.get_by_label("Update preview").click();
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps);
+    h.get_by_label("Accept").click();
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    let now = context(&mut h, &mut c);
+    assert_eq!(now["proposal_answer"][0]["answer"], "accepted");
+    assert_eq!(
+        now["changes"]["steps"],
+        json!([{ "step": "Line", "by": "the user" }])
+    );
+    // What it is about is gone.
+    let args = json!({ "note": "Delete it", "calls": [
+        { "tool": "delete", "args": { "ids": [line.to_string()] } }] });
+    assert!(!call(&mut h, &mut c, "propose", args).is_error);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection = [line].into();
+        ed.delete_selection();
+    }
+    h.run_steps(2);
+    h.get_by_label("Update preview").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Accept").is_none());
+    assert!(h.query_by_label_contains("doesn't fit").is_some());
+    h.get_by_label("Reject").click();
+    h.run_steps(2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_the_preference_on_assistants_only_propose() {
+    let Some((mut h, mut c, dir)) = linked("propose-only") else {
+        return;
+    };
+    h.state_mut().ai_proposes = true;
+    let was = state(&h);
+    for (tool, args) in [
+        ("add_geometry", circle()),
+        ("batch", json!({ "calls": [circle_call()] })),
+        ("run_script", json!({ "script": "point p at 0,0" })),
+        ("undo", json!({})),
+    ] {
+        let out = call(&mut h, &mut c, tool, args);
+        assert!(
+            out.is_error && out.json.to_string().contains("propose"),
+            "{}",
+            out.json
+        );
+    }
+    assert_eq!(state(&h), was);
+    let check = json!({ "script": "point p at 0,0", "check": true });
+    for (tool, args) in [("analyze", json!({})), ("run_script", check)] {
+        let out = call(&mut h, &mut c, tool, args);
+        assert!(!out.is_error, "{}", out.json);
+    }
+    let args = json!({ "calls": [circle_call()], "note": "A disc" });
+    assert!(!call(&mut h, &mut c, "propose", args).is_error);
+    h.run_steps(2);
+    h.get_by_label("Accept").click();
+    h.run_steps(3);
+    assert_eq!(circles(&h), [1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

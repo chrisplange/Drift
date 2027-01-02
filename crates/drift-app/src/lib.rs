@@ -368,6 +368,9 @@ struct Drawing {
     simplified_from: Option<SimplifiedFrom>,
     /// The Simplify review panel, while it is open (see `app::simplify_ui`).
     simplify_review: Option<app::simplify_ui::Review>,
+    /// What an assistant proposes to change, waiting for the user's answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    proposal: Option<app::proposal_ui::Proposal>,
     /// The Reduce to outline panel, while it is open (see `app::simplify_ui`).
     outline_review: Option<app::simplify_ui::OutlineReview>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
@@ -1185,6 +1188,8 @@ pub struct DriftApp {
     updates: app::update_ui::Updates,
     /// AI assistants may edit the open drawing through the live link (a preference).
     ai_link: bool,
+    /// They may only propose changes to it, for the user to accept (a preference).
+    ai_proposes: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
     /// The views at the drawing's marks are updated from Blender's model without asking (a
@@ -1448,6 +1453,7 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             ai_link: false,
+            ai_proposes: false,
             model_views: false,
             model_by_itself: false,
             #[cfg(not(target_arch = "wasm32"))]

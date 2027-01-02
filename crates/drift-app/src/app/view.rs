@@ -1701,6 +1701,8 @@ impl DriftApp {
             self.paint_hatch_handles(&painter, &map, &h, &colors);
         }
         self.paint_ghosts(&painter, &map);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.paint_proposal(&painter, &map);
         self.paint_check_markers(&painter, &map);
         let mut trim_handles: Vec<DVec2> = Vec::new();
         let shown_box = if self.pie.is_none() {

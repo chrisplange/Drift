@@ -77,6 +77,8 @@ pub(crate) mod pie_style;
 pub(crate) mod placement_ui;
 pub(crate) mod png_preview;
 pub(crate) mod pointer_wrap;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod proposal_ui;
 pub(crate) mod quick_bar;
 pub(crate) mod rail;
 pub(crate) mod recovery;

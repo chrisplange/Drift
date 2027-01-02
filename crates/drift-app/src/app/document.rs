@@ -314,6 +314,7 @@ impl DriftApp {
                 self.drawing.editor.prefs.temp_dims.openings == OpeningEnds::Jambs,
             ),
             ("ai", self.ai_link),
+            ("aipropose", self.ai_proposes),
             ("models", self.model_views),
             ("modelfollows", self.model_by_itself),
             ("chainpick", self.drawing.editor.prefs.pick_chains),
@@ -510,6 +511,7 @@ impl DriftApp {
                     }
                 }
                 "ai" => self.ai_link = on,
+                "aipropose" => self.ai_proposes = on,
                 "models" => self.model_views = on,
                 "modelfollows" => self.model_by_itself = on,
                 "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
@@ -803,6 +805,11 @@ impl DriftApp {
     /// The drawing in front is a new one nothing has been done to yet: the next drawing
     /// opened takes its place instead of a tab of its own.
     fn blank(&self) -> bool {
+        // (One an assistant proposes something for is in use.)
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.drawing.proposal.is_some() {
+            return false;
+        }
         self.drawing.file.path.is_none()
             && self.drawing.editor.doc.is_empty()
             && self.drawing.editor.history.recorded() == 0

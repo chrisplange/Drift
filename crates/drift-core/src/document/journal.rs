@@ -562,6 +562,61 @@ impl Transaction {
         })
     }
 
+    /// Whether it changed anything that neither [`touched`](Self::touched) nor
+    /// [`touches_settings`](Self::touches_settings) tells of: rooms, offsets, sweeps, options,
+    /// underlays, how an annotation is shown… (Not what only goes with something told of: a
+    /// run of curves, an array's kinds, a pattern or a font brought in.)
+    pub fn touches_other(&self) -> bool {
+        self.changes.iter().any(|(key, ..)| {
+            matches!(
+                key,
+                Key::Variant(_)
+                    | Key::Measurement(_)
+                    | Key::ShownWhen(_)
+                    | Key::Shown(_)
+                    | Key::OnlyIn(_)
+                    | Key::Style(_)
+                    | Key::Room(_)
+                    | Key::Keynote(_)
+                    | Key::Model(_)
+                    | Key::Underlay(_)
+                    | Key::PropertyDim(_)
+                    | Key::Offset(_)
+                    | Key::Sweep(_)
+                    | Key::LinkedView(_)
+                    | Key::Link(_)
+            )
+        })
+    }
+
+    /// Whether it says which layer is current.
+    pub fn sets_current_layer(&self) -> bool {
+        (self.changes.iter()).any(|(key, ..)| *key == Key::CurrentLayer)
+    }
+
+    /// Whether it changed settings of the whole drawing (its units, scale, rules, styles, title
+    /// block fields…), which [`touched`](Self::touched) leaves out.
+    pub fn touches_settings(&self) -> bool {
+        self.changes.iter().any(|(key, ..)| {
+            matches!(
+                key,
+                Key::Units
+                    | Key::Draft
+                    | Key::Rules
+                    | Key::CurrentLayer
+                    | Key::WallHeight
+                    | Key::Project
+                    | Key::Issues
+                    | Key::NamedStyles
+                    | Key::ViewTemplates
+                    | Key::Categories
+                    | Key::SheetMasters
+                    | Key::LegendWords
+                    | Key::Logo
+            )
+        })
+    }
+
     /// What the walls, openings, offsets, arrays and sweeps it touched had generated, before
     /// it and after: see [`Document::generated_things`], which has only what is there now.
     pub fn generated(&self) -> HashSet<StepThing> {

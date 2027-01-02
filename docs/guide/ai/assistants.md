@@ -129,6 +129,14 @@ What happens then:
   it; it isn't watching in between. What it draws next takes the place of your picks.
 - It can also see what you changed since it last asked: your steps, what they added, changed and
   deleted, and anything you undid, its own steps included.
+- It can propose a change instead of making it: ask it to show you first. What it would draw
+  shows over the drawing in green, what it would take away dashed in red, and a panel counts what it adds,
+  changes and deletes. Fills, dimensions, notes and settings are counted but not drawn there, and the
+  panel names any file it would write.
+  **Accept** makes it, as one undo step; **Reject** leaves the drawing as it was. Nothing is
+  changed before that. If you edit the drawing meanwhile, **Update preview** shows what the change
+  would do now. The assistant hears your answer with its next call, so tell it to go on. To have
+  it always ask, tick **Show me changes before they are made** under the AI link's preference.
 - The assistant works on the drawing in front. If you switch to another tab while it is
   working, its next call is refused and changes nothing: it is told which drawing is in front
   now, and carries on there only by calling again. (`user_context` only looks, so it is answered,
@@ -154,6 +162,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | Tools | For |
 |---|---|
 | `new_drawing`, `open_drawing`, `save_drawing`, `drawing_info` | Files and an overview: units, scale, layers, variables, how many notes there are and where, degrees of freedom. |
+| `propose` | Showing you a change over the open drawing, to accept or reject, instead of making it. |
 | `user_context` | Working live in Drift: what you have picked, what is on your screen, the tool in hand, and what you changed or undid since it last asked. |
 | `set_scale` | The scale dimensions and new text are sized for, such as `"1:50"` or `"1/4\" = 1'-0\""`. |
 | `list_entities`, `list_constraints`, `measure` | Reading the drawing: ids, coordinates, lengths, relations, dimensions, and where each block copy is. |

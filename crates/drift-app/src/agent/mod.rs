@@ -32,6 +32,8 @@ mod library;
 pub mod link;
 mod notes;
 mod plan_dims;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod propose;
 pub(crate) mod raster;
 mod regions;
 mod render;
@@ -89,6 +91,8 @@ pub struct Session {
     /// A script's arrays are copies of their own, as if each said `plain`: the solver's test
     /// drawings are of related copies, which is what they are there to try.
     pub(crate) plain_arrays: bool,
+    /// Trying an assistant's proposal on a copy of the drawing: no file is written.
+    trying: bool,
     /// While a batch runs: when its scripts with loops are given up.
     scripts_by: Option<web_time::Instant>,
     /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
@@ -165,6 +169,7 @@ pub fn call_live(
         to_write: None,
         plain_arrays: false,
         scripts_by: None,
+        trying: false,
         ghost: Vec::new(),
         marks: Vec::new(),
         tinted: false,
@@ -249,6 +254,7 @@ impl Session {
             to_write: None,
             plain_arrays: false,
             scripts_by: None,
+            trying: false,
             ghost: Vec::new(),
             marks: Vec::new(),
             tinted: false,
@@ -382,12 +388,13 @@ impl Session {
             "save_drawing" => files::save(self, a),
             "drawing_info" => inspect::info(self),
             // (A Drift window answers this itself: `app/user_context.rs`.)
-            "user_context" => Err(if self.live.is_some() {
-                "user_context is a call of its own: it can't go in a batch".into()
+            "user_context" | "propose" => Err(if self.live.is_some() {
+                format!("{name} is a call of its own: it can't go in a batch")
             } else {
-                "there is no user's window to ask about: this is the server's own drawing. \
-                 user_context works on a drawing open in Drift with its AI link on"
-                    .into()
+                format!(
+                    "there is no user's window here: this is the server's own drawing. {name} \
+                     works on a drawing open in Drift with its AI link on"
+                )
             }),
             "undo" => self.undo_redo(a, true),
             "redo" => self.undo_redo(a, false),
@@ -619,6 +626,10 @@ impl Session {
 
     /// Write the files held back.
     fn write_held(&mut self) -> Result<(), String> {
+        if self.trying {
+            // (Kept, to be written if the user accepts.)
+            return Ok(());
+        }
         for file in self.to_write.take().unwrap_or_default() {
             file.write()?;
         }
@@ -660,6 +671,11 @@ impl Session {
                 "`save_drawing` can't be used inside a batch or a script: save after it, once \
                  it has succeeded"
                     .into(),
+            );
+        }
+        if self.trying && tool == "export" {
+            return Err(
+                "an export can't be proposed: nothing is written until the user accepts".into(),
             );
         }
         let mut v = self.dispatch(tool, args, image)?;

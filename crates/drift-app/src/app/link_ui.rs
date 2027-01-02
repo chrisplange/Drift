@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::agent::{self, LiveChange, LiveDoc, ToolOutput, link::LinkServer};
+use crate::app::proposal_ui;
 use crate::app::user_context::{self, Picks, Seen};
 use crate::*;
 
@@ -39,6 +40,11 @@ pub(crate) struct Link {
     seen: BTreeMap<(u64, u64), Seen>,
     /// What an assistant's call last left picked, and in which drawing: not the user's picks.
     pub(crate) picked: Option<(u64, Picks)>,
+    /// The user's answers to what assistants proposed, by connection, for each one's next reply.
+    answers: BTreeMap<u64, Vec<Value>>,
+    /// Proposals waiting for the user's answer: whose each is, its number, what it is and of
+    /// which drawing.
+    waiting: Vec<(u64, u64, String, String)>,
     /// What the user asked an assistant's help with (AI Assist), and the drawing
     /// ([`Drawing::id`]) it is about: given to the assistant with the answer to its next
     /// call on that drawing, once.
@@ -49,7 +55,28 @@ pub(crate) struct Link {
 /// where they are).
 const ASSIST_IDS: usize = 200;
 
+/// Whether a call changes the drawing in front (not a file, a tab, or nothing at all).
+fn changes_drawing(job: &agent::link::Job) -> bool {
+    let only_tries = job.tool == "run_script" && job.args["check"] == json!(true);
+    let elsewhere = ["new_drawing", "open_drawing", "save_drawing", "export"];
+    !only_tries
+        && !elsewhere.contains(&job.tool.as_str())
+        && !agent::tools()
+            .iter()
+            .any(|t| t.name == job.tool && t.read_only)
+}
+
 impl Link {
+    pub(crate) fn await_answer(&mut self, client: u64, serial: u64, note: &str, drawing: &str) {
+        let (note, drawing) = (note.to_owned(), drawing.to_owned());
+        self.waiting.push((client, serial, note, drawing));
+    }
+
+    /// Proposal `serial` waits no more.
+    pub(crate) fn answered(&mut self, serial: u64) {
+        self.waiting.retain(|(_, s, ..)| *s != serial);
+    }
+
     /// How many drawings assistants are known to know, for the tests.
     #[cfg(test)]
     pub(crate) fn known(&self) -> usize {
@@ -74,6 +101,7 @@ impl DriftApp {
             self.link.failed = None;
             self.link.on.clear();
             self.link.seen.clear();
+            self.link.answers.clear();
             self.link.picked = None;
             return;
         }
@@ -225,6 +253,7 @@ impl DriftApp {
         // What the user did since its last call here.
         let here = (job.client, front);
         self.forget_gone();
+        self.miss_proposals();
         let history = &self.drawing.editor.history;
         let seen = (self.link.seen.entry(here)).or_insert_with(|| Seen::new(history));
         seen.catch_up(history);
@@ -246,7 +275,11 @@ impl DriftApp {
                      one don't apply here"
                 );
             }
+            if let Some(p) = &self.drawing.proposal {
+                out.json["proposal_waiting"] = json!(p.note);
+            }
             self.give_assist(&mut out);
+            self.give_answers(job.client, &mut out);
             job.reply(out);
             return;
         }
@@ -273,11 +306,63 @@ impl DriftApp {
             ));
             return;
         }
+        let mut out = if job.tool == proposal_ui::TOOL {
+            match agent::check_args(&job.tool, &job.args) {
+                Ok(()) => self.propose(ctx, job.client, &job.args, job.root.clone()),
+                Err(e) => refusal(e),
+            }
+        } else if self.ai_proposes && changes_drawing(&job) {
+            refusal(format!(
+                "the user wants to see changes to the drawing before they are made, so `{}` was \
+                 not run and nothing was changed: put the same call in `propose`",
+                job.tool
+            ))
+        } else {
+            self.link_change(
+                ctx,
+                job.client,
+                &job.tool,
+                &job.args,
+                job.root.as_deref(),
+                now,
+            )
+        };
+        let news = (self.link.seen.get_mut(&(job.client, self.drawing.id))).is_some_and(Seen::hint);
+        if let Some(o) = out.json.as_object_mut() {
+            o.insert("drawing".into(), json!(self.drawing.file.name));
+            if news {
+                o.insert(
+                    "user_edits".into(),
+                    json!(
+                        "the drawing was changed in Drift, not by you, since you last \
+                         looked: user_context says what was done or undone"
+                    ),
+                );
+            }
+        }
+        self.give_assist(&mut out);
+        self.give_answers(job.client, &mut out);
+        job.reply(out);
+        ctx.request_repaint();
+    }
+
+    /// Run an assistant's call on the drawing in front, with what the window does of it: the
+    /// drawing it opened or saved, and what it made picked. What it did is that assistant's.
+    pub(crate) fn link_change(
+        &mut self,
+        ctx: &egui::Context,
+        client: u64,
+        tool: &str,
+        args: &Value,
+        root: Option<&Path>,
+        now: f64,
+    ) -> ToolOutput {
+        let front = self.drawing.id;
+        let here = (client, front);
         let before: std::collections::BTreeSet<_> =
             self.drawing.editor.doc.iter().map(|(id, _)| id).collect();
         let picks = self.picks();
-        let root = job.root.as_deref();
-        let (mut out, change) = self.call_front(ctx, &job.tool, &job.args, root);
+        let (mut out, change) = self.call_front(ctx, tool, args, root);
         match change {
             Some(LiveChange::Opened {
                 doc,
@@ -308,7 +393,7 @@ impl DriftApp {
                     self.drawing.file.version = version;
                 }
                 // The assistant's own switch, which it needn't be told of.
-                self.link.on.insert(job.client, self.drawing.id);
+                self.link.on.insert(client, self.drawing.id);
             }
             Some(LiveChange::Saved {
                 path,
@@ -352,7 +437,7 @@ impl DriftApp {
                 self.link.picked = Some((id, self.picks()));
             }
         } else {
-            let other = self.link.seen.entry((job.client, id));
+            let other = self.link.seen.entry((client, id));
             other.or_insert_with(|| Seen::new(history));
         }
         if out.is_error
@@ -360,22 +445,57 @@ impl DriftApp {
         {
             self.set_status(format!("Assistant: {e}"), false, now);
         }
-        let news = (self.link.seen.get_mut(&(job.client, id))).is_some_and(Seen::hint);
-        if let Some(o) = out.json.as_object_mut() {
-            o.insert("drawing".into(), json!(self.drawing.file.name));
-            if news {
-                o.insert(
-                    "user_edits".into(),
-                    json!(
-                        "the drawing was changed in Drift, not by you, since you last \
-                         looked: user_context says what was done or undone"
-                    ),
-                );
-            }
+        out
+    }
+
+    /// What is in an assistant's drawing now is as it knows it, its own doing.
+    pub(crate) fn settle_assistant(&mut self, client: u64) {
+        let history = &self.drawing.editor.history;
+        if let Some(seen) = self.link.seen.get_mut(&(client, self.drawing.id)) {
+            seen.settle(history);
         }
-        self.give_assist(&mut out);
-        job.reply(out);
-        ctx.request_repaint();
+    }
+
+    /// Before a change of an assistant's that the user lets through: what they did meanwhile is
+    /// still news to it.
+    pub(crate) fn catch_up_assistant(&mut self, client: u64) {
+        let history = &self.drawing.editor.history;
+        if let Some(seen) = self.link.seen.get_mut(&(client, self.drawing.id)) {
+            seen.catch_up(history);
+        }
+    }
+
+    /// Keep the user's answer to what `client` proposed for its next reply.
+    pub(crate) fn tell_answer(&mut self, client: u64, mut answer: Value) {
+        answer["drawing"] = json!(self.drawing.file.name);
+        self.link.answers.entry(client).or_default().push(answer);
+    }
+
+    fn give_answers(&mut self, client: u64, out: &mut ToolOutput) {
+        if let Some(o) = out.json.as_object_mut()
+            && let Some(answers) = self.link.answers.remove(&client)
+        {
+            o.insert("proposal_answer".into(), json!(answers));
+        }
+    }
+
+    /// A proposal whose drawing was closed, or replaced by another, gets that for an answer.
+    fn miss_proposals(&mut self) {
+        let there: Vec<u64> = (0..self.drawing_count())
+            .filter_map(|i| Some(self.tab(i)?.proposal.as_ref()?.serial))
+            .collect();
+        let (wait, gone) = std::mem::take(&mut self.link.waiting)
+            .into_iter()
+            .partition(|(_, serial, ..)| there.contains(serial));
+        self.link.waiting = wait;
+        for (client, _, note, drawing) in gone {
+            let answer = json!({
+                "answer": "none: the user closed the drawing it was for",
+                "note": note,
+                "drawing": drawing,
+            });
+            self.link.answers.entry(client).or_default().push(answer);
+        }
     }
 
     /// Forget what assistants that have gone knew, and what any knew of drawings since closed.
@@ -391,6 +511,8 @@ impl DriftApp {
         self.link
             .on
             .retain(|client, _| server.is_connected(*client));
+        (self.link.answers).retain(|client, _| server.is_connected(*client));
+        (self.link.waiting).retain(|(client, ..)| server.is_connected(*client));
     }
 
     /// What the user asked help with on this drawing (AI Assist) goes with the first answer.
@@ -451,6 +573,17 @@ impl DriftApp {
                  switch drawings, an assistant is told before it changes anything. Only \
                  programs running as you on this computer can connect.",
         );
+        ui.add_enabled_ui(self.ai_link, |ui| {
+            crate::theme::checkbox(
+                ui,
+                &mut self.ai_proposes,
+                "Show me changes before they are made",
+            )
+            .on_hover_text(
+                "Assistants can only propose changes to the drawing: each shows over it until \
+                 you accept or reject it",
+            );
+        });
         if let Some(e) = &self.link.failed {
             ui.label(
                 egui::RichText::new(format!("The link couldn't start: {e}"))

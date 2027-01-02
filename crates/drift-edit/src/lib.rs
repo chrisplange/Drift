@@ -130,6 +130,7 @@ mod tips;
 pub mod tools;
 pub mod trace;
 pub mod transform;
+mod trial;
 pub mod trim_handles;
 pub mod trim_profiles;
 pub mod underlays;

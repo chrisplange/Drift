@@ -42,6 +42,9 @@ pub(crate) struct Link {
     pub(crate) picked: Option<(u64, Picks)>,
     /// The user's answers to what assistants proposed, by connection, for each one's next reply.
     answers: BTreeMap<u64, Vec<Value>>,
+    /// Proposals waiting for the user's answer: whose each is, its number, what it is and of
+    /// which drawing.
+    waiting: Vec<(u64, u64, String, String)>,
     /// What the user asked an assistant's help with (AI Assist), and the drawing
     /// ([`Drawing::id`]) it is about: given to the assistant with the answer to its next
     /// call on that drawing, once.
@@ -64,6 +67,16 @@ fn changes_drawing(job: &agent::link::Job) -> bool {
 }
 
 impl Link {
+    pub(crate) fn await_answer(&mut self, client: u64, serial: u64, note: &str, drawing: &str) {
+        let (note, drawing) = (note.to_owned(), drawing.to_owned());
+        self.waiting.push((client, serial, note, drawing));
+    }
+
+    /// Proposal `serial` waits no more.
+    pub(crate) fn answered(&mut self, serial: u64) {
+        self.waiting.retain(|(_, s, ..)| *s != serial);
+    }
+
     /// How many drawings assistants are known to know, for the tests.
     #[cfg(test)]
     pub(crate) fn known(&self) -> usize {
@@ -240,6 +253,7 @@ impl DriftApp {
         // What the user did since its last call here.
         let here = (job.client, front);
         self.forget_gone();
+        self.miss_proposals();
         let history = &self.drawing.editor.history;
         let seen = (self.link.seen.entry(here)).or_insert_with(|| Seen::new(history));
         seen.catch_up(history);
@@ -465,6 +479,25 @@ impl DriftApp {
         }
     }
 
+    /// A proposal whose drawing was closed, or replaced by another, gets that for an answer.
+    fn miss_proposals(&mut self) {
+        let there: Vec<u64> = (0..self.drawing_count())
+            .filter_map(|i| Some(self.tab(i)?.proposal.as_ref()?.serial))
+            .collect();
+        let (wait, gone) = std::mem::take(&mut self.link.waiting)
+            .into_iter()
+            .partition(|(_, serial, ..)| there.contains(serial));
+        self.link.waiting = wait;
+        for (client, _, note, drawing) in gone {
+            let answer = json!({
+                "answer": "none: the user closed the drawing it was for",
+                "note": note,
+                "drawing": drawing,
+            });
+            self.link.answers.entry(client).or_default().push(answer);
+        }
+    }
+
     /// Forget what assistants that have gone knew, and what any knew of drawings since closed.
     fn forget_gone(&mut self) {
         let open: Vec<u64> = (0..self.drawing_count())
@@ -479,6 +512,7 @@ impl DriftApp {
             .on
             .retain(|client, _| server.is_connected(*client));
         (self.link.answers).retain(|client, _| server.is_connected(*client));
+        (self.link.waiting).retain(|(client, ..)| server.is_connected(*client));
     }
 
     /// What the user asked help with on this drawing (AI Assist) goes with the first answer.

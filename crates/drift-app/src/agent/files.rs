@@ -626,7 +626,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
 }
 
 /// A file to write.
-pub(super) struct ToWrite {
+pub(crate) struct ToWrite {
     path: PathBuf,
     bytes: Vec<u8>,
     /// Replace a file that is there without keeping it.
@@ -634,6 +634,12 @@ pub(super) struct ToWrite {
 }
 
 impl ToWrite {
+    /// Its file's name, and whether there is one there that it replaces.
+    pub(crate) fn said(&self) -> (String, bool) {
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        (name.to_string_lossy().into_owned(), self.path.exists())
+    }
+
     /// Whether writing it keeps the file it replaces: one that is there and wasn't exported
     /// here (a client's plan.dxf, say) keeps its last version as .bak, unless `overwrite`
     /// says to replace it outright. A drawing's always does.
@@ -644,7 +650,7 @@ impl ToWrite {
     }
 
     /// Write it; where the file it replaced was kept.
-    pub(super) fn write(&self) -> Result<Option<String>, String> {
+    pub(crate) fn write(&self) -> Result<Option<String>, String> {
         let mut exported = EXPORTED.lock().unwrap_or_else(|e| e.into_inner());
         let backup = self.keeps(&exported);
         let keep = if backup {

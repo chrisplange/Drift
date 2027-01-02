@@ -562,6 +562,34 @@ impl Transaction {
         })
     }
 
+    /// Whether it says which layer is current.
+    pub fn sets_current_layer(&self) -> bool {
+        (self.changes.iter()).any(|(key, ..)| *key == Key::CurrentLayer)
+    }
+
+    /// Whether it changed settings of the whole drawing (its units, scale, rules, styles, title
+    /// block fields…), which [`touched`](Self::touched) leaves out.
+    pub fn touches_settings(&self) -> bool {
+        self.changes.iter().any(|(key, ..)| {
+            matches!(
+                key,
+                Key::Units
+                    | Key::Draft
+                    | Key::Rules
+                    | Key::CurrentLayer
+                    | Key::WallHeight
+                    | Key::Project
+                    | Key::Issues
+                    | Key::NamedStyles
+                    | Key::ViewTemplates
+                    | Key::Categories
+                    | Key::SheetMasters
+                    | Key::LegendWords
+                    | Key::Logo
+            )
+        })
+    }
+
     /// What the walls, openings, offsets, arrays and sweeps it touched had generated, before
     /// it and after: see [`Document::generated_things`], which has only what is there now.
     pub fn generated(&self) -> HashSet<StepThing> {

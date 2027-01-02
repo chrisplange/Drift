@@ -1,12 +1,15 @@
 //! Trying an assistant's calls on a copy of the drawing (#1068), to show what they would do
-//! before the user says yes.
+//! before the user says yes. That copy is what the drawing becomes if they do: the calls aren't
+//! run again, so nothing can come out otherwise than it was shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use drift_core::{Bounds, DVec2, Document, EntityId, InstanceId, Shape, StepThing};
+use drift_core::{
+    Bounds, DVec2, Document, EntityId, InstanceId, LayerId, Shape, StepThing, TextId, Transaction,
+};
 use serde_json::{Value, json};
 
-use super::{Live, Session, ToolOutput};
+use super::{Live, Session, ToolOutput, files::ToWrite};
 
 /// What a proposal is tried on, and with.
 pub(crate) struct Trying<'a> {
@@ -21,6 +24,11 @@ pub(crate) struct Trying<'a> {
 
 /// What the calls would do.
 pub(crate) struct Tried {
+    /// The drawing with it done, and that as the one undo step it is.
+    pub doc: Document,
+    pub step: Transaction,
+    /// The files it writes.
+    pub files: Vec<ToWrite>,
     /// The batch's answer: what each call would return.
     pub results: Value,
     /// A picture of the drawing with it done, if asked for.
@@ -31,6 +39,10 @@ pub(crate) struct Tried {
     pub gone: Vec<Shape>,
     /// How many things would be added, changed and deleted, by kind.
     pub counts: [BTreeMap<&'static str, usize>; 3],
+    /// Settings of the whole drawing change.
+    pub settings: bool,
+    /// Some of it can't be seen in [`new`](Self::new) and [`gone`](Self::gone).
+    pub unseen: bool,
 }
 
 /// Run `calls` on a copy of the drawing, as one batch. Nothing is written to files.
@@ -49,38 +61,57 @@ pub(crate) fn try_calls(on: Trying<'_>, calls: &Value, picture: bool) -> Result<
     s.editor.sync();
     s.editor.selection = on.picks.0.clone();
     s.editor.selected_instances = on.picks.1.clone();
+    // (Where the texts are now, for those that go.)
+    let texts: BTreeMap<TextId, Bounds> = (on.doc.texts())
+        .filter_map(|(id, _)| Some((id, s.editor.text_outline(id)?.bounds)))
+        .collect();
     let before = s.editor.history.recorded();
     let out: ToolOutput = s.call("batch", &json!({ "calls": calls }));
     if out.is_error {
         let e = out.json["error"].as_str().map(str::to_owned);
         return Err(e.unwrap_or_else(|| out.json.to_string()));
     }
-    if s.editor.history.recorded() == before {
+    // (Fills that follow an edit a moment later are part of it.)
+    s.editor.settle_areas();
+    let files = s.to_write.take().unwrap_or_default();
+    let step = (s.editor.history.recorded() > before)
+        .then(|| s.editor.history.take_last())
+        .flatten();
+    let Some(step) = step else {
         return Err(
             "these calls change nothing in the drawing: there is nothing to propose".into(),
         );
-    }
-    let counts = counted(&s);
-    let (new, gone) = differing(on.doc, &s);
+    };
+    let (new, gone, moved) = differing(on.doc, &s, &texts);
+    let (counts, unseen) = counted(&s, &step, &moved);
+    let settings = step.touches_settings();
     let picture = picture
         .then(|| s.call("render", &json!({})).image)
         .flatten();
     Ok(Tried {
+        doc: s.editor.doc,
+        step,
+        files,
         results: out.json["results"].clone(),
         picture,
         new,
         gone,
         counts,
+        settings,
+        unseen: unseen || settings,
     })
 }
 
-/// What the last step added, changed and deleted, without what walls, arrays and the like
-/// make of it, and points that curves are on.
-fn counted(s: &Session) -> [BTreeMap<&'static str, usize>; 3] {
+/// What `step` added, changed and deleted, without what walls, arrays and the like make of it;
+/// a point only where it is on no curve, and the curves of one that `moved`. And whether some
+/// of that isn't a thing the ghost shows.
+fn counted(
+    s: &Session,
+    step: &Transaction,
+    moved: &BTreeSet<EntityId>,
+) -> ([BTreeMap<&'static str, usize>; 3], bool) {
     let mut counts = [const { BTreeMap::new() }; 3];
-    let Some(step) = s.editor.history.steps().last() else {
-        return counts;
-    };
+    let mut unseen = false;
     let mut made = s.editor.doc.generated_things();
     made.extend(step.generated());
     // (A dimension's place and its value are two changes to one thing.)
@@ -90,11 +121,31 @@ fn counted(s: &Session) -> [BTreeMap<&'static str, usize>; 3] {
         n.0 &= t.before;
         n.1 &= t.after;
     }
+    for id in moved {
+        net.entry(StepThing::Entity(*id))
+            .or_insert((true, true, false));
+    }
+    let on_curves = s.editor.doc.referenced_points();
+    let had_curves: BTreeSet<EntityId> = step.points_of_curves_before().collect();
     for (thing, (before, after, point)) in net {
-        if made.contains(&thing) || point {
+        if made.contains(&thing) {
             continue;
         }
+        if let StepThing::Entity(id) = thing
+            && point
+            && (on_curves.contains(&id) || had_curves.contains(&id))
+        {
+            continue;
+        }
+        unseen |= match thing {
+            _ if point => true,
+            StepThing::Entity(id) => before && after && !moved.contains(&id),
+            StepThing::Wall(_) | StepThing::Opening(_) | StepThing::Array(_) => false,
+            StepThing::Copy(_) | StepThing::Text(_) | StepThing::Block(_) => false,
+            _ => true,
+        };
         let kind = match thing {
+            StepThing::Entity(_) if point => "point",
             StepThing::Entity(_) => "curve",
             StepThing::Constraint(id) => {
                 let now = s.editor.doc.constraint(id);
@@ -125,7 +176,7 @@ fn counted(s: &Session) -> [BTreeMap<&'static str, usize>; 3] {
         };
         *counts[which].entry(kind).or_default() += 1;
     }
-    counts
+    (counts, unseen)
 }
 
 /// A box as four lines: how a text is shown.
@@ -138,26 +189,35 @@ fn outline(b: Bounds) -> [Shape; 4] {
     })
 }
 
-/// What the drawing after has that the one before doesn't, and the other way round.
-fn differing(before: &Document, after: &Session) -> (Vec<Shape>, Vec<Shape>) {
+/// What shows in the drawing after that doesn't in the one before, or elsewhere; what no longer
+/// shows; and the curves that are in both but elsewhere. `texts` is where texts were.
+fn differing(
+    before: &Document,
+    after: &Session,
+    texts: &BTreeMap<TextId, Bounds>,
+) -> (Vec<Shape>, Vec<Shape>, BTreeSet<EntityId>) {
     let now = &after.editor.doc;
-    let (mut new, mut gone) = (Vec::new(), Vec::new());
-    let curves = |doc: &Document| -> Vec<(EntityId, Shape)> {
-        (doc.iter().filter(|(_, e)| !e.kind.is_point()))
-            .filter_map(|(id, _)| Some((id, doc.shape(id)?)))
-            .collect()
-    };
-    for (id, shape) in curves(now) {
-        if before.shape(id) != Some(shape) {
+    let (mut new, mut gone, mut moved) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let shown = |doc: &Document, id: EntityId| doc.shape(id).filter(|_| doc.is_visible(id));
+    for (id, _) in now.iter().filter(|(_, e)| !e.kind.is_point()) {
+        let was = before.shape(id);
+        if was.is_some() && was != now.shape(id) {
+            moved.insert(id);
+        }
+        if let Some(shape) = shown(now, id).filter(|s| shown(before, id) != Some(*s)) {
             new.push(shape);
         }
     }
-    for (id, shape) in curves(before) {
-        if !now.contains(id) {
+    for (id, _) in before.iter().filter(|(_, e)| !e.kind.is_point()) {
+        if let Some(shape) = shown(before, id).filter(|_| shown(now, id).is_none()) {
             gone.push(shape);
         }
     }
+    let on = |doc: &Document, layer: LayerId| doc.layer(layer).is_some_and(|l| l.visible);
     let copy = |doc: &Document, id: InstanceId| -> Vec<Shape> {
+        if !doc.instance(id).is_some_and(|i| on(doc, i.layer)) {
+            return Vec::new();
+        }
         (doc.instance_items(id).iter())
             .map(|i| i.shape)
             .filter(|s| !matches!(s, Shape::Point(_)))
@@ -165,29 +225,30 @@ fn differing(before: &Document, after: &Session) -> (Vec<Shape>, Vec<Shape>) {
     };
     for (id, _) in now.instances() {
         let shapes = copy(now, id);
-        if before.instance(id).is_none() || copy(before, id) != shapes {
+        if copy(before, id) != shapes {
             new.extend(shapes);
         }
     }
-    for (id, _) in before
-        .instances()
-        .filter(|(id, _)| now.instance(*id).is_none())
-    {
-        gone.extend(copy(before, id));
-    }
-    for (id, text) in now.texts().filter(|(id, t)| before.text(*id) != Some(*t)) {
-        if let Some(o) = after
-            .editor
-            .text_outline(id)
-            .filter(|o| !o.bounds.is_empty())
-        {
-            new.extend(outline(o.bounds));
-        } else {
-            new.extend(outline(Bounds {
-                min: text.at,
-                max: text.at,
-            }));
+    for (id, _) in before.instances() {
+        if copy(now, id).is_empty() {
+            gone.extend(copy(before, id));
         }
     }
-    (new, gone)
+    let text = |doc: &Document, id: TextId| doc.text(id).filter(|t| on(doc, t.layer)).cloned();
+    for (id, _) in now.texts() {
+        if let Some(t) = text(now, id).filter(|t| text(before, id).as_ref() != Some(t)) {
+            let o = after.editor.text_outline(id).map(|o| o.bounds);
+            let at = Bounds {
+                min: t.at,
+                max: t.at,
+            };
+            new.extend(outline(o.filter(|b| !b.is_empty()).unwrap_or(at)));
+        }
+    }
+    for (id, b) in texts.iter().filter(|(_, b)| !b.is_empty()) {
+        if text(before, *id).is_some() && text(now, *id).is_none() {
+            gone.extend(outline(*b));
+        }
+    }
+    (new, gone, moved)
 }

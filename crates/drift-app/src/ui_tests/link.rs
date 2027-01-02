@@ -1337,3 +1337,201 @@ fn with_the_preference_on_assistants_only_propose() {
     assert_eq!(circles(&h), [1]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// (What a review of the above found.)
+
+fn tried<'a>(h: &'a Harness<'static, DriftApp>) -> &'a crate::agent::propose::Tried {
+    let p = h.state().drawing.proposal.as_ref().expect("a proposal");
+    p.tried.as_ref().unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn accept(h: &mut Harness<'static, DriftApp>) {
+    h.run_steps(2);
+    h.get_by_label("Accept").click();
+    h.run_steps(3);
+}
+
+/// Whatever the window is at by then, the drawing becomes what was shown: here with another
+/// layer current, a group open and a tool in hand that draws construction.
+#[test]
+fn what_is_accepted_is_what_was_shown() {
+    let Some((mut h, mut c, dir)) = linked("propose-same") else {
+        return;
+    };
+    let (a, b) = (user_line(&mut h, 0.0), user_line(&mut h, 100.0));
+    let (first, other) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection = [a, b].into();
+        let group = ed.make_group().unwrap();
+        ed.doc.begin();
+        let other = ed.doc.add_layer(drift_core::Layer::new("Other"));
+        ed.commit("Layer");
+        ed.open_group = Some(group);
+        (ed.doc.current_layer(), other)
+    };
+    let args = json!({ "calls": [circle_call()], "note": "A disc" });
+    let out = call(&mut h, &mut c, "propose", args);
+    assert!(!out.is_error, "{}", out.json);
+    let shown = tried(&h).doc.clone();
+    {
+        let app = h.state_mut();
+        app.set_tool(crate::ToolKind::Line);
+        app.drawing.editor.prefs.draw_construction = true;
+        let doc = &mut app.drawing.editor.doc;
+        doc.set_current_layer_unrecorded(other).unwrap();
+    }
+    accept(&mut h);
+    let ed = &mut h.state_mut().drawing.editor;
+    let list = |doc: &drift_core::Document| doc.iter().map(|(id, e)| (id, *e)).collect::<Vec<_>>();
+    assert_eq!(list(&ed.doc), list(&shown));
+    assert_eq!(ed.doc.current_layer(), other, "the user's own choice stays");
+    let disc = *ed.selection.first().unwrap();
+    assert_eq!(ed.doc.get(disc).unwrap().layer, first);
+    // Ids go on from there, and its step undoes and redoes.
+    let next = user_line(&mut h, 400.0);
+    assert!(next > disc);
+    let ed = &mut h.state_mut().drawing.editor;
+    assert!(ed.undo() && ed.undo() && !ed.doc.contains(disc));
+    assert!(ed.redo() && ed.doc.contains(disc));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_proposal_waits_for_a_block_edit_to_finish() {
+    let Some((mut h, mut c, dir)) = linked("propose-block") else {
+        return;
+    };
+    let line = user_line(&mut h, 0.0);
+    let args = json!({ "calls": [circle_call()], "note": "A disc" });
+    let script = format!("block B of {line}");
+    assert!(!call(&mut h, &mut c, "run_script", json!({ "script": script })).is_error);
+    assert!(!call(&mut h, &mut c, "propose", args.clone()).is_error);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let copy = ed.doc.instances().next().unwrap().0;
+        ed.edit_block(copy);
+        assert!(ed.block_edit.is_some());
+    }
+    h.run_steps(2);
+    let steps = h.state().drawing.editor.history.recorded();
+    let ctx = h.ctx.clone();
+    h.state_mut().accept_proposal(&ctx, 0.0);
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps);
+    assert!(h.query_by_label_contains("being edited in place").is_some());
+    let out = call(&mut h, &mut c, "propose", args);
+    assert!(out.is_error && out.json.to_string().contains("in place"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The panel and the ghost say all of it: moves, settings, texts that go, files, and what isn't
+/// drawn; and nothing that is hidden.
+#[test]
+fn a_proposal_says_and_shows_what_it_does() {
+    let Some((mut h, mut c, dir)) = linked("propose-says") else {
+        return;
+    };
+    let line = user_line(&mut h, 0.0);
+    let text = call(
+        &mut h,
+        &mut c,
+        "add_text",
+        json!({ "text": "HELLO", "at": [0, 300], "height": 50 }),
+    );
+    let text = text.json["id"]
+        .as_str()
+        .or(text.json["created"].as_str())
+        .map(str::to_owned);
+    let text = text.unwrap_or_else(|| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.texts().next().unwrap().0.to_string()
+    });
+    let mut propose = |h: &mut Harness<'static, DriftApp>, tool: &str, args: serde_json::Value| {
+        let args = json!({ "note": "So", "calls": [{ "tool": tool, "args": args }] });
+        let out = call(h, &mut c, "propose", args);
+        assert!(!out.is_error, "{}", out.json);
+        out.json["would"].to_string()
+    };
+    let ids = json!([line.to_string()]);
+    let said = propose(
+        &mut h,
+        "transform",
+        json!({ "op": "move", "ids": ids, "by": [0, 50] }),
+    );
+    assert_eq!(said, "[\"Changes 1 curve\"]");
+    assert_eq!((tried(&h).new.len(), tried(&h).gone.len()), (1, 0));
+    assert!(!tried(&h).unseen);
+    let said = propose(&mut h, "set_scale", json!({ "scale": 50 }));
+    assert!(said.contains("settings") && tried(&h).unseen, "{said}");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Not all of it shows").is_some());
+    let said = propose(&mut h, "delete", json!({ "ids": [text] }));
+    assert_eq!(said, "[\"Deletes 1 text\"]");
+    assert_eq!((tried(&h).new.len(), tried(&h).gone.len()), (0, 4));
+    // A file, there already or not.
+    let file = dir.join("B.drift");
+    let script = format!(
+        "circle k r 5 at 0,0\nblock B of k\nsave B to \"{}\"",
+        file.display()
+    );
+    let said = propose(&mut h, "run_script", json!({ "script": script }));
+    assert!(said.contains("Writes B.drift\""), "{said}");
+    std::fs::write(&file, b"mine").unwrap();
+    let said = propose(&mut h, "run_script", json!({ "script": script }));
+    assert!(said.contains("in place of the file there"), "{said}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+    // On a hidden layer nothing shows.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layer = ed.doc.current_layer();
+        ed.set_layers_visible(&[(layer, false)], "Hide");
+    }
+    propose(
+        &mut h,
+        "transform",
+        json!({ "op": "move", "ids": ids, "by": [0, 50] }),
+    );
+    assert!(tried(&h).new.is_empty() && tried(&h).gone.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn accepting_leaves_the_users_picks_when_it_makes_nothing() {
+    let Some((mut h, mut c, dir)) = linked("propose-picks") else {
+        return;
+    };
+    let (a, b) = (user_line(&mut h, 0.0), user_line(&mut h, 100.0));
+    h.state_mut().drawing.editor.selection = [a].into();
+    let args =
+        json!({ "note": "1:50", "calls": [{ "tool": "set_scale", "args": { "scale": 50 } }] });
+    assert!(!call(&mut h, &mut c, "propose", args).is_error);
+    h.state_mut().drawing.editor.selection = [b].into();
+    accept(&mut h);
+    assert_eq!(h.state().drawing.editor.doc.draft_style().scale, 50.0);
+    assert_eq!(h.state().drawing.editor.selection, [b].into());
+    assert!(context(&mut h, &mut c)["selection"].get("note").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_proposal_for_a_closed_drawing_gets_an_answer() {
+    let Some((mut h, mut c, dir)) = linked("propose-closed") else {
+        return;
+    };
+    let args = json!({ "calls": [circle_call()], "note": "A disc" });
+    assert!(!call(&mut h, &mut c, "propose", args).is_error);
+    // A new drawing isn't put in place of one that something is proposed for.
+    user_new(&mut h);
+    assert_eq!(h.state().drawing_count(), 2);
+    let mine = h.state().tab(0).unwrap().id;
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert!(out.json.get("proposal_answer").is_none(), "{}", out.json);
+    h.state_mut().close_drawing(mine);
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    let answer = out.json["proposal_answer"][0]["answer"].as_str().unwrap();
+    assert!(answer.contains("closed"), "{}", out.json);
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert!(out.json.get("proposal_answer").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

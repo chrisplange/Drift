@@ -2,9 +2,9 @@
 //! accepts or rejects it.
 //!
 //! The drawing isn't touched meanwhile: the calls are tried on a copy of it
-//! ([`crate::agent::propose`]), and made on it when they are accepted, as one undo step. That
-//! is allowed only while the drawing is as it was when the ghost was made, so what is accepted
-//! is what was shown; after an edit the preview is made again first.
+//! ([`crate::agent::propose`]), which takes the drawing's place when they are accepted, as one
+//! undo step. That is allowed only while the drawing is as it was when it was copied; after an
+//! edit the preview is made again first. So what is accepted is what was shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ pub(crate) const TOOL: &str = "propose";
 
 /// A change an assistant proposes to a drawing.
 pub(crate) struct Proposal {
+    /// A number of its own.
+    pub(crate) serial: u64,
     /// Whose it is ([`crate::agent::link::Job::client`]).
     pub(crate) client: u64,
     /// What it is, in the assistant's words.
@@ -33,8 +35,8 @@ pub(crate) struct Proposal {
     picks: (BTreeSet<EntityId>, BTreeSet<InstanceId>),
     /// The drawing's revision that [`tried`](Self::tried) is of.
     revision: u64,
-    /// What it would do; or why it no longer can.
-    tried: Result<Tried, String>,
+    /// What it would do; or why it can't.
+    pub(crate) tried: Result<Tried, String>,
 }
 
 /// What a proposal draws: no colour the canvas has for something else (the accent is what is
@@ -66,12 +68,35 @@ fn said(counts: &BTreeMap<&str, usize>) -> String {
 
 /// What a proposal would do, a line for each of adds, changes and deletes.
 fn summary(tried: &Tried) -> Vec<String> {
-    ["Adds", "Changes", "Deletes"]
+    let mut lines: Vec<String> = ["Adds", "Changes", "Deletes"]
         .iter()
         .zip(&tried.counts)
         .filter(|(_, c)| !c.is_empty())
         .map(|(verb, c)| format!("{verb} {}", said(c)))
-        .collect()
+        .collect();
+    if tried.settings {
+        lines.push("Changes settings of the drawing".into());
+    }
+    if lines.is_empty() {
+        lines.push("Changes something in the drawing that isn't counted here".into());
+    }
+    for (name, there) in tried.files.iter().map(|f| f.said()) {
+        let over = if there {
+            ", in place of the file there"
+        } else {
+            ""
+        };
+        lines.push(format!("Writes {name}{over}"));
+    }
+    lines
+}
+
+/// Why nothing can be proposed for, or accepted into, a drawing as it is.
+fn busy(ed: &drift_edit::editor::Editor) -> Option<&'static str> {
+    if ed.block_edit.is_some() {
+        return Some("a block is being edited in place: that is to be finished first");
+    }
+    (ed.doc.in_transaction()).then_some("an edit is under way in Drift")
 }
 
 impl DriftApp {
@@ -83,6 +108,9 @@ impl DriftApp {
         root: Option<PathBuf>,
         picture: bool,
     ) -> Result<Tried, String> {
+        if let Some(why) = busy(&self.drawing.editor) {
+            return Err(why.into());
+        }
         let on = Trying {
             doc: &self.drawing.editor.doc,
             prefs: &self.drawing.editor.prefs,
@@ -117,12 +145,17 @@ impl DriftApp {
             return error("`calls` (a list of {tool, args}) is required".into());
         };
         if calls.is_empty() {
-            let was = self.drawing.proposal.take().is_some();
-            return answer(json!({ "withdrawn": was }), false);
+            let was = self.drawing.proposal.take();
+            if let Some(p) = &was {
+                self.link.answered(p.serial);
+            }
+            return answer(json!({ "withdrawn": was.is_some() }), false);
         }
         let Some(note) = (args["note"].as_str().map(str::trim)).filter(|n| !n.is_empty()) else {
             return error("`note` is required: what the change is, in a few words".into());
         };
+        // (As before any call: the fills of the user's last edit follow it.)
+        self.drawing.editor.settle_areas();
         let ed = &self.drawing.editor;
         let picks = (ed.selection.clone(), ed.selected_instances.clone());
         let picture = args["render"].as_bool().unwrap_or(false);
@@ -142,9 +175,17 @@ impl DriftApp {
             image: tried.picture.take(),
             is_error: false,
         };
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let note: String = note.chars().take(200).collect();
+        if let Some(p) = self.drawing.proposal.take() {
+            self.link.answered(p.serial);
+        }
+        (self.link).await_answer(client, serial, &note, &self.drawing.file.name);
         self.drawing.proposal = Some(Proposal {
+            serial,
             client,
-            note: note.chars().take(200).collect(),
+            note,
             calls,
             root,
             picks,
@@ -167,51 +208,74 @@ impl DriftApp {
         let Some(mut p) = self.drawing.proposal.take() else {
             return;
         };
-        p.tried = self.try_proposal(ctx, &p.calls, &p.picks, p.root.clone(), false);
+        self.drawing.editor.settle_areas();
+        p.tried = (self.try_proposal(ctx, &p.calls, &p.picks, p.root.clone(), false))
+            .map_err(|e| format!("It doesn't fit the drawing: {e}"));
         p.revision = self.drawing.editor.doc.revision();
         self.drawing.proposal = Some(p);
     }
 
-    /// Make the proposed change, as one undo step. One that isn't shown as it would be now is
-    /// brought up to date instead.
+    /// Make the proposed change, as one undo step: the copy it was tried on takes the drawing's
+    /// place. One that isn't of the drawing as it is now is brought up to date instead.
     pub(crate) fn accept_proposal(&mut self, ctx: &egui::Context, now: f64) {
         self.abort_operation();
-        if !self.proposal_is_current() {
+        if !self.proposal_is_current() || busy(&self.drawing.editor).is_some() {
             self.update_proposal(ctx);
             return;
         }
         let Some(mut p) = self.drawing.proposal.take_if(|p| p.tried.is_ok()) else {
             return;
         };
-        self.catch_up_assistant(p.client);
-        let ed = &mut self.drawing.editor;
-        let picked = (ed.selection.clone(), ed.selected_instances.clone());
-        (ed.selection, ed.selected_instances) = p.picks.clone();
-        let args = json!({ "calls": p.calls });
-        let out = self.link_change(ctx, p.client, "batch", &args, p.root.as_deref(), now);
-        if out.is_error {
-            let e = out.json["error"].as_str().unwrap_or("it failed").to_owned();
-            let ed = &mut self.drawing.editor;
-            (ed.selection, ed.selected_instances) = picked;
-            ed.sync();
-            p.tried = Err(e);
+        // (What can fail goes first.)
+        let Ok(tried) = &p.tried else { return };
+        if let Some(e) = tried.files.iter().find_map(|f| f.write().err()) {
+            p.tried = Err(format!(
+                "Nothing was changed: a file couldn't be written ({e})"
+            ));
             self.drawing.proposal = Some(p);
             return;
         }
-        let label = format!("Assistant: {}", p.note);
-        self.drawing.editor.history.squash_last(1, &label);
+        let Ok(tried) = p.tried else { return };
+        self.catch_up_assistant(p.client);
+        let ed = &mut self.drawing.editor;
+        let layer = ed.doc.current_layer();
+        let was: BTreeSet<EntityId> = ed.doc.iter().map(|(id, _)| id).collect();
+        ed.doc = tried.doc;
+        // (Which layer is current can change without an edit: it stays what the user has it.)
+        if !tried.step.sets_current_layer() && ed.doc.layer(layer).is_some() {
+            let _ = ed.doc.set_current_layer_unrecorded(layer);
+        }
+        let mut step = tried.step;
+        step.label = format!("Assistant: {}", p.note);
+        ed.history.push(step);
+        // What it made is picked, so it shows; or else what the user has picked stays so.
+        let made: BTreeSet<EntityId> = (ed.doc.iter())
+            .filter(|(id, e)| !was.contains(id) && !e.kind.is_point())
+            .map(|(id, _)| id)
+            .collect();
+        let any = !made.is_empty();
+        if any {
+            ed.selection = made;
+        }
+        ed.sync();
+        if any {
+            self.link.picked = Some((self.drawing.id, self.picks()));
+        }
         self.settle_assistant(p.client);
+        self.link.answered(p.serial);
         self.tell_answer(
             p.client,
-            json!({ "answer": "accepted", "note": p.note, "results": out.json["results"] }),
+            json!({ "answer": "accepted", "note": p.note, "results": tried.results }),
         );
         self.set_status(format!("Accepted: {} · Ctrl+Z to undo", p.note), false, now);
+        ctx.request_repaint();
     }
 
     pub(crate) fn reject_proposal(&mut self, now: f64) {
         let Some(p) = self.drawing.proposal.take() else {
             return;
         };
+        self.link.answered(p.serial);
         self.set_status(format!("Rejected: {}", p.note), false, now);
         self.tell_answer(p.client, json!({ "answer": "rejected", "note": p.note }));
     }
@@ -282,12 +346,16 @@ impl DriftApp {
                                 for line in summary(tried) {
                                     theme::hint(ui, &line);
                                 }
+                                if tried.unseen {
+                                    theme::hint(
+                                        ui,
+                                        "Not all of it shows on the canvas: only curves, block \
+                                         copies and texts are drawn there.",
+                                    );
+                                }
                             }
                             Err(e) => {
-                                ui.label(
-                                    egui::RichText::new(format!("It doesn't fit the drawing: {e}"))
-                                        .color(theme::error_color(dark)),
-                                );
+                                ui.label(egui::RichText::new(e).color(theme::error_color(dark)));
                             }
                         }
                         if !current {
@@ -300,7 +368,7 @@ impl DriftApp {
                             theme::hint(ui, "It shows on the model, not on sheets.");
                         }
                         theme::dialog_buttons(ui, |ui| {
-                            if !current {
+                            if !current || p.tried.is_err() {
                                 again = ui.button("Update preview").clicked();
                             } else if p.tried.is_ok() {
                                 yes = ui

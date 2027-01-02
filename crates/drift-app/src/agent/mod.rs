@@ -627,7 +627,7 @@ impl Session {
     /// Write the files held back.
     fn write_held(&mut self) -> Result<(), String> {
         if self.trying {
-            self.to_write = None;
+            // (Kept, to be written if the user accepts.)
             return Ok(());
         }
         for file in self.to_write.take().unwrap_or_default() {

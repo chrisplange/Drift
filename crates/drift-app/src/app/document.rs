@@ -805,6 +805,11 @@ impl DriftApp {
     /// The drawing in front is a new one nothing has been done to yet: the next drawing
     /// opened takes its place instead of a tab of its own.
     fn blank(&self) -> bool {
+        // (One an assistant proposes something for is in use.)
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.drawing.proposal.is_some() {
+            return false;
+        }
         self.drawing.file.path.is_none()
             && self.drawing.editor.doc.is_empty()
             && self.drawing.editor.history.recorded() == 0

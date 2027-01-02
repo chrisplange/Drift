@@ -388,7 +388,8 @@ Loops and conditions are worked out once, when the script runs, from the drawing
 later doesn't add a post: for copies that follow a count, use an `array`.
 
 A script can come to 2,000 lines with its loops written out, and one with loops is given up after 10
-seconds, as Drift waits while it runs. That is some hundred shapes with dimensions. Either way nothing
+seconds, as Drift waits while it runs. (In a new drawing, a `scale` line first saves it being tried once
+to find a scale.) That is some hundred shapes with dimensions. Either way nothing
 is changed.
 
 ### What you have picked

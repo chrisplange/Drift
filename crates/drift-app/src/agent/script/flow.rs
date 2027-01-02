@@ -214,7 +214,9 @@ impl Vars {
             let why = params::evaluate_text(&self.doc, &self.eval, text, kinds[0]);
             let why = why.map_or_else(|e| e.0, |_| "it can't be worked out".into());
             let at = line.text.find(text).unwrap_or(0);
-            let e = err(line, format!("`{text}`: {why}")).span(at, at + text.len());
+            // (Where it goes by one that failed before it, that is the one at fault.)
+            let e = (self.blame(text))
+                .unwrap_or_else(|| err(line, format!("`{text}`: {why}")).span(at, at + text.len()));
             self.failed.insert(name.to_owned(), e);
             return;
         };
@@ -311,7 +313,6 @@ pub(super) fn expand(
     }
     // (A script from before there was a `selection` may have one of its own.)
     let own = doc.variable_named("selection").is_some()
-        || doc.layers().any(|(_, l)| l.name == "selection")
         || doc.blocks().any(|(_, b)| b.name == "selection")
         || lines.iter().any(|l| {
             let k = 1 + usize::from(word(l, 0) == Some("construction"));
@@ -585,10 +586,11 @@ impl Expander<'_> {
             tokens: toks,
             ..head.clone()
         };
+        // (An error shows the whole line, with what is written into this part of it.)
         let whole = |mut e: ScriptError| {
-            // (Nothing written into it: the line as it is says more.)
-            if e.source == part.text {
-                e.source = head.text.clone();
+            if e.line == head.number && e.source.len() >= from {
+                let (a, b) = (&head.text[..from], &head.text[to..]);
+                e.source = format!("{a}{}{b}", &e.source[from..]);
             }
             e
         };

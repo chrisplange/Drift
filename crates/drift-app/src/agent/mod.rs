@@ -89,6 +89,8 @@ pub struct Session {
     /// A script's arrays are copies of their own, as if each said `plain`: the solver's test
     /// drawings are of related copies, which is what they are there to try.
     pub(crate) plain_arrays: bool,
+    /// While a batch runs: when its scripts with loops are given up.
+    scripts_by: Option<web_time::Instant>,
     /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
     /// changed, as it was.
     ghost: Vec<drift_core::Shape>,
@@ -162,6 +164,7 @@ pub fn call_live(
         new_rules: doc.new_rules,
         to_write: None,
         plain_arrays: false,
+        scripts_by: None,
         ghost: Vec::new(),
         marks: Vec::new(),
         tinted: false,
@@ -245,6 +248,7 @@ impl Session {
             new_rules: drift_core::DrawingRules::default(),
             to_write: None,
             plain_arrays: false,
+            scripts_by: None,
             ghost: Vec::new(),
             marks: Vec::new(),
             tinted: false,
@@ -329,6 +333,7 @@ impl Session {
         self.editor.settle_areas();
         // (Left by a call that hit a bug part way.)
         self.to_write = None;
+        self.scripts_by = None;
         let mut image = None;
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
@@ -441,7 +446,10 @@ impl Session {
             "import_file" => self.step(&step("import"), |s| files::import(s, a, image)),
             "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a, image)),
             "batch" => self.step(&step("batch"), |s| {
-                let done = s.holding_files(|s| s.batch(a, image))?;
+                s.scripts_by = Some(web_time::Instant::now() + script::LONGEST);
+                let done = s.holding_files(|s| s.batch(a, image));
+                s.scripts_by = None;
+                let done = done?;
                 s.write_held()?;
                 Ok(done)
             }),

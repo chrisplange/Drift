@@ -985,6 +985,9 @@ impl<'s> Runner<'s> {
     /// An entity known by its id, or its `.start`, `.end` or `.center`.
     fn entity_or_part(&self, id: EntityId, parts: &[Part], path: &Path) -> R<Target> {
         match parts {
+            _ if !self.doc().contains(id) => Err(format!(
+                "{id} isn't there any more: an earlier line used it up (in a block, a trim …)"
+            )),
             [] => self.entity_target(id),
             [Part::Field(f)] => (self.doc().get(id))
                 .and_then(|e| super::names::entity_part(&e.kind, f))

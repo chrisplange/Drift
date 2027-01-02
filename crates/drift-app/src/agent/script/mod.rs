@@ -135,9 +135,10 @@ fn failed(json: Value) -> ToolOutput {
     }
 }
 
-/// How long a script with loops may run. The window waits for it, and a few lines can ask for
-/// more than anyone would wait for; a script written out by hand takes the time it takes.
-const LONGEST: Duration = Duration::from_secs(10);
+/// How long a script with loops may run (and as long again where it is first tried for its
+/// scale), or all those of a batch. The window waits for it, and a few lines can ask for more
+/// than anyone would wait for; a script written out by hand takes the time it takes.
+pub(super) const LONGEST: Duration = Duration::from_secs(10);
 
 /// Whether a script with loops has run past `deadline`.
 fn late(statements: &[parse::Statement], deadline: Instant) -> bool {
@@ -158,7 +159,8 @@ fn too_long(line: usize, source: &str) -> errors::ScriptError {
 
 /// `run_script`.
 pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
-    call_by(s, a, Instant::now() + LONGEST)
+    let deadline = (s.scripts_by).unwrap_or_else(|| Instant::now() + LONGEST);
+    call_by(s, a, deadline)
 }
 
 /// [`call`], a script with loops being given up at `deadline`.
@@ -201,7 +203,15 @@ fn call_by(s: &mut Session, a: &Value, deadline: Instant) -> ToolOutput {
             deadline,
             &mut size,
         );
+        if out.is_error && late(&statements, deadline) {
+            return out;
+        }
         if !out.is_error {
+            // (That it was tried first isn't its doing.)
+            let deadline = match s.scripts_by {
+                Some(by) => by,
+                None => Instant::now() + LONGEST,
+            };
             let n = size.map_or(1.0, |b| suiting(b, dims_plan(&statements), &s.editor.doc));
             let n = (n > 1.0).then_some(n);
             return run_at(

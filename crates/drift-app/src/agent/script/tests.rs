@@ -4986,12 +4986,61 @@ fn errors_say_the_line_and_turn_at_fault() {
     );
 }
 
+#[test]
+fn errors_show_the_whole_condition_and_the_first_let_at_fault() {
+    let mut s = Session::new();
+    let e = run_err(&mut s, "let W = Q*2\nlet V = W+1\nif V > 3\n  on a\nend");
+    assert_eq!(e["line"], 1, "{e}");
+    let e = run_err(
+        &mut s,
+        "for i in 1..2\n  if i = 1 and q{i} > 2 or i = 5\n  end\nend",
+    );
+    let text = e["error"].as_str().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("if i = 1 and q1 > 2 or i = 5"))
+        .expect(text);
+    assert_eq!(lines[at].find("q1"), lines[at + 1].find('^'), "{text}");
+    // A curve an earlier line used up.
+    let v = run(&mut s, "circle c r 5 at 0,0");
+    let c = id(&v, "c");
+    let e = run_err(&mut s, &format!("block B of {c}\nfix {c}.center"));
+    assert!(e["error"].as_str().unwrap().contains("any more"), "{e}");
+}
+
+/// The run that finds a new drawing's scale says itself that it took too long, and a batch's
+/// scripts share one limit.
+#[test]
+fn a_trial_and_a_batch_keep_to_the_limit() {
+    let mut s = Session::new();
+    let script = "for i in 1..3\n  rect r{i} 90 x 90 at i*200,0\nend";
+    let out = call_by(&mut s, &json!({ "script": script }), Instant::now());
+    assert!(out.is_error && s.editor.doc.is_empty(), "{}", out.json);
+    s.scripts_by = Some(Instant::now());
+    let out = call(&mut s, &json!({ "script": script }));
+    assert!(out.is_error, "{}", out.json);
+    s.scripts_by = None;
+    let run = json!({ "tool": "run_script", "args": { "script": script } });
+    let out = s.call("batch", &json!({ "calls": [run] }));
+    assert!(!out.is_error && s.scripts_by.is_none(), "{}", out.json);
+}
+
 /// A drawing with a layer or block called `selection` from before is as it was.
 #[test]
 fn a_drawings_own_selection_stays_its_own() {
     let mut s = Session::new();
     run(&mut s, "layer selection\npoint p at 0,0 on selection");
     run(&mut s, "point q at 10,0 on selection");
+    // (What is picked is still that, beside such a layer.)
+    let picks = flow::Picks {
+        points: vec![drift_core::EntityId(1)],
+        ..Default::default()
+    };
+    assert_eq!(
+        written_out(&s, "fix selection on selection", Ok(&picks)),
+        ["fix e1 on selection"]
+    );
     let mut s = Session::new();
     run(&mut s, "circle c r 5 at 0,0\nblock selection of c");
     run(&mut s, "place q selection at 100,0");

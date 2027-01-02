@@ -4,7 +4,7 @@
 use crate::app::inspector::Skeleton;
 use drift_core::blocks::AS_DRAWN;
 use drift_core::{Block, BlockId, Side, SweepId};
-use drift_edit::trim_profiles::{Starter, TrimProfile};
+use drift_edit::trim_profiles::{Starter, Stock, TrimProfile};
 
 use crate::*;
 
@@ -44,9 +44,25 @@ fn type_list(ui: &mut egui::Ui, block: &Block, now: Option<u32>) -> Option<u32> 
     picked
 }
 
+/// What was picked in a list of profiles.
+#[derive(Clone, Copy)]
+enum ProfilePick {
+    Use(TrimProfile),
+    /// A new one, to be drawn.
+    Draw,
+    /// The shape picked in the drawing, as one.
+    FromPicked,
+}
+
 impl DriftApp {
-    /// A list of the drawing's profiles, then the starters it hasn't used: what was picked.
-    fn profile_list(&self, ui: &mut egui::Ui, now: Option<TrimProfile>) -> Option<TrimProfile> {
+    /// A list of the drawing's profiles, then square stock and the starters it hasn't used, then
+    /// ways to make one: what was picked.
+    fn profile_list(
+        &self,
+        ui: &mut egui::Ui,
+        now: Option<TrimProfile>,
+        from_picked: bool,
+    ) -> Option<ProfilePick> {
         let ed = &self.drawing.editor;
         let mut picked = None;
         let blocks = ed.trim_blocks();
@@ -57,19 +73,43 @@ impl DriftApp {
             let here = matches!(now, Some(TrimProfile::Block(b, _)) if b == *id);
             if ui.selectable_label(here, &block.name).clicked() {
                 let first = block.types().first().map_or(AS_DRAWN, |(t, _)| *t);
-                picked = Some(TrimProfile::Block(*id, first));
+                picked = Some(ProfilePick::Use(TrimProfile::Block(*id, first)));
             }
         }
         let used = |s: &Starter| ed.starter_block(*s).is_some_and(|b| blocks.contains(&b));
-        let mut starters = Starter::ALL.into_iter().filter(|s| !used(s)).peekable();
-        if starters.peek().is_some() && !blocks.is_empty() {
+        let starters = Starter::ALL.into_iter().filter(|s| !used(s));
+        if !blocks.is_empty() {
             ui.separator();
+        }
+        // (Stock of another size is always there to be had: its size is set beside the list.)
+        let stock = now.and_then(|p| ed.stock_of(p)).is_some();
+        if (ui.selectable_label(stock, "Square stock"))
+            .on_hover_text("A plain rectangle, of the width and thickness you set")
+            .clicked()
+        {
+            picked = Some(ProfilePick::Use(TrimProfile::Stock(ed.stock_now())));
         }
         for s in starters {
             let here = now == Some(TrimProfile::Starter(s));
             if ui.selectable_label(here, ed.starter_name(s)).clicked() {
-                picked = Some(TrimProfile::Starter(s));
+                picked = Some(ProfilePick::Use(TrimProfile::Starter(s)));
             }
+        }
+        ui.separator();
+        if (ui.selectable_label(false, "Draw your own…"))
+            .on_hover_text("Opens a section to draw, beginning as a rectangle: Esc when it's done")
+            .clicked()
+        {
+            picked = Some(ProfilePick::Draw);
+        }
+        if from_picked
+            && (ui.selectable_label(false, "From picked shape"))
+                .on_hover_text(
+                    "The shape picked in the drawing: the wall along its bottom, the path at its left",
+                )
+                .clicked()
+        {
+            picked = Some(ProfilePick::FromPicked);
         }
         picked
     }
@@ -81,9 +121,10 @@ impl DriftApp {
         let now = self.drawing.editor.trim_profile_now();
         let block = match now {
             TrimProfile::Block(id, _) => self.drawing.editor.doc.block(id).cloned(),
-            TrimProfile::Starter(_) => None,
+            TrimProfile::Starter(_) | TrimProfile::Stock(_) => None,
         };
         let shown = match now {
+            TrimProfile::Stock(size) => self.drawing.editor.stock_name(size),
             TrimProfile::Starter(s) => self.drawing.editor.starter_name(s),
             TrimProfile::Block(..) => block.as_ref().map(|b| b.name.clone()).unwrap_or_default(),
         };
@@ -91,7 +132,10 @@ impl DriftApp {
         egui::ComboBox::from_id_salt("sweep_profile")
             .icon(crate::theme::combo_icon)
             .selected_text(shown)
-            .show_ui(ui, |ui| picked = self.profile_list(ui, Some(now)))
+            .show_ui(ui, |ui| {
+                let from_picked = self.drawing.editor.can_make_profile();
+                picked = self.profile_list(ui, Some(now), from_picked);
+            })
             .response
             .on_hover_text(
                 "The trim's section: a block ticked as a profile, or one to start with, which \
@@ -111,10 +155,22 @@ impl DriftApp {
                 .response
                 .on_hover_text("The profile's type");
         }
-        if let Some(p) = picked {
-            self.drawing.editor.choose_trim_profile(p);
-        } else if set_picked.is_some() {
-            self.drawing.editor.trim_profile = set_picked;
+        match picked {
+            Some(ProfilePick::Use(p)) => self.drawing.editor.choose_trim_profile(p),
+            Some(ProfilePick::Draw) => {
+                self.draw_profile(&[]);
+                return;
+            }
+            Some(ProfilePick::FromPicked) => {
+                if let Err(e) = self.drawing.editor.profile_from_picked() {
+                    self.drawing.editor.out.notice = Some(e.to_string());
+                }
+            }
+            None if set_picked.is_some() => self.drawing.editor.trim_profile = set_picked,
+            None => {}
+        }
+        if let Some(size) = self.drawing.editor.stock_of(now) {
+            self.stock_fields(ui, size);
         }
         theme::group_divider(ui);
         let units = self.drawing.editor.doc.units();
@@ -173,6 +229,80 @@ impl DriftApp {
             .changed()
         {
             set.caps = [caps; 2];
+        }
+    }
+
+    /// Square stock's width and thickness, on the tool's bar.
+    fn stock_fields(&mut self, ui: &mut egui::Ui, size: Stock) {
+        let units = self.drawing.editor.doc.units();
+        let unit = units.length.mm_per_unit();
+        let mut to = size;
+        let mut changed = false;
+        for (label, tip, mm) in [
+            ("Width", "Across the trim's face", &mut to.width),
+            (
+                "Thickness",
+                "How far it stands off the wall",
+                &mut to.thickness,
+            ),
+        ] {
+            theme::bar_caption(ui, label);
+            let mut shown = *mm / unit;
+            let field = egui::DragValue::new(&mut shown)
+                .speed(0.05)
+                .max_decimals(4)
+                .suffix(format!(" {}", units.length.symbol()));
+            let response = ui.add(field).on_hover_text(tip);
+            if response.changed() {
+                *mm = shown * unit;
+                changed = true;
+            }
+        }
+        // (Dragged to nothing, it stays at the last size there was.)
+        if changed {
+            let _ = self.drawing.editor.choose_stock(to);
+        }
+    }
+
+    /// Draw a new profile: for the Sweep tool, or for `sweeps`.
+    fn draw_profile(&mut self, sweeps: &[SweepId]) {
+        match self.drawing.editor.new_profile(sweeps) {
+            Ok(block) => self.edit_profile(block),
+            Err(e) => self.drawing.editor.out.notice = Some(e.to_string()),
+        }
+    }
+
+    /// Open a profile to change it, with the view on it until that is finished.
+    fn edit_profile(&mut self, block: BlockId) {
+        self.set_tool(ToolKind::Select);
+        if self.drawing.editor.edit_profile(block).is_none() {
+            return;
+        }
+        self.look_at_profile();
+        self.status_next = Some(
+            "Draw the section: the wall along its bottom, the path at its left · Esc: done".into(),
+        );
+    }
+
+    /// The view goes to a profile while it is edited (back in that by undo too), and after is as
+    /// it was before.
+    pub(crate) fn look_at_profile(&mut self) {
+        let view = &mut self.drawing.view;
+        match (self.drawing.editor.profile_place(), view.before_profile) {
+            (Some(place), None) => {
+                let room = 0.5 * (place.max - place.min).max_element().max(1.0);
+                view.before_profile = Some(view.camera);
+                view.fit_target = Some(Bounds {
+                    min: place.min - DVec2::splat(room),
+                    max: place.max + DVec2::splat(room),
+                });
+            }
+            (None, Some(camera)) => {
+                view.camera = camera;
+                view.fit_target = None;
+                view.before_profile = None;
+            }
+            _ => {}
         }
     }
 
@@ -292,6 +422,8 @@ impl DriftApp {
         let block = self.drawing.editor.doc.block(first.profile).cloned();
         let mut picked: Option<BlockId> = None;
         let mut starter: Option<Starter> = None;
+        let mut stock: Option<Stock> = None;
+        let mut draw = false;
         theme::row(ui, "Profile", |ui| {
             let shown = match (same, &block) {
                 (true, Some(b)) => b.name.clone(),
@@ -303,14 +435,60 @@ impl DriftApp {
                 .selected_text(shown)
                 .width(ui.available_width())
                 .truncate()
-                .show_ui(ui, |ui| match self.profile_list(ui, now) {
-                    Some(TrimProfile::Block(id, _)) => picked = Some(id),
-                    Some(TrimProfile::Starter(s)) => starter = Some(s),
-                    None => {}
+                .show_ui(ui, |ui| match self.profile_list(ui, now, false) {
+                    Some(ProfilePick::Use(TrimProfile::Block(id, _))) => picked = Some(id),
+                    Some(ProfilePick::Use(TrimProfile::Starter(s))) => starter = Some(s),
+                    Some(ProfilePick::Use(TrimProfile::Stock(size))) => stock = Some(size),
+                    Some(ProfilePick::Draw) => draw = true,
+                    Some(ProfilePick::FromPicked) | None => {}
                 })
                 .response
                 .on_hover_text("The block whose section it is");
         });
+        // Square stock: its size.
+        if let (true, Some(size)) = (same, block.as_ref().and_then(Stock::of)) {
+            let units = self.drawing.editor.doc.units();
+            for (label, tip, across) in [
+                (
+                    "Width",
+                    "Across the trim's face: units and variables work",
+                    true,
+                ),
+                (
+                    "Thickness",
+                    "How far it stands off the wall: units and variables work",
+                    false,
+                ),
+            ] {
+                let mm = if across { size.width } else { size.thickness };
+                let mut typed = None;
+                theme::row(ui, label, |ui| {
+                    typed = app::panels::value_field(
+                        ui,
+                        egui::Id::new(("sweep_stock", label, sweeps)),
+                        &units.format_readout(mm),
+                        ui.available_width(),
+                        tip,
+                    );
+                });
+                let Some(text) = typed else { continue };
+                match (self.drawing.editor).array_amount(&text, drift_core::Kind::Length) {
+                    Ok(a) if across => {
+                        stock = Some(Stock {
+                            width: a.value,
+                            ..size
+                        })
+                    }
+                    Ok(a) => {
+                        stock = Some(Stock {
+                            thickness: a.value,
+                            ..size
+                        })
+                    }
+                    Err(e) => self.drawing.editor.out.notice = Some(e.to_string()),
+                }
+            }
+        }
         let mut set = None;
         if let (true, Some(b)) = (same, &block)
             && !b.types().is_empty()
@@ -330,7 +508,27 @@ impl DriftApp {
                     .show_ui(ui, |ui| set = type_list(ui, b, now));
             });
         }
+        let mut edit = false;
+        if same && block.is_some() {
+            theme::row(ui, "", |ui| {
+                edit = (ui.button("Edit profile"))
+                    .on_hover_text("Open its section to change it: every sweep of it follows")
+                    .clicked();
+            });
+        }
+        if draw {
+            return self.draw_profile(sweeps);
+        }
+        if edit {
+            return self.edit_profile(first.profile);
+        }
         let ed = &mut self.drawing.editor;
+        if let Some(size) = stock {
+            if let Err(e) = ed.set_sweep_stock(sweeps, size) {
+                ed.out.notice = Some(e.to_string());
+            }
+            return;
+        }
         let done = match (picked, starter, set) {
             (Some(id), ..) => ed.set_sweep_profile(sweeps, id),
             (_, Some(s), _) => ed.set_sweep_starter(sweeps, s),

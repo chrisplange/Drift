@@ -136,10 +136,14 @@ impl Editor {
                 self.doc.delete(op.made.entities().collect::<Vec<_>>());
             }
         }
+        self.keep_profile_open();
+        let (trim, cut) = self.cut_picked_trim();
         let curves: Vec<EntityId> = self
             .selection
             .iter()
             .copied()
+            .filter(|id| !trim.contains(id))
+            .chain(cut)
             .chain(grids.into_iter().filter(|l| !self.selection.contains(l)))
             .filter(|id| !kept_out.contains(id) && self.doc.contains(*id))
             .collect();
@@ -194,6 +198,7 @@ impl Editor {
             .iter()
             .filter_map(|id| made.entities.get(id).copied())
             .collect();
+        self.pick_trim_of_paths();
         for o in &openings {
             let picks = self.build_picks(BuildObject::Opening(*o));
             self.selection.extend(picks);

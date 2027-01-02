@@ -412,9 +412,30 @@ impl Editor {
         }
         // (Likewise a sweep: a line put into its profile is copied too.)
         let sweeps: BTreeSet<_> = source.iter().filter_map(|c| owners.sweep(*c)).collect();
-        for c in sweeps.into_iter().flat_map(|s| self.sweep_curves(s)) {
-            if !source.contains(&c) {
-                source.push(c);
+        for id in sweeps {
+            let Some(s) = self.doc.sweep(id) else {
+                continue;
+            };
+            // (Of a trim of which only some runs are arrayed, those.)
+            let was: BTreeSet<EntityId> = (self.doc.sweep_before_transaction(id).into_iter())
+                .flat_map(|s| s.source)
+                .collect();
+            let mut runs: BTreeSet<EntityId> = (source.iter())
+                .filter_map(|c| self.trim_run(*c).map(|(_, run)| run))
+                .collect();
+            if was
+                .iter()
+                .all(|c| runs.contains(c) || !s.source.contains(c))
+            {
+                runs.extend(&s.source);
+            }
+            for c in self
+                .runs_set(id, &runs)
+                .intersection(&self.sweep_curves(id))
+            {
+                if !source.contains(c) {
+                    source.push(*c);
+                }
             }
         }
         let taken = self.taken_over(&a.source, source, touched);

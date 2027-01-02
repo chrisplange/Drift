@@ -1344,6 +1344,7 @@ impl DriftApp {
                 self.ease_zoom();
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
+            self.look_at_profile();
             self.pan_and_zoom(ui, response, rect);
             if let Some(bounds) = self.drawing.view.fit_target {
                 self.drawing.view.camera.fit(bounds, view_size, FIT_MARGIN);
@@ -1701,8 +1702,10 @@ impl DriftApp {
         }
         self.paint_ghosts(&painter, &map);
         self.paint_check_markers(&painter, &map);
+        let mut trim_handles: Vec<DVec2> = Vec::new();
         let shown_box = if self.pie.is_none() {
             let frame = self.paint_transform_box(&painter, &map, &colors, dark);
+            trim_handles = self.paint_trim_handles(&painter, &map, &colors, dark);
             self.paint_opening_arrows(&painter, &map, &colors);
             self.paint_array_handles(&painter, &map, &colors);
             frame
@@ -1711,7 +1714,10 @@ impl DriftApp {
         };
         let handles = shown_box
             .as_ref()
-            .map_or(Vec::new(), |f| transform_handle_rects(f, &map));
+            .map_or(Vec::new(), |f| transform_handle_rects(f, &map))
+            .into_iter()
+            .chain(trim_handle_rects(&trim_handles, &map))
+            .collect::<Vec<_>>();
         // Relation glyphs keep clear of the handles as drawn now: pushed afresh from where
         // they were laid out when the handles have changed since (a pick this frame), so
         // they're never drawn over them. Kept for the next frame's layout, which picks.
@@ -1724,6 +1730,9 @@ impl DriftApp {
         };
         let keep_clear = glyph_keep_clear_id(response.id);
         ui.ctx().data_mut(|d| d.insert_temp(keep_clear, shown_box));
+        let keep_clear = trim_keep_clear_id(response.id);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(keep_clear, trim_handles));
         if let Some(region) = self.drawing.editor.region() {
             overlay::region_fill(&painter, &map, &region, colors.window.gamma_multiply(0.22));
         }
@@ -1846,8 +1855,13 @@ impl DriftApp {
                 .ctx()
                 .data(|d| d.get_temp(glyph_keep_clear_id(response.id)))
                 .flatten();
-            if let Some(frame) = kept {
-                glyph_handles = transform_handle_rects(&frame, map);
+            let trim: Vec<DVec2> = ui
+                .ctx()
+                .data(|d| d.get_temp(trim_keep_clear_id(response.id)))
+                .unwrap_or_default();
+            if kept.is_some() || !trim.is_empty() {
+                glyph_handles = kept.map_or(Vec::new(), |f| transform_handle_rects(&f, map));
+                glyph_handles.extend(trim_handle_rects(&trim, map));
                 glyphs_laid_out = Some(glyphs.clone());
                 annotations::push_glyphs_clear(&mut glyphs, &glyph_handles, map.rect);
             }
@@ -2323,7 +2337,9 @@ impl DriftApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         } else if response.hovered()
             && !self.tool.is_modal()
-            && let Some(icon) = self.transform_cursor().or_else(|| self.fillet_cursor())
+            && let Some(icon) = (self.trim_cursor())
+                .or_else(|| self.transform_cursor())
+                .or_else(|| self.fillet_cursor())
         {
             ui.ctx().set_cursor_icon(icon);
         }
@@ -3196,6 +3212,67 @@ impl DriftApp {
         Some(frame)
     }
 
+    /// Draw the handles of picked trim, the one the pointer would take filled, and give back
+    /// where they are.
+    fn paint_trim_handles(
+        &self,
+        painter: &egui::Painter,
+        map: &ScreenMap,
+        colors: &OverlayColors,
+        dark: bool,
+    ) -> Vec<DVec2> {
+        use drift_edit::trim_handles::TrimSpot;
+        if self.tool.kind() != ToolKind::Select || self.tool.is_modal() {
+            return Vec::new();
+        }
+        let ed = &self.drawing.editor;
+        let tolerance = PICK_RADIUS / self.drawing.view.camera.scale;
+        let handles = ed.trim_handles(tolerance);
+        let over = (self.drawing.view.pointer)
+            .filter(|_| !self.tool.is_busy())
+            .and_then(|p| ed.trim_handle_at(p.raw, tolerance));
+        let empty = crate::theme::canvas(dark);
+        for h in &handles {
+            let lit = over.as_ref() == Some(h);
+            let stroke = egui::Stroke::new(1.5, colors.window);
+            let fill = if lit { colors.window } else { empty };
+            let c = map.to_screen(h.at);
+            match h.spot {
+                // Longer the way its run goes, as what moves is the run.
+                TrimSpot::Leg => {
+                    let across = h.along.unwrap_or(DVec2::X);
+                    let step = map.to_screen(h.at + across * tolerance) - c;
+                    let u = step.normalized();
+                    let (u, v) = (u * 3.0, egui::vec2(-u.y, u.x) * 6.0);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![c + u + v, c + u - v, c - u - v, c - u + v],
+                        fill,
+                        stroke,
+                    ));
+                }
+                TrimSpot::Corner | TrimSpot::End => {
+                    let square = egui::Rect::from_center_size(c, egui::vec2(8.0, 8.0));
+                    painter.rect_filled(square, 0.0, fill);
+                    painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
+                }
+            }
+        }
+        handles.into_iter().map(|h| h.at).collect()
+    }
+
+    /// The cursor over a handle of picked trim: the way it goes.
+    fn trim_cursor(&self) -> Option<egui::CursorIcon> {
+        if self.tool.kind() != ToolKind::Select || self.tool.is_modal() {
+            return None;
+        }
+        let p = self.drawing.view.pointer?;
+        let h = self.drawing.editor.trim_handle_at(p.raw, p.tolerance)?;
+        let Some(along) = h.along else {
+            return Some(egui::CursorIcon::Move);
+        };
+        Some(resize_along(self.drawing.view.camera.turn.apply(along)))
+    }
+
     /// The cursor over a transform handle, or inside a picked area a drag would move.
     fn transform_cursor(&mut self) -> Option<egui::CursorIcon> {
         use drift_edit::transform::Handle;
@@ -3246,14 +3323,7 @@ impl DriftApp {
             return None;
         };
         let v = self.drawing.view.camera.turn.apply(f.corner - center);
-        // Screen directions: y is down.
-        let eighth = (v.y.atan2(v.x) / std::f64::consts::FRAC_PI_4).round() as i64;
-        Some(match eighth.rem_euclid(4) {
-            0 => egui::CursorIcon::ResizeHorizontal,
-            1 => egui::CursorIcon::ResizeNeSw,
-            2 => egui::CursorIcon::ResizeVertical,
-            _ => egui::CursorIcon::ResizeNwSe,
-        })
+        Some(resize_along(v))
     }
 
     pub(crate) fn pan_and_zoom(
@@ -3572,6 +3642,31 @@ fn relation_name(kind: GuideKind) -> Option<&'static str> {
 /// first frame after a tab switch lays out against the other tab's box; paint corrects it.)
 pub(crate) fn glyph_keep_clear_id(canvas: egui::Id) -> egui::Id {
     canvas.with("relation_glyphs_keep_clear")
+}
+
+/// Where a canvas keeps the places of the trim handles it drew, likewise.
+fn trim_keep_clear_id(canvas: egui::Id) -> egui::Id {
+    canvas.with("relation_glyphs_keep_clear_of_trim")
+}
+
+/// The resize cursor nearest the direction `v` on the view (y up).
+fn resize_along(v: DVec2) -> egui::CursorIcon {
+    // Screen directions: y is down.
+    let eighth = (v.y.atan2(v.x) / std::f64::consts::FRAC_PI_4).round() as i64;
+    match eighth.rem_euclid(4) {
+        0 => egui::CursorIcon::ResizeHorizontal,
+        1 => egui::CursorIcon::ResizeNeSw,
+        2 => egui::CursorIcon::ResizeVertical,
+        _ => egui::CursorIcon::ResizeNwSe,
+    }
+}
+
+/// Where trim handles take the pointer, on screen.
+fn trim_handle_rects(at: &[DVec2], map: &ScreenMap) -> Vec<egui::Rect> {
+    let side = egui::Vec2::splat(1.5 * PICK_RADIUS as f32);
+    (at.iter())
+        .map(|at| egui::Rect::from_center_size(map.to_screen(*at), side))
+        .collect()
 }
 
 /// Where a transform box's handles take the pointer, on screen: a square the handle reach

@@ -357,12 +357,13 @@ impl Editor {
     /// offset stays outward or inward.
     pub(crate) fn copy_offsets_onto(
         &mut self,
+        picked: &BTreeSet<EntityId>,
         curves: &dyn Fn(EntityId) -> Option<EntityId>,
         mirrored: bool,
     ) {
         let records: Vec<Offset> = self.doc.offsets().map(|(_, o)| o.clone()).collect();
         copy_offsets(&records, &mut self.doc, curves, mirrored);
-        self.copy_sweeps_onto(curves, mirrored);
+        self.copy_sweeps_onto(picked, curves, mirrored);
     }
 }
 
@@ -387,8 +388,9 @@ pub(crate) fn copied_as_records(
     // (Along curves that aren't copied themselves, an offset's or a wall's faces, which are made
     // again only later, a sweep's lines are copied as plain ones.)
     let copied: Vec<EntityId> = crate::sweeps::along_copied(doc, curves)
+        .into_iter()
         .filter(|(_, s)| !s.source.iter().any(|c| left_out.contains(c)))
-        .flat_map(|(_, s)| s.made.entities())
+        .flat_map(|(_, s)| s.made.entities().collect::<Vec<_>>())
         .collect();
     left_out.extend(copied);
     (records, left_out)

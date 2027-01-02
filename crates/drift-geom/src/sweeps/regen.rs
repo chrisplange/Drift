@@ -50,6 +50,12 @@ pub fn check(doc: &Document, s: &Sweep) -> Result<(), SweepError> {
     sweep(doc, &chain, closed, &lines, &settings).map(|_| ())
 }
 
+/// The path of `s` in travel order, each curve with whether it runs as stored, and whether it
+/// closes.
+pub fn path(doc: &Document, s: &Sweep) -> Option<(Vec<(EntityId, bool)>, bool)> {
+    path_of(doc, s)
+}
+
 /// Whether the path of `s` closes.
 pub fn path_closes(doc: &Document, s: &Sweep) -> bool {
     path_of(doc, s).is_some_and(|(_, closed)| closed)

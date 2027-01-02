@@ -134,7 +134,7 @@ impl Editor {
                 }
                 self.copy_fills_onto(|e| map.get(&e).copied(), |p| transform(k, p));
                 self.copy_walls_onto(&|e| map.get(&e).copied(), &|p| transform(k, p), false);
-                self.copy_offsets_onto(&|e| map.get(&e).copied(), false);
+                self.copy_offsets_onto(&picked, &|e| map.get(&e).copied(), false);
                 self.copy_groups_onto(|e| map.get(&e).copied());
                 let mut steps: BTreeMap<drift_core::InstanceId, drift_core::InstanceId> =
                     BTreeMap::new();

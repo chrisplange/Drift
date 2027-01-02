@@ -574,6 +574,7 @@ fn ai_corpus() -> Vec<(&'static str, Vec<u8>)> {
         ("masks with no shape", ai_file("W n q W n 5 5 m h W n 0 0 m 9 9 L W N H W N 1 1 m 5 5 L S Q 0 0 m 9 0 L 9 9 L h W n 1 1 m 5 5 L S")),
         ("masks of odd numbers", ai_file("q 1e308 -1e308 m 1e300 0 L 0 1e308 L h W n 0 0 m 1e300 5 L S 0 0 m 60 5 L 5 5 L b 0 0 m 1e-300 0 L 0 1e-300 L h W b Q")),
         ("a mask of many rings", ai_file(&format!("q *u {} *U 0 0 m 90 90 L S Q", "0 0 m 50 0 L 50 50 L 0 50 L h W n\n".repeat(1500)))),
+        ("a fill of one ring many times over", ai_file(&format!("*u {} *U", "0 0 m 50 0 L 50 50 L 0 50 L f\n".repeat(1500)))),
         ("compound never ended", ai_file(&"*u 0 0 m 1 1 L 1 0 L f\n".repeat(3000))),
         ("text never ended", ai_file(&"0 To (a) Tx\n".repeat(3000))),
         ("string never ended", ai_file("0 0 m 5 5 L S (((((((")),

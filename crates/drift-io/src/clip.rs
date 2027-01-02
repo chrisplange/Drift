@@ -42,6 +42,9 @@ const INDEXED: usize = 64;
 pub struct Clip {
     rings: Vec<Vec<DVec2>>,
     winding: bool,
+    /// How many times over each edge is there, where rings drawn on themselves are kept once (else
+    /// none: each is there once).
+    times: Vec<i32>,
     /// For what is in any of several regions: those, and where they are. (`rings` has them all.)
     parts: Option<(Vec<Clip>, BoxIndex)>,
     /// Made when first asked for, if there are [`INDEXED`] edges or more.
@@ -121,6 +124,7 @@ impl Clip {
         Clip {
             rings: vec![vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]],
             winding: false,
+            times: Vec::new(),
             parts: None,
             index: OnceCell::new(),
             looked: Cell::new(0),
@@ -218,6 +222,7 @@ impl Clip {
         Some(Clip {
             rings,
             winding: false,
+            times: Vec::new(),
             parts: None,
             index: OnceCell::new(),
             looked: Cell::new(0),
@@ -236,19 +241,19 @@ impl Clip {
         })
     }
 
-    /// Every edge that may meet `area`, given to `test`: all of them, for a small clip.
-    fn near(&self, area: impl FnOnce(f64) -> Bounds, mut test: impl FnMut(DVec2, DVec2)) {
-        let mut test = |a, b| {
+    /// Every edge that may meet `area`, with its number, given to `test`: all of them, for a small clip.
+    fn near(&self, area: impl FnOnce(f64) -> Bounds, mut test: impl FnMut(usize, DVec2, DVec2)) {
+        let mut test = |k, a, b| {
             self.looked.set(self.looked.get() + 1);
-            test(a, b);
+            test(k, a, b);
         };
         #[cfg(test)]
-        let mut test = |a, b| {
+        let mut test = |k, a, b| {
             LOOKED.with(|n| n.set(n.get() + 1));
-            test(a, b);
+            test(k, a, b);
         };
         if self.rings.iter().map(Vec::len).sum::<usize>() < INDEXED {
-            self.edges().for_each(|(a, b)| test(a, b));
+            (self.edges().enumerate()).for_each(|(k, (a, b))| test(k, a, b));
             return;
         }
         let index = self.index.get_or_init(|| {
@@ -270,7 +275,7 @@ impl Clip {
         });
         for k in index.boxes.near(&area(index.right)) {
             let (a, b) = index.edges[k];
-            test(a, b);
+            test(k, a, b);
         }
     }
 
@@ -291,9 +296,9 @@ impl Clip {
                 min: p,
                 max: DVec2::new(right.max(p.x), p.y),
             },
-            |a, b| {
+            |k, a, b| {
                 if (a.y > p.y) != (b.y > p.y) && left_of(p, a, b) {
-                    turns += self.turn(a, b);
+                    turns += self.turn(a, b) * self.times.get(k).copied().unwrap_or(1);
                 }
             },
         );
@@ -315,7 +320,6 @@ impl Clip {
             max: a.max(b) + BESIDE,
         };
         let boxes = BoxIndex::new(edges.iter().map(|(_, a, b)| around(*a, *b)));
-        let bits = |p: DVec2| (p.x.to_bits(), p.y.to_bits());
         let mut found: Vec<Ring> = Vec::with_capacity(self.rings.len());
         let mut rest = &edges[..];
         for (k, ring) in self.rings.iter().enumerate() {
@@ -372,11 +376,6 @@ impl Clip {
                 inner,
             });
         }
-        // One drawn twice is there once.
-        let mut seen = std::collections::HashSet::new();
-        let twice: Vec<bool> = (self.rings.iter())
-            .map(|r| !seen.insert(r.iter().map(|p| bits(*p)).collect::<Vec<_>>()))
-            .collect();
         let size: Vec<f64> = self.rings.iter().map(|r| area(r).abs()).collect();
         let outlines = BoxIndex::new(self.rings.iter().map(|r| {
             let mut b = Bounds::EMPTY;
@@ -387,11 +386,11 @@ impl Clip {
         for (k, ring) in found.iter().enumerate() {
             let probe = ring.inner.first().copied();
             let probe = probe.or(self.rings[k].first().copied()).unwrap_or_default();
-            let mut drop = twice[k];
-            if ring.covered && !drop {
+            let mut drop = false;
+            if ring.covered {
                 // What it is directly in fills it already, unless that is a hole.
                 let mut round = outlines.near(&Bounds::from_point(probe));
-                round.retain(|&j| !twice[j] && (size[j], k) > (size[k], j));
+                round.retain(|&j| (size[j], k) > (size[k], j));
                 round.sort_by(|a, b| size[*a].total_cmp(&size[*b]));
                 for j in round {
                     spend(self.rings[j].len() * ring.inner.len())?;
@@ -476,7 +475,7 @@ impl Clip {
                     max: DVec2::new(right.max(hi.x), hi.y),
                 }
             },
-            |a, b| {
+            |_, a, b| {
                 // The points level with the edge.
                 let (low, high) = (a.y.min(b.y), a.y.max(b.y));
                 let (from, to) = if rising {
@@ -556,7 +555,7 @@ impl Clip {
                 max: from.max(a).max(b).max(to),
             },
         };
-        self.near(area, |e0, e1| {
+        self.near(area, |_, e0, e1| {
             let d = e1 - e0;
             let len2 = d.length_squared();
             if len2 < tolerance::NONE * tolerance::NONE {
@@ -865,11 +864,44 @@ pub(crate) fn winding_rings(
     rings: Vec<Vec<DVec2>>,
     budget: &mut usize,
 ) -> Option<Vec<Option<(bool, DVec2)>>> {
-    let mut region = Clip::from_rings(rings)?;
+    // One drawn many times over is looked at once, counting for as many: each would meet all the
+    // others, along all of it.
+    let mut seen = std::collections::HashMap::new();
+    let mut once: Vec<Vec<DVec2>> = Vec::new();
+    let mut times: Vec<i32> = Vec::new();
+    // (Of those there are, which each is, if it is the first of them.)
+    let first: Vec<Option<usize>> = (rings.into_iter())
+        .map(|ring| {
+            let key: Vec<_> = ring.iter().map(|p| bits(*p)).collect();
+            let k = *seen.entry(key).or_insert(once.len());
+            if let Some(n) = times.get_mut(k) {
+                *n += 1;
+                return None;
+            }
+            once.push(ring);
+            times.push(1);
+            Some(k)
+        })
+        .collect();
+    let times = (once.iter().zip(&times))
+        .flat_map(|(ring, n)| std::iter::repeat_n(*n, ring.len()))
+        .collect();
+    let mut region = Clip::from_rings(once)?;
     region.winding = true;
+    region.times = times;
     let found = region.told_apart(*budget);
     *budget = budget.saturating_sub(region.looked.get());
-    found
+    let found = found?;
+    Some(
+        (first.into_iter())
+            .map(|k| found.get(k?).copied().flatten())
+            .collect(),
+    )
+}
+
+/// A point as it is stored, to tell whether another is the very same.
+fn bits(p: DVec2) -> (u64, u64) {
+    (p.x.to_bits(), p.y.to_bits())
 }
 
 /// What is known of a ring: whether it is filled, whether what is filled goes on past it all
@@ -1283,6 +1315,34 @@ mod tests {
         ]);
         assert_eq!(runs(&clip, 3.0), [(0.0, 4.0), (8.0, 12.0)]);
         assert_eq!(runs(&clip, 7.0), [(0.0, 12.0)]);
+    }
+
+    #[test]
+    fn a_ring_drawn_many_times_over_is_looked_at_once_and_counts_for_as_many() {
+        let ring = |x0: f64, y0: f64, x1: f64, y1: f64, back: bool| {
+            let mut r = vec![v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1)];
+            if back {
+                r.reverse();
+            }
+            r
+        };
+        let told = |rings: Vec<Vec<DVec2>>| {
+            let mut budget = 40_000_000;
+            let found = winding_rings(rings, &mut budget).expect("told apart");
+            let kinds: Vec<Option<bool>> = found.iter().map(|k| k.map(|(f, _)| f)).collect();
+            (kinds, 40_000_000 - budget)
+        };
+        let (kinds, looked) = told(vec![ring(0.0, 0.0, 50.0, 50.0, false); 1500]);
+        assert_eq!(kinds[0], Some(true));
+        assert!(kinds[1..].iter().all(Option::is_none));
+        assert!(looked < 1000, "{looked} edges looked at");
+        // Twice round, and once back inside: still filled there. As often back: a hole.
+        let out = ring(0.0, 0.0, 50.0, 50.0, false);
+        let back = ring(10.0, 10.0, 20.0, 20.0, true);
+        let twice = told(vec![out.clone(), out.clone(), back.clone()]).0;
+        assert_eq!(twice, [Some(true), None, None]);
+        let both = told(vec![out.clone(), out, back.clone(), back]).0;
+        assert_eq!(both, [Some(true), None, Some(false), None]);
     }
 
     /// A star of `corners`, which lines across it cross many times.

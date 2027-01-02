@@ -4676,10 +4676,15 @@ fn a_rooms_sizes_are_there_once_and_as_asked() {
 /// The lines a script comes to with its loops and conditions worked out.
 fn written_out(s: &Session, script: &str, picks: Result<&flow::Picks, &str>) -> Vec<String> {
     let lines = lex::lines(script).expect("its lines");
-    match flow::expand(lines, &s.editor.doc, picks) {
+    match flow::expand(lines, &s.editor.doc, picks, soon()) {
         Ok(lines) => lines.iter().map(|l| l.text.trim().to_owned()).collect(),
         Err(e) => panic!("{}", e.text()),
     }
+}
+
+/// A deadline no test comes to.
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(600)
 }
 
 fn no_picks() -> Result<&'static flow::Picks, &'static str> {
@@ -4875,10 +4880,119 @@ fn a_script_takes_what_is_picked() {
     let err = |script: &str| {
         let lines = lex::lines(script).unwrap();
         let none = flow::Picks::default();
-        flow::expand(lines, &s.editor.doc, Ok(&none))
+        flow::expand(lines, &s.editor.doc, Ok(&none), soon())
             .unwrap_err()
             .text()
     };
     assert!(err("equal selection").contains("picked in Drift"));
     assert!(err("for c in selection.copies\nend").contains("no block copy"));
+}
+
+// (What a review of #1067 found.)
+
+/// Parts of a curve known by its id, or named with `use`, as scripts run.
+#[test]
+fn curves_known_by_id_have_ends_and_centres() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "line a from 0,0 to 1000,0\ncircle c r 50 at 0,500\narc k centre 0,0 from 100,0 to 0,100",
+    );
+    let (a, c, k) = (id(&v, "a"), id(&v, "c"), id(&v, "k"));
+    let v = run(
+        &mut s,
+        &format!(
+            "fix {a}.start\nuse {a} {c} as both\nuse {c} as one\n\
+             line j from {a}.end to {c}.center\nline m from both[1].start to one.center\n\
+             line n from {k}.start to 900,900"
+        ),
+    );
+    let ends = |l: &str| {
+        let e = drift_core::EntityId(id(&v, l)[1..].parse().unwrap());
+        let drift_core::EntityKind::Line { a, b } = s.editor.doc.get(e).unwrap().kind else {
+            panic!("{l} is a line")
+        };
+        [a, b].map(|p| s.editor.doc.point(p).unwrap())
+    };
+    assert_eq!(ends("j"), [(1000.0, 0.0).into(), (0.0, 500.0).into()]);
+    assert_eq!(ends("m"), [(0.0, 0.0).into(), (0.0, 500.0).into()]);
+    assert_eq!(ends("n")[0], (100.0, 0.0).into());
+    let e = run_err(&mut s, &format!("fix {c}.start"));
+    assert!(
+        e["error"].as_str().unwrap().contains("no part `start`"),
+        "{e}"
+    );
+}
+
+/// Only what a script with loops asks for is given up by the clock, and nothing is kept.
+#[test]
+fn a_loop_that_takes_too_long_is_given_up() {
+    let mut s = Session::new();
+    let by =
+        |s: &mut Session, script: &str| call_by(s, &json!({ "script": script }), Instant::now());
+    let out = by(
+        &mut s,
+        "point o at 0,0\nfor i in 1..3\n  point p{i} at i,0\nend",
+    );
+    assert!(
+        out.is_error && out.json.to_string().contains("split it"),
+        "{}",
+        out.json
+    );
+    assert!(s.editor.doc.is_empty());
+    // Nothing written out, but still looked at.
+    let out = by(&mut s, "for i in 1..3\n  if i > 5\n    on a\n  end\nend");
+    assert!(out.is_error, "{}", out.json);
+    let out = by(&mut s, "point a at 0,0\npoint b at 1,0");
+    assert!(!out.is_error, "{}", out.json);
+}
+
+#[test]
+fn conditions_go_by_units_and_stop_when_known() {
+    let s = Session::new();
+    let mut inch = Session::new();
+    ok(&mut inch, "new_drawing", json!({ "units": "in" }));
+    let out = |s: &Session, script: &str| written_out(s, script, no_picks()).pop().unwrap();
+    // An area and a plain number: the drawing's unit, squared.
+    let area = "let W = 30\nlet D = 2\nif W*D = 60\n  on yes_it_is\nend";
+    assert_eq!(out(&inch, area), "on yes_it_is");
+    assert_eq!(out(&s, area), "on yes_it_is");
+    // What is left to see doesn't matter once it is known.
+    let guard =
+        "for i in 1..2\n  let v{i} = i number\n  if i > 1 and v{i-1} = 1\n    on a{i}\n  end\nend";
+    assert_eq!(out(&s, guard), "on a2");
+    assert_eq!(out(&s, "if 1 or nowhere > 2\n  on a\nend"), "on a");
+    // (Brackets and braces together; the other values in quotes with a loop's.)
+    let names = "let N = 3\nfor i in 2..2\n  label q[{i}] \"{i} of {N}, {huh}\"\nend";
+    assert_eq!(out(&s, names), "label q[2] \"2 of 3, {huh}\"");
+}
+
+#[test]
+fn errors_say_the_line_and_turn_at_fault() {
+    let mut s = Session::new();
+    // A `let` that can't be worked out, not the line that goes by it.
+    let e = run_err(&mut s, "let W = Q*2\nif W > 3\n  on a\nend");
+    assert_eq!(e["line"], 1, "{e}");
+    assert!(e["error"].as_str().unwrap().contains('Q'));
+    // The turn that made what is at fault.
+    let e = run_err(
+        &mut s,
+        "for i in 1..3\n  line t{i} from 0,i*500 to i*100,i*500 length i*100 mm\nend\ndim t1.start to t1.end = 70",
+    );
+    let text = e["error"].as_str().unwrap();
+    assert!(
+        text.contains("line t1 from") && !text.contains("line t3"),
+        "{text}"
+    );
+}
+
+/// A drawing with a layer or block called `selection` from before is as it was.
+#[test]
+fn a_drawings_own_selection_stays_its_own() {
+    let mut s = Session::new();
+    run(&mut s, "layer selection\npoint p at 0,0 on selection");
+    run(&mut s, "point q at 10,0 on selection");
+    let mut s = Session::new();
+    run(&mut s, "circle c r 5 at 0,0\nblock selection of c");
+    run(&mut s, "place q selection at 100,0");
 }

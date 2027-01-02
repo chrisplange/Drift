@@ -1058,6 +1058,33 @@ fn an_assistants_script_takes_the_users_picks() {
     let ed = &mut h.state_mut().drawing.editor;
     assert!(ed.doc.constraints_on(a).count() >= 2 && ed.doc.constraints_on(b).count() >= 2);
     assert_eq!(ed.history.undo_label(), Some("Assistant: script"));
+    // Trying a script, or one that fails, leaves the picks as they were, used up or not.
+    ed.selection = [a, b].into();
+    let using = "block Pair of selection";
+    let failing = format!("{using}\nplace k Pair at 0,0 with Nothing = 3 mm");
+    for args in [
+        json!({ "script": using, "check": true }),
+        json!({ "script": failing }),
+    ] {
+        call(&mut h, &mut c, "run_script", args);
+        let ed = &h.state().drawing.editor;
+        assert_eq!(ed.selection, [a, b].into());
+        assert!(ed.doc.blocks().next().is_none(), "nothing was kept");
+    }
+    let parts = "line across from selection[1].start to selection[2].end\nfor l in selection\n  line up{l} from l.start to 0,9000\nend";
+    let out = call(&mut h, &mut c, "run_script", json!({ "script": parts }));
+    assert!(!out.is_error, "{}", out.json);
+    h.state_mut().drawing.editor.selection = [a, b].into();
+    // A statement beside the `use` put in for it is told of too.
+    let arrays = "for i in 1..2\n  array k{i} of selection 3 by 0,i*3 m\nend";
+    let out = call(&mut h, &mut c, "run_script", json!({ "script": arrays }));
+    let lines = out.json["lines"].to_string();
+    assert!(
+        lines.contains("k1") && lines.contains("\"times\":2"),
+        "{}",
+        out.json
+    );
+    let ed = &mut h.state_mut().drawing.editor;
     ed.selection.clear();
     h.run_steps(2);
     let out = call(

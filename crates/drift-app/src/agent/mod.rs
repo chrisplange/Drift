@@ -194,6 +194,36 @@ pub(crate) fn describe(doc: &drift_core::Document, ids: &[drift_core::EntityId])
     Value::Array(described.collect())
 }
 
+/// What was picked before a call, for one that changes nothing in the end: what it took apart
+/// or used up on the way is picked again once it is undone.
+struct Picked {
+    entities: std::collections::BTreeSet<drift_core::EntityId>,
+    copies: std::collections::BTreeSet<drift_core::InstanceId>,
+    fills: std::collections::BTreeSet<drift_core::FillId>,
+    texts: std::collections::BTreeSet<drift_core::TextId>,
+    midpoints: std::collections::BTreeSet<drift_core::EntityId>,
+    notes: Vec<drift_core::AnnotationRef>,
+    annotation: Option<drift_core::AnnotationId>,
+    area: Option<drift_core::DVec2>,
+    room: Option<drift_core::RoomId>,
+    underlay: Option<drift_core::UnderlayId>,
+}
+
+impl Picked {
+    fn put_back(self, ed: &mut Editor) {
+        ed.selection = self.entities;
+        ed.selected_instances = self.copies;
+        ed.selected_fills = self.fills;
+        ed.selected_texts = self.texts;
+        ed.selected_midpoints = self.midpoints;
+        ed.annotation_picks = self.notes;
+        ed.selected_annotation = self.annotation;
+        ed.selected_region = self.area;
+        ed.selected_room = self.room;
+        ed.selected_underlay = self.underlay;
+    }
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self::new()
@@ -238,6 +268,22 @@ impl Session {
         } else {
             editor.prefs.pick_any_area = true;
             self.editor = editor;
+        }
+    }
+
+    fn picked(&self) -> Picked {
+        let ed = &self.editor;
+        Picked {
+            entities: ed.selection.clone(),
+            copies: ed.selected_instances.clone(),
+            fills: ed.selected_fills.clone(),
+            texts: ed.selected_texts.clone(),
+            midpoints: ed.selected_midpoints.clone(),
+            notes: ed.annotation_picks.clone(),
+            annotation: ed.selected_annotation,
+            area: ed.selected_region,
+            room: ed.selected_room,
+            underlay: ed.selected_underlay,
         }
     }
 
@@ -413,6 +459,7 @@ impl Session {
         let info_before = self.editor.out.info.clone();
         // Where every point is, to say so if the edit shifts the sketch as a whole.
         let was = self.point_places();
+        let picked = self.picked();
         let result = f(self);
         if self.editor.doc.in_transaction() {
             self.editor.doc.rollback();
@@ -465,6 +512,7 @@ impl Session {
                 ed.out.notice = None;
                 ed.out.info = None;
                 ed.out.fill_changes.clear();
+                picked.put_back(ed);
                 ed.sync();
                 Err(format!("{e} (nothing was changed)"))
             }

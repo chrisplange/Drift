@@ -17,18 +17,23 @@
 //! Conditions and ranges go by the drawing's variables and the `let` lines before them, as
 //! they are when the script runs: what a loop made doesn't follow them afterwards.
 
+use std::collections::HashMap;
+
 use drift_core::expr;
-use drift_core::units::{Dim, Kind as VKind, Quantity};
+use drift_core::units::{Kind as VKind, Quantity};
 use drift_core::{Document, EntityId, InstanceId, Variable, params};
 
 use super::errors::ScriptError;
+use web_time::Instant;
+
 use super::lex::{Line, Tok, Token, tokens, with_unit};
 use super::parse::{self, Stmt, VarKind};
 
 type R<T> = Result<T, ScriptError>;
 
 /// The most lines a script may come to with its loops written out, and turns its loops may
-/// take: a slip in a range is an error, not a window that hangs.
+/// take: a slip in a range is an error at once. (What is within them and still takes long is
+/// given up by the clock: see `LONGEST` in the script's module.)
 const MOST_LINES: usize = 2000;
 const MOST_TURNS: usize = 10_000;
 /// How deep `for` and `if` may go in each other.
@@ -175,6 +180,8 @@ fn end(rest: &mut std::iter::Peekable<std::vec::IntoIter<Line>>, of: &Line) -> R
 struct Vars {
     doc: Document,
     eval: params::Evaluation,
+    /// The `let` lines that can't be worked out, by their variable.
+    failed: HashMap<String, ScriptError>,
 }
 
 impl Vars {
@@ -182,11 +189,13 @@ impl Vars {
         Self {
             eval: params::evaluate(doc),
             doc: doc.clone(),
+            failed: HashMap::new(),
         }
     }
 
-    /// What a `let` line does, as running it will. (One that fails is told of when it runs.)
-    fn set(&mut self, name: &str, text: &str, kind: Option<VarKind>) {
+    /// What a `let` line does, as running it will. (One that fails is told of when it runs, or
+    /// when a loop or condition goes by it.)
+    fn set(&mut self, line: &Line, name: &str, text: &str, kind: Option<VarKind>) {
         let known = self.doc.variable_named(name);
         let kinds: &[VKind] = match (kind, known.and_then(|id| self.doc.variable(id))) {
             (Some(VarKind::Length), _) => &[VKind::Length],
@@ -201,7 +210,15 @@ impl Vars {
             let read = |t: &String| params::evaluate_text(&self.doc, &self.eval, t, *k).ok();
             Some((*k, texts.iter().flatten().find_map(read)?.text))
         });
-        let Some((kind, expr)) = found else { return };
+        let Some((kind, expr)) = found else {
+            let why = params::evaluate_text(&self.doc, &self.eval, text, kinds[0]);
+            let why = why.map_or_else(|e| e.0, |_| "it can't be worked out".into());
+            let at = line.text.find(text).unwrap_or(0);
+            let e = err(line, format!("`{text}`: {why}")).span(at, at + text.len());
+            self.failed.insert(name.to_owned(), e);
+            return;
+        };
+        self.failed.remove(name);
         let done = match known {
             Some(id) => (self.doc.set_variable_kind(id, kind))
                 .and_then(|()| self.doc.set_variable_expr(id, &expr)),
@@ -217,6 +234,12 @@ impl Vars {
         if done.is_ok() {
             self.eval = params::evaluate(&self.doc);
         }
+    }
+
+    /// The `let` line that a value in `text` can't be worked out for, if that is why.
+    fn blame(&self, text: &str) -> Option<ScriptError> {
+        let names = expr::parse(text).ok()?.identifiers();
+        names.iter().find_map(|n| self.failed.get(n).cloned())
     }
 
     fn value(&self, text: &str) -> Result<Quantity, String> {
@@ -238,13 +261,10 @@ impl Vars {
         )
     }
 
-    /// `q` as a plain number: a length in the drawing's unit, as it is typed.
+    /// `q` as a plain number: a length in the drawing's unit, as it is typed, and an area in
+    /// that unit squared.
     fn plain(&self, q: Quantity) -> f64 {
-        if q.dim == Dim::LENGTH {
-            q.value / self.doc.units().length.mm_per_unit()
-        } else {
-            q.value
-        }
+        q.value / (self.doc.units().length.mm_per_unit()).powi(i32::from(q.dim.length))
     }
 }
 
@@ -258,7 +278,7 @@ struct Expander<'a> {
     source: &'a Document,
     /// The variables, worked out once a loop or condition asks; until then, the `let`s seen.
     vars: Option<Vars>,
-    lets: Vec<(String, String, Option<VarKind>)>,
+    lets: Vec<(Line, String, String, Option<VarKind>)>,
     /// What is picked; or why there is no saying. None where the script has its own `selection`.
     picks: Option<Result<&'a Picks, &'a str>>,
     /// The names already given to what is picked, by a `use` line put in.
@@ -266,6 +286,7 @@ struct Expander<'a> {
     /// The loops a line is in: their variables and what those are now.
     bound: Vec<(String, String)>,
     turns: usize,
+    deadline: Instant,
     out: Vec<Line>,
 }
 
@@ -275,6 +296,7 @@ pub(super) fn expand(
     lines: Vec<Line>,
     doc: &Document,
     picks: Result<&Picks, &str>,
+    deadline: Instant,
 ) -> R<Vec<Line>> {
     let plain = |l: &Line| {
         !matches!(word(l, 0), Some("for" | "if" | "else" | "end"))
@@ -289,6 +311,8 @@ pub(super) fn expand(
     }
     // (A script from before there was a `selection` may have one of its own.)
     let own = doc.variable_named("selection").is_some()
+        || doc.layers().any(|(_, l)| l.name == "selection")
+        || doc.blocks().any(|(_, b)| b.name == "selection")
         || lines.iter().any(|l| {
             let k = 1 + usize::from(word(l, 0) == Some("construction"));
             let names = !matches!(word(l, 0), Some(w) if LISTS[..10].contains(&w)
@@ -316,6 +340,7 @@ pub(super) fn expand(
         used: Vec::new(),
         bound: Vec::new(),
         turns: 0,
+        deadline,
         out: Vec::new(),
     };
     e.nodes(&nodes)?;
@@ -326,14 +351,22 @@ impl Expander<'_> {
     fn vars(&mut self) -> &Vars {
         let source = self.source;
         let vars = self.vars.get_or_insert_with(|| Vars::new(source));
-        for (name, text, kind) in self.lets.drain(..) {
-            vars.set(&name, &text, kind);
+        for (line, name, text, kind) in self.lets.drain(..) {
+            vars.set(&line, &name, &text, kind);
         }
         vars
     }
 
     fn nodes(&mut self, nodes: &[Node]) -> R<()> {
         for node in nodes {
+            if !self.bound.is_empty() && Instant::now() >= self.deadline {
+                let (Node::Line(l) | Node::For { head: l, .. }) = node else {
+                    let Node::If(arms) = node else { continue };
+                    let l = &arms[0].0;
+                    return Err(super::too_long(l.number, &l.text).within(self.within()));
+                };
+                return Err(super::too_long(l.number, &l.text).within(self.within()));
+            }
             match node {
                 Node::Line(line) => {
                     let line = self.written_out(line)?;
@@ -341,7 +374,7 @@ impl Expander<'_> {
                         && let Ok(st) = parse::statement(&line)
                         && let Stmt::Let { name, value, kind } = st.stmt
                     {
-                        self.lets.push((name, value.text, kind));
+                        self.lets.push((line.clone(), name, value.text, kind));
                     }
                     self.push(line)?;
                 }
@@ -488,35 +521,80 @@ impl Expander<'_> {
             "no" | "false" => return Ok(Quantity::number(0.0)),
             _ => {}
         }
-        (self.vars().value(text)).map_err(|e| {
+        let vars = self.vars();
+        vars.value(text).map_err(|e| {
+            if let Some(e) = vars.blame(text) {
+                return e;
+            }
             err(line, format!("`{text}`: {e}"))
                 .span(start, end)
                 .hint("a loop or condition goes by numbers, variables of the drawing, and `let` lines before it")
         })
     }
 
-    /// Whether an `if` or `else if` line's condition holds.
+    /// Whether an `if` or `else if` line's condition holds. What is left to see once that is
+    /// known isn't looked at, so `if i > 1 and …t{i-1}…` does as it says.
     fn holds(&mut self, head: &Line) -> R<bool> {
-        let line = self.written_out(head)?;
-        let start = if word(&line, 0) == Some("else") { 2 } else { 1 };
-        let n = line.tokens.len();
+        let start = if word(head, 0) == Some("else") { 2 } else { 1 };
+        let n = head.tokens.len();
         if start >= n {
-            return Err(err(&line, "`if` needs a condition, such as `if N > 3`"));
+            return Err(err(head, "`if` needs a condition, such as `if N > 3`"));
         }
         // `or` between groups of `and`.
-        let (mut any, mut all, mut a) = (false, true, start);
+        let (mut all, mut a) = (true, start);
         for k in start..=n {
-            let joint = if k == n { Some("or") } else { word(&line, k) };
-            if matches!(joint, Some("and" | "or")) {
-                all &= self.compared(&line, a, k)?;
-                a = k + 1;
-                if joint == Some("or") {
-                    any |= all;
-                    all = true;
+            let joint = if k == n { Some("or") } else { word(head, k) };
+            if !matches!(joint, Some("and" | "or")) {
+                continue;
+            }
+            if a >= k {
+                return Err(err(head, "a value is missing here").span(
+                    head.tokens.get(a).map_or(head.text.len(), |t| t.start),
+                    head.text.len(),
+                ));
+            }
+            all = all && self.part_holds(head, a, k)?;
+            a = k + 1;
+            if joint == Some("or") {
+                // (A group is done: it holds, or the next may.)
+                if all && k < n {
+                    // (What follows is at least there.)
+                    return if a < n {
+                        Ok(true)
+                    } else {
+                        Err(err(head, "a value is missing here"))
+                    };
                 }
+                if k == n {
+                    return Ok(all);
+                }
+                all = true;
             }
         }
-        Ok(any)
+        Ok(all)
+    }
+
+    /// Whether tokens `a..b` of a condition hold, a loop's variables written into them alone.
+    fn part_holds(&mut self, head: &Line, a: usize, b: usize) -> R<bool> {
+        let toks = head.tokens[a..b].to_vec();
+        // (Where it stands in the line, for the marker under it.)
+        let (from, to) = (toks[0].start, toks[toks.len() - 1].end);
+        let blank = |s: &str| " ".repeat(s.len());
+        let part = Line {
+            text: format!("{}{}", blank(&head.text[..from]), &head.text[from..to]),
+            tokens: toks,
+            ..head.clone()
+        };
+        let whole = |mut e: ScriptError| {
+            // (Nothing written into it: the line as it is says more.)
+            if e.source == part.text {
+                e.source = head.text.clone();
+            }
+            e
+        };
+        let line = self.written_out(&part).map_err(whole)?;
+        let n = line.tokens.len();
+        self.compared(&line, 0, n).map_err(whole)
     }
 
     /// One comparison, or a value that is yes unless it is 0.
@@ -619,7 +697,9 @@ impl Expander<'_> {
                 Tok::Word(w) if !(k > 0 && is(k - 1, '.') && toks[k - 1].end == t.start) => {
                     if let Some((_, v)) = self.bound.iter().find(|(n, _)| n == w) {
                         edits.push((t.start, t.end, bracketed(v.clone())));
-                    } else if let Some(p) = self.picked(&here, k)? {
+                    } else if !names_other(toks, k)
+                        && let Some(p) = self.picked(&here, k)?
+                    {
                         let text = self.selected(&here, &p)?;
                         edits.push((t.start, toks[p.end - 1].end, text));
                         k = p.end;
@@ -627,18 +707,26 @@ impl Expander<'_> {
                     }
                 }
                 Tok::Str(s) if s.contains('{') => {
-                    // (Words in quotes keep their braces but for a loop's variables.)
+                    // (Words in quotes keep their braces, unless a loop's variable is in some:
+                    // then whatever has a value is written in.)
+                    let mut found = Vec::new();
                     let mut at = t.start + 1;
                     while let Some(a) = line.text[at..t.end].find('{').map(|i| at + i) {
                         let Some(b) = line.text[a..t.end].find('}').map(|i| a + i) else {
                             break;
                         };
                         let inner = tokens(&line.text[a + 1..b]).unwrap_or_default();
-                        if self.mentions(&inner, 0, '}') {
-                            let text = self.braces(&here, a + 1, b)?;
-                            edits.push((a, b + 1, text));
-                        }
+                        found.push((a, b, self.mentions(&inner, 0, '}')));
                         at = b + 1;
+                    }
+                    if found.iter().any(|(.., of_loop)| *of_loop) {
+                        for (a, b, of_loop) in found {
+                            match self.braces(&here, a + 1, b) {
+                                Ok(text) => edits.push((a, b + 1, text)),
+                                Err(e) if of_loop => return Err(e),
+                                Err(_) => {}
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -693,20 +781,48 @@ impl Expander<'_> {
         }
         let off = |m: String| err(line, m).span(a, b);
         let toks = tokens(&line.text[a..b]).map_err(|(_, m)| off(m))?;
+        let sub = Line {
+            text: line.text[a..b].to_owned(),
+            tokens: toks,
+            ..line.clone()
+        };
         let mut text = String::new();
-        let mut at = 0;
-        for t in &toks {
-            if let Tok::Word(w) = &t.tok
-                && let Some((_, v)) = self.bound.iter().find(|(n, _)| n == w)
-            {
-                text.push_str(&line.text[a + at..a + t.start]);
-                text.push_str(&bracketed(v.clone()));
-                at = t.end;
-            }
+        let (mut at, mut k) = (0, 0);
+        while let Some(t) = sub.tokens.get(k) {
+            let (new, end) = match &t.tok {
+                // (`[{i}]` is `[i]`.)
+                Tok::Sym('{') => ("(".to_owned(), k + 1),
+                Tok::Sym('}') => (")".to_owned(), k + 1),
+                Tok::Word(w) => {
+                    if let Some((_, v)) = self.bound.iter().find(|(n, _)| n == w) {
+                        (bracketed(v.clone()), k + 1)
+                    } else if let Some(p) =
+                        self.picked(&sub, k).map_err(|e| off(e.message.clone()))?
+                    {
+                        let ids = self
+                            .selected(&sub, &p)
+                            .map_err(|e| off(e.message.clone()))?;
+                        (ids, p.end)
+                    } else {
+                        k += 1;
+                        continue;
+                    }
+                }
+                _ => {
+                    k += 1;
+                    continue;
+                }
+            };
+            text.push_str(&sub.text[at..t.start]);
+            text.push_str(&new);
+            at = sub.tokens[end - 1].end;
+            k = end;
         }
-        text.push_str(&line.text[a + at..b]);
+        text.push_str(&sub.text[at..]);
         let vars = self.vars();
-        let q = (vars.value(text.trim())).map_err(|e| off(format!("`{inner}`: {e}")))?;
+        let q = vars.value(text.trim()).map_err(|e| {
+            (vars.blame(text.trim())).unwrap_or_else(|| off(format!("`{inner}`: {e}")))
+        })?;
         Ok(written(vars.plain(q)))
     }
 
@@ -820,6 +936,16 @@ impl Expander<'_> {
         }
         Ok(name.to_owned())
     }
+}
+
+/// Whether the word at `k` names a layer (`… on Walls`, at the end) or a block's value
+/// (`with Width = 900 mm`), not geometry.
+fn names_other(toks: &[Token], k: usize) -> bool {
+    let is = |k: usize, w: &str| toks.get(k).is_some_and(|t| t.tok == Tok::Word(w.into()));
+    let layer = k + 1 == toks.len() && k > 0 && is(k - 1, "on");
+    let value = toks.get(k + 1).is_some_and(|t| t.tok == Tok::Sym('='))
+        && (is(0, "values") || is(0, "place"));
+    layer || value
 }
 
 /// `selection…` in a line.

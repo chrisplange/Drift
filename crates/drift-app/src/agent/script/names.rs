@@ -255,10 +255,41 @@ fn check_parts(name: &str, kind: &Kind, parts: &[Part]) -> Result<(), (usize, St
                     format!("{name} has {n} entities, so [{i}] is past its end"),
                 ))
             } else {
-                no_more(rest)
+                // (Whether that one has such a part is seen as it runs.)
+                match rest {
+                    [Part::Field(f)] if END_PARTS.contains(&f.as_str()) => Ok(()),
+                    _ => no_more(rest),
+                }
             }
         }
+        (Kind::Used(1), Part::Field(f)) if END_PARTS.contains(&f.as_str()) => no_more(rest),
         (_, p) => Err((0, unknown(&part_text(p)))),
+    }
+}
+
+/// The parts [`entity_part`] may know.
+const END_PARTS: [&str; 4] = ["start", "end", "center", "centre"];
+
+/// The point that is part `name` of an entity known by its id.
+pub(super) fn entity_part(
+    kind: &drift_core::EntityKind,
+    name: &str,
+) -> Option<drift_core::EntityId> {
+    use drift_core::EntityKind::{Arc, Bezier, Circle, Ellipse, EllipseArc, Line, Point};
+    match (kind, name) {
+        (Line { a, .. } | Bezier { a, .. }, "start") => Some(*a),
+        (Line { b, .. } | Bezier { b, .. }, "end") => Some(*b),
+        (Arc { start, .. } | EllipseArc { start, .. }, "start") => Some(*start),
+        (Arc { end, .. } | EllipseArc { end, .. }, "end") => Some(*end),
+        (
+            Circle { center, .. }
+            | Arc { center, .. }
+            | Ellipse { center, .. }
+            | EllipseArc { center, .. },
+            "center" | "centre",
+        ) => Some(*center),
+        (Point(_) | Line { .. } | Circle { .. } | Arc { .. }, _) => None,
+        (Ellipse { .. } | Bezier { .. } | EllipseArc { .. }, _) => None,
     }
 }
 
@@ -319,17 +350,24 @@ impl Checker<'_> {
                         format!("{} doesn't exist in the drawing", p.root),
                     ));
                 }
-                if !p.parts.is_empty() {
-                    return Err(Self::err(
-                        st,
-                        p.span,
-                        format!(
-                            "an id like {} has no parts; `use {} as <name>` doesn't either",
-                            p.root, p.root
-                        ),
-                    ));
+                let Some(part) = p.parts.first() else {
+                    return Ok(());
+                };
+                if let ([Part::Field(f)], Some(e)) = (p.parts.as_slice(), self.doc.get(id))
+                    && entity_part(&e.kind, f).is_some()
+                {
+                    return Ok(());
                 }
-                return Ok(());
+                return Err(Self::err(
+                    st,
+                    p.span,
+                    format!(
+                        "{} has no part `{}`: a curve's are .start and .end where it has ends, \
+                         and .center for one round a centre",
+                        p.root,
+                        part_text(part)
+                    ),
+                ));
             }
             let mut m = format!("`{}` isn't defined", p.root);
             if let Some(g) = closest(&p.root, self.kinds.keys().map(String::as_str)) {

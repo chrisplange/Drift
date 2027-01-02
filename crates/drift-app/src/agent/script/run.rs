@@ -137,7 +137,9 @@ pub(super) struct Runner<'s> {
     dim_bands: Vec<Vec<DVec2>>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
-    pub sources: HashMap<usize, String>,
+    pub sources: Vec<(usize, String)>,
+    /// Which statement made each name.
+    steps_of: HashMap<String, usize>,
     /// The inside of each name as it was before a `trim` first cut it, so that a shape
     /// trimmed open (the first half of a union) can still be trimmed by.
     trim_areas: HashMap<String, Value>,
@@ -740,7 +742,8 @@ impl<'s> Runner<'s> {
             dims_later: Default::default(),
             dim_bands: Vec::new(),
             image: None,
-            sources: HashMap::new(),
+            sources: Vec::new(),
+            steps_of: HashMap::new(),
             trim_areas: HashMap::new(),
             trimmed_into: HashMap::new(),
             exploded: BTreeSet::new(),
@@ -979,6 +982,18 @@ impl<'s> Runner<'s> {
         })
     }
 
+    /// An entity known by its id, or its `.start`, `.end` or `.center`.
+    fn entity_or_part(&self, id: EntityId, parts: &[Part], path: &Path) -> R<Target> {
+        match parts {
+            [] => self.entity_target(id),
+            [Part::Field(f)] => (self.doc().get(id))
+                .and_then(|e| super::names::entity_part(&e.kind, f))
+                .map(Target::Point)
+                .ok_or_else(|| format!("{path}: {id} has no part `{f}`")),
+            _ => Err(format!("{path}: no such part")),
+        }
+    }
+
     fn obj_curves(&self, obj: &Obj) -> Vec<EntityId> {
         let face = |f: usize| self.faces[f].pieces.clone();
         // (Walls by their centrelines: what a wall makes goes with it.)
@@ -1016,7 +1031,7 @@ impl<'s> Runner<'s> {
                         .parse()
                         .map_err(|_| format!("bad id {}", path.root))?,
                 );
-                return self.entity_target(id);
+                return self.entity_or_part(id, &path.parts, path);
             }
             return Err(format!("`{}` isn't defined", path.root));
         };
@@ -1137,8 +1152,11 @@ impl<'s> Runner<'s> {
             }
             (Obj::Used(ids), []) if ids.len() == 1 => return self.entity_target(ids[0]),
             (Obj::Used(ids), []) => Target::Group(ids.clone()),
-            (Obj::Used(ids), [Part::Index(k)]) => {
-                return self.entity_target(*ids.get(k - 1).ok_or_else(bad)?);
+            (Obj::Used(ids), [Part::Index(k), rest @ ..]) => {
+                return self.entity_or_part(*ids.get(k - 1).ok_or_else(bad)?, rest, path);
+            }
+            (Obj::Used(ids), rest) if ids.len() == 1 => {
+                return self.entity_or_part(ids[0], rest, path);
             }
             _ => return Err(bad()),
         })
@@ -1265,6 +1283,7 @@ impl<'s> Runner<'s> {
     fn define(&mut self, name: &str, line: usize, obj: Obj) {
         self.objs.insert(name.to_owned(), obj);
         self.lines_of.insert(name.to_owned(), line);
+        self.steps_of.insert(name.to_owned(), self.step);
     }
 
     fn face(&mut self, line: EntityId, start: EntityId, end: EntityId) -> usize {
@@ -2893,17 +2912,14 @@ impl<'s> Runner<'s> {
         let mut e = ScriptError::new(st.line, &st.source, message.clone())
             .meant(Some(meant(&st.stmt)))
             .within(st.within.clone());
-        let mut related: Vec<usize> = paths_of(&st.stmt)
+        let mut related: Vec<(usize, String)> = paths_of(&st.stmt)
             .iter()
-            .filter_map(|p| self.lines_of.get(&p.root).copied())
-            .filter(|l| *l != st.line)
+            .filter_map(|p| self.sources.get(*self.steps_of.get(&p.root)?).cloned())
+            .filter(|(line, _)| *line != st.line)
             .collect();
-        related.sort_unstable();
+        related.sort();
         related.dedup();
-        e.related = related
-            .into_iter()
-            .map(|l| (l, self.sources.get(&l).cloned().unwrap_or_default()))
-            .collect();
+        e.related = related;
         let lower = message.to_lowercase();
         if matches!(st.stmt, Stmt::Dim { .. })
             && (lower.contains("already defined")

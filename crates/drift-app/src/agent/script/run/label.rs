@@ -5,6 +5,7 @@ use crate::agent::clear_spot;
 
 /// A room's label, waiting for the rest of the script.
 pub(super) struct Waiting {
+    step: usize,
     line: usize,
     of: Path,
     text: String,
@@ -35,6 +36,7 @@ impl Runner<'_> {
         {
             let layer = self.layer_arg(self.doc().current_layer());
             self.labels.push(Waiting {
+                step: self.step,
                 line,
                 of: of.clone(),
                 text: text.to_owned(),
@@ -53,12 +55,12 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Put the rooms' labels in, now all they should keep clear of is there. An error comes
-    /// with its label's line.
-    pub fn place_labels(&mut self) -> Result<(), (usize, String)> {
+    /// Put the rooms' labels in, now all they should keep clear of is there. (While one is,
+    /// [`step`](Self::step) is its statement.)
+    pub fn place_labels(&mut self) -> R<()> {
         for w in std::mem::take(&mut self.labels) {
-            let line = w.line;
-            self.place_label(w).map_err(|e| (line, e))?;
+            self.step = w.step;
+            self.place_label(w)?;
         }
         Ok(())
     }

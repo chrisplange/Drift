@@ -376,7 +376,7 @@ end
 
 `for` runs the lines up to its `end` once for each number of a range, both ends included. `by` sets
 the step: `0..2.4 by 0.6`, or `10..1 by -1`. In a value, the loop's variable is that number. In a name,
-or in quotes, put it in braces: `post{i}`, `post{i-1}`, `"ROOM {i}"`. Each turn has to give what it
+or in quotes, put it in braces (in quotes, other variables beside it can go in braces too): `post{i}`, `post{i-1}`, `"ROOM {i}"`. Each turn has to give what it
 makes a name of its own.
 
 `if`, with any number of `else if` and an `else`, runs the lines of the first condition that holds.
@@ -387,7 +387,9 @@ Loops and conditions are worked out once, when the script runs, from the drawing
 `let` lines before them. Dimensions made in a loop follow their variables as always, but changing `N`
 later doesn't add a post: for copies that follow a count, use an `array`.
 
-A script can come to 2,000 lines with its loops written out.
+A script can come to 2,000 lines with its loops written out, and one with loops is given up after 10
+seconds, as Drift waits while it runs. That is some hundred shapes with dimensions. Either way nothing
+is changed.
 
 ### What you have picked
 
@@ -405,7 +407,8 @@ end
 |---|---|
 | `selection` | the curves picked, or the points if no curve is |
 | `selection.curves`, `selection.points`, `selection.copies` | only those; `copies` are copies of blocks |
-| `selection[2]`, `selection[1].start` | one of them, and its parts |
+| `selection[2]` | one of them |
+| `selection[1].start` | its `.start` or `.end`, or the `.center` of a circle or arc |
 | `selection.count` | how many there are |
 
 They come in the order they were drawn, not the order you picked them. If nothing is picked, the

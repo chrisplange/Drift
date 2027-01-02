@@ -19,7 +19,10 @@ mod names;
 mod parse;
 mod run;
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use web_time::Instant;
 
 use super::{Session, ToolOutput};
 
@@ -71,7 +74,7 @@ appliances, toilets, tubs, lights …; the `library` tool lists them. `against` 
   insert chair from \"chair.drift\" [block \"Dining chair\"] [linked]    (a .drift, .dwg or .dxf file as a block to place: its only block, the whole drawing, or the block named; its parametric blocks keep their variables, types and limits; `linked`: the block follows the file, and is drawn again when the file is saved again)
   save chair to \"chair.drift\" [type \"Wide\"]    (a block, by name or id b1, to a file of its own: .drift keeps all of it, .dwg and .dxf its shape; written once every line has succeeded)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
-  for i in 1..N [by 2]  …  end    (each line in it once for each number, `end` on a line of its own; i is that number in values, `{i}` and `{i-1}` in names, which each turn needs its own of: `line t{i} from 0,i*280 to 900,i*280`, and in quotes: `label r{i} \"ROOM {i}\"`)
+  for i in 1..N [by 2]  …  end    (each line in it once for each number, `end` on a line of its own; i is that number in values, `{i}` and `{i-1}` in names, which each turn needs its own of: `line t{i} from 0,i*280 to 900,i*280`, and in quotes: `label r{i} \"ROOM {i}\"`. A script with loops is given up, and changes nothing, after 10 s or 2000 lines written out: some hundred shapes)
   if N > 3 and W <= 2 m  …  else if …  …  else  …  end    (= != < <= > >=, and, or; a yes/no value alone. Loops and conditions go by the variables' values when the script runs: what they made doesn't follow them later. For copies that follow a count, use `array`)
   selection    (what the user has picked in Drift, by id: `equal selection`, `selection[1].start`, `for c in selection` with `{c}` or `c` for each; the curves, or the points if no curve is picked; `.curves`, `.points`, `.copies` for those alone, `selection.count`)
 Parts: line .start .end; rect/room .south .east .north .west (.bottom .right .top .left), .sw .se .ne .nw, .width .depth, .inside; \
@@ -132,8 +135,34 @@ fn failed(json: Value) -> ToolOutput {
     }
 }
 
+/// How long a script with loops may run. The window waits for it, and a few lines can ask for
+/// more than anyone would wait for; a script written out by hand takes the time it takes.
+const LONGEST: Duration = Duration::from_secs(10);
+
+/// Whether a script with loops has run past `deadline`.
+fn late(statements: &[parse::Statement], deadline: Instant) -> bool {
+    Instant::now() >= deadline && statements.iter().any(|st| st.within.is_some())
+}
+
+fn too_long(line: usize, source: &str) -> errors::ScriptError {
+    errors::ScriptError::new(
+        line,
+        source,
+        format!(
+            "a script with loops has {} s, and this one wasn't done by then",
+            LONGEST.as_secs()
+        ),
+    )
+    .hint("loop fewer times, use `array` for copies of one thing, or split it into scripts")
+}
+
 /// `run_script`.
 pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
+    call_by(s, a, Instant::now() + LONGEST)
+}
+
+/// [`call`], a script with loops being given up at `deadline`.
+fn call_by(s: &mut Session, a: &Value, deadline: Instant) -> ToolOutput {
     let Some(text) = a.get("script").and_then(Value::as_str) else {
         return failed(json!({ "error": "`script` (the script's text) is required" }));
     };
@@ -144,7 +173,7 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
         "there is no `selection` here: it is what the user has picked in Drift, and this is the server's own drawing",
     );
     let read = lex::lines(text)
-        .and_then(|lines| flow::expand(lines, &s.editor.doc, picks))
+        .and_then(|lines| flow::expand(lines, &s.editor.doc, picks, deadline))
         .and_then(|lines| parse::statements(&lines));
     let statements = match read {
         Ok(st) => st,
@@ -169,15 +198,30 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             &statements,
             None,
             [true, false, false],
+            deadline,
             &mut size,
         );
         if !out.is_error {
             let n = size.map_or(1.0, |b| suiting(b, dims_plan(&statements), &s.editor.doc));
             let n = (n > 1.0).then_some(n);
-            return run_at(s, &statements, n, [check, explain, render], &mut None);
+            return run_at(
+                s,
+                &statements,
+                n,
+                [check, explain, render],
+                deadline,
+                &mut None,
+            );
         }
     }
-    run_at(s, &statements, None, [check, explain, render], &mut None)
+    run_at(
+        s,
+        &statements,
+        None,
+        [check, explain, render],
+        deadline,
+        &mut None,
+    )
 }
 
 /// What is picked in the window.
@@ -323,10 +367,12 @@ fn run_at(
     statements: &[parse::Statement],
     scale: Option<f64>,
     [check, explain, render]: [bool; 3],
+    deadline: Instant,
     size: &mut Option<drift_core::Bounds>,
 ) -> ToolOutput {
     let before = s.editor.history.recorded();
     let was = s.point_places();
+    let picked = s.picked();
     // (In a batch, the files of the calls before it are held already.)
     let outer = s.to_write.replace(Vec::new());
     let result = {
@@ -338,6 +384,8 @@ fn run_at(
             .collect();
         r.note_uses(statements);
         let mut outcome = Ok(());
+        // Where each loop's line is in the report.
+        let mut told: std::collections::HashMap<usize, usize> = Default::default();
         // (A new drawing of a floor plan is drawn as architects draw them.)
         if new && dims_plan(statements) {
             let _ = r.architectural();
@@ -348,26 +396,34 @@ fn run_at(
         }
         for (step, st) in statements.iter().enumerate() {
             r.step = step;
+            if late(statements, deadline) {
+                outcome = Err(too_long(st.line, &st.source).within(st.within.clone()));
+                break;
+            }
             if let Err(m) = r.statement(st) {
                 outcome = Err(r.error(st, m));
                 break;
             }
             // (A loop's line is told once, with how many times it ran.)
-            let again =
-                (st.within.as_ref()).and_then(|_| r.did.iter_mut().find(|d| d["line"] == st.line));
-            match again {
-                Some(d) => d["times"] = json!(d["times"].as_u64().unwrap_or(1) + 1),
-                None => (r.did).push(json!({ "line": st.line, "did": run::meant(&st.stmt) })),
+            if st.within.is_some()
+                && let Some(d) = told.get(&st.line).and_then(|k| r.did.get_mut(*k))
+            {
+                d["times"] = json!(d["times"].as_u64().unwrap_or(1) + 1);
+                continue;
             }
+            if st.within.is_some() {
+                told.insert(st.line, r.did.len());
+            }
+            r.did
+                .push(json!({ "line": st.line, "did": run::meant(&st.stmt) }));
         }
         if outcome.is_ok() {
             r.check_layout();
-            if let Err((line, m)) = r.place_dims().and_then(|()| r.place_labels()) {
-                let st = statements.iter().find(|st| st.line == line);
-                outcome = Err(st.map_or_else(
-                    || errors::ScriptError::new(line, "", m.clone()),
-                    |st| r.error(st, m.clone()),
-                ));
+            if let Err(m) = r.place_dims().and_then(|()| r.place_labels()) {
+                outcome = Err(match statements.get(r.step) {
+                    Some(st) => r.error(st, m),
+                    None => errors::ScriptError::new(0, "", m),
+                });
             }
         }
         *size = Some(r.size());
@@ -447,6 +503,7 @@ fn run_at(
             ed.history.discard_last(n, &mut ed.doc);
             ed.out.notice = None;
             ed.out.info = None;
+            picked.put_back(ed);
         }
         ed.sync();
     }

@@ -16,10 +16,10 @@ pub(super) struct OwnSize {
 /// Plan dimensions waiting for the rest of the script.
 #[derive(Default)]
 pub(super) struct WaitingDims {
-    /// The rows outside: the line that asks, and the sides.
-    plan: Vec<(usize, Vec<Compass>)>,
-    /// The rooms' sizes: the line, the room and its outline as it was then.
-    rooms: Vec<(usize, Path, Vec<DVec2>)>,
+    /// The rows outside: the statement that asks and its line, and the sides.
+    plan: Vec<([usize; 2], Vec<Compass>)>,
+    /// The rooms' sizes: the statement and its line, the room and its outline as it was then.
+    rooms: Vec<([usize; 2], Path, Vec<DVec2>)>,
 }
 
 /// How plan dimensions are drawn, whatever the drawing's own style: with ticks, and the
@@ -51,7 +51,9 @@ impl Runner<'_> {
                     .into(),
             );
         }
-        self.dims_later.plan.push((line, sides.to_vec()));
+        self.dims_later
+            .plan
+            .push(([self.step, line], sides.to_vec()));
         Ok(())
     }
 
@@ -60,7 +62,9 @@ impl Runner<'_> {
             Ok(Target::Area(outline)) if self.rooms.contains(&of.root) => {
                 // (Said twice, it is once.)
                 if !(self.dims_later.rooms.iter()).any(|(_, o, _)| o.root == of.root) {
-                    self.dims_later.rooms.push((line, of.clone(), outline));
+                    self.dims_later
+                        .rooms
+                        .push(([self.step, line], of.clone(), outline));
                 }
                 Ok(())
             }
@@ -72,20 +76,22 @@ impl Runner<'_> {
         }
     }
 
-    /// Put the plan's dimensions in. An error comes with the line that asked.
-    pub fn place_dims(&mut self) -> Result<(), (usize, String)> {
+    /// Put the plan's dimensions in. (While some are put in,
+    /// [`step`](Self::step) is the statement that asked.)
+    pub fn place_dims(&mut self) -> R<()> {
         let later = std::mem::take(&mut self.dims_later);
         self.sizing = None;
         // Whether rows say how far across (and up) the plan's parts are.
         let mut said = [false; 2];
-        for (line, sides) in later.plan {
-            let of = self.plan_rows(line, &sides).map_err(|e| (line, e))?;
+        for ([step, line], sides) in later.plan {
+            self.step = step;
+            let of = self.plan_rows(line, &sides)?;
             said = [said[0] || of[0], said[1] || of[1]];
         }
         let mut shown = Vec::new();
-        for (line, of, outline) in later.rooms {
-            let own = self.room_sizes(line, &of, outline);
-            shown.extend(own.map_err(|e| (line, e))?);
+        for ([step, line], of, outline) in later.rooms {
+            self.step = step;
+            shown.extend(self.room_sizes(line, &of, outline)?);
         }
         // The rooms' and walls' own sizes that way are what the rows say.
         let hide: Vec<String> = (self.own_sizes.iter())
@@ -98,8 +104,7 @@ impl Runner<'_> {
             .map(|o| o.id.clone())
             .collect();
         for id in hide {
-            let hidden = self.exec("set_dimension", json!({ "id": id, "hidden": true }));
-            hidden.map_err(|e| (self.line, e))?;
+            self.exec("set_dimension", json!({ "id": id, "hidden": true }))?;
         }
         Ok(())
     }

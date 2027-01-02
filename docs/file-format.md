@@ -1,6 +1,6 @@
 # The `.drift` file format: versions and stability
 
-*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51; format 52, reader 52 since 2026-12-23; format 53, reader 53 since 2026-12-23; format 54, reader 54 since 2026-12-23; Beta 2.0.7 ships format 54; Beta 2.0.8 ships format 54; Beta 2.0.9 ships format 54.*
+*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51; format 52, reader 52 since 2026-12-23; format 53, reader 53 since 2026-12-23; format 54, reader 54 since 2026-12-23; Beta 2.0.7 ships format 54; Beta 2.0.8 ships format 54; Beta 2.1.0 ships format 54 (2.0.9 was tagged and never published).*
 
 A `.drift` file is UTF-8 JSON with one entity, constraint or record per line, so drawings
 diff and merge cleanly. The reader and writer are in `crates/drift-io/src/lib.rs`; the
@@ -107,12 +107,12 @@ drawing rules, an option of values and a whole-sketch option, a linked view with
 | `v54.23.drift` | `drift-io` with a block made of two layers, one hidden (`layers`) | Beta 2.0.8 |
 | `v54.24.drift` | `drift-io` with how high the walls are, a wall with a height of its own and a door with a sill (`wall_height`, `height` on a wall, `sill` on an opening, #966) | Beta 2.0.8 |
 | `v54.25.drift` | `drift-io` with where the views of a 3D model came from (`models`, #968) | Beta 2.0.8 |
-| `v54.26.drift` | `drift-io` with a picture kept as its JPEG file (`jpegs`) and an underlay's `crop` (#755) | Beta 2.0.9 |
-| `v54.27.drift` | `drift-io` with brackets on driven dimensions in a drawing drawn by architectural practice (`brackets` in `drafting`) | Beta 2.0.9 |
-| `v54.28.drift` | `drift-io` with where a 3D model's file was from the drawing (`relative` on a model) | Beta 2.0.9 |
-| `v54.29.drift` | `drift-io` with the drawing's categories (`categories`), a block's `category`, and how high a category, a block and a block's type are (`bottom` and `height`, #1020) | Beta 2.0.9 |
-| `v54.30.drift` | `drift-io` with a view of a model as one of its file's cameras, drawn over the plan (`camera` and `in_place` on a model) | Beta 2.0.9 |
-| `v54.31.drift` | `drift-io` with a profile run along a path (`sweeps`, #1013) | Beta 2.0.9 |
+| `v54.26.drift` | `drift-io` with a picture kept as its JPEG file (`jpegs`) and an underlay's `crop` (#755) | Beta 2.1.0 |
+| `v54.27.drift` | `drift-io` with brackets on driven dimensions in a drawing drawn by architectural practice (`brackets` in `drafting`) | Beta 2.1.0 |
+| `v54.28.drift` | `drift-io` with where a 3D model's file was from the drawing (`relative` on a model) | Beta 2.1.0 |
+| `v54.29.drift` | `drift-io` with the drawing's categories (`categories`), a block's `category`, and how high a category, a block and a block's type are (`bottom` and `height`, #1020) | Beta 2.1.0 |
+| `v54.30.drift` | `drift-io` with a view of a model as one of its file's cameras, drawn over the plan (`camera` and `in_place` on a model) | Beta 2.1.0 |
+| `v54.31.drift` | `drift-io` with a profile run along a path (`sweeps`, #1013) | Beta 2.1.0 |
 | `v54.9.drift` | `drift-io` with a model note, a sheet note and a named note style that set a font, an underline, a spacing, a list, an angle and parts of their text (#805) | Beta 2.0.8 |
 | `v54.8.drift` | `drift-io` with the drawing's dimensions and a named style drawn their own way, and text over a dimension's line (#805) | Beta 2.0.8 |
 | `v54.7.drift` | `drift-io` with two rooms (`rooms`), a tag on one and an area schedule (#805) | Beta 2.0.8 |

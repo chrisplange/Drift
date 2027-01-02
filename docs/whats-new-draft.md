@@ -1,11 +1,13 @@
-# What's new in Beta 2.0.9
+# What's new in Beta 2.1.0
 
 Baseboard, crown and casing drawn along a path, pictures you can place and trace, Illustrator files both
-ways with their layers, one-click repair for faulty CAD blocks, and a Blender link that goes both ways.
+ways with their layers, one-click repair for faulty CAD blocks, and a Blender link that goes both ways, with
+views that follow your cameras as you move them.
 
-**Before you update:** the file format is still 54, so Beta 2.0.7 and 2.0.8 open drawings saved by 2.0.9
+**Before you update:** the file format is still 54, so Beta 2.0.7 and 2.0.8 open drawings saved by 2.1.0
 and keep what they don't know. They leave out JPEG pictures and crops, though, and show trim as plain
 lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Blender 5.0 or later.**
+There was no Beta 2.0.9: this is everything since 2.0.8.
 
 ## Trim along a path
 
@@ -39,6 +41,7 @@ lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Bl
 
 - **Repair**, in the Simplify panel, mends a block drawn in hundreds of short lines: they become a few arcs
   and curves, gaps close and stray points go. Drift offers it when such a file comes in.
+- **Smoother corners:** an arc that meets its line a little off is blended into it.
 - **Reduce to outline** (command palette) leaves a detailed drawing's silhouette and main lines, with a
   **Detail** slider for how much stays.
 - **AI Assist**, in both panels, hands a clean-up that isn't right to an assistant connected over the AI
@@ -55,6 +58,11 @@ lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Bl
 - **Back to Drift** (experimental, with views from 3D models): the Blender model is drawn at your section
   and elevation marks, orthographic cameras become views, and what you built in Blender shows in the plan.
   **Update views** draws them again when the model changes, and keeps your dimensions where it can.
+- **Views move with their cameras:** drag an orthographic camera in Blender and its view in Drift follows, if
+  **Update the views from Blender by itself** is ticked in Preferences. A view waits where a dimension on it
+  would change. For cameras in a linked plan.
+- **A camera's own frame:** tick **Own Frame** to give it a width and height apart from the render size. Drag
+  the frame's handles and they snap to your model, or click **Fit Frame to Selected**.
 - **Any Blender scene**, not only a linked plan, can be sent to Drift.
 
 ## Drawing
@@ -107,7 +115,7 @@ lines. Beta 2.0.6 and earlier can't open them. **The Blender add-on now needs Bl
 - **Quarter turns** never leave a dimension on a variable it no longer matches.
 - **Big moves** are smoother.
 
-<!-- PRs: #977 to #980 #986 #988 to #991 #994 #995 #997 to #1001 #1003 #1004 #1006 to #1012 #1014 to #1018 #1025 to #1031 #1033 to #1035 #1038 to #1045 #1047 to #1051 #1053 to #1056 -->
+<!-- PRs: #977 to #980 #986 #988 to #991 #994 #995 #997 to #1001 #1003 #1004 #1006 to #1012 #1014 to #1018 #1025 to #1031 #1033 to #1035 #1038 to #1045 #1047 to #1051 #1053 to #1056 #1059 to #1064 -->
 
 # What's new in Beta 2.0.8
 

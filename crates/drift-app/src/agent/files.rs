@@ -635,6 +635,7 @@ pub(crate) struct ToWrite {
 
 impl ToWrite {
     /// Its file's name, and whether there is one there that it replaces.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn said(&self) -> (String, bool) {
         let name = self.path.file_name().unwrap_or(self.path.as_os_str());
         (name.to_string_lossy().into_owned(), self.path.exists())

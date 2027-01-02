@@ -1303,7 +1303,12 @@ fn with_the_preference_on_assistants_only_propose() {
     let Some((mut h, mut c, dir)) = linked("propose-only") else {
         return;
     };
+    // (As it is kept for the next start.)
     h.state_mut().ai_proposes = true;
+    let kept = h.state().view_prefs();
+    h.state_mut().ai_proposes = false;
+    h.state_mut().apply_view_prefs(&kept);
+    assert!(h.state().ai_proposes);
     let was = state(&h);
     for (tool, args) in [
         ("add_geometry", circle()),

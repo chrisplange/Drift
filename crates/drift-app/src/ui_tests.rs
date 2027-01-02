@@ -11890,9 +11890,11 @@ fn saved_preferences_read_back_unchanged() {
     // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     // (And its line weights since: as drawn, their default. Overshoot is kept as a share.)
+    // (And whether assistants only propose since #1068: off, its default.)
     let written = h
         .state()
         .view_prefs()
+        .replace("aipropose=0;", "")
         .replace("rels=all;", "")
         .replace(
             "pnglook=0;pngsketch=felt,wash,1,0.100,40%;pngweights=1,1;",

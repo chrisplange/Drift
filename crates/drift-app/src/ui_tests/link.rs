@@ -1040,3 +1040,36 @@ fn a_long_list_of_changes_is_cut_short() {
     assert_eq!(curves["first"].as_array().map(Vec::len), Some(200));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A script acts on what the user has picked (#683).
+#[test]
+fn an_assistants_script_takes_the_users_picks() {
+    let Some((mut h, mut c, dir)) = linked("script-picks") else {
+        return;
+    };
+    let (a, b) = (user_line(&mut h, 0.0), user_line(&mut h, 500.0));
+    user_line(&mut h, 900.0);
+    h.state_mut().drawing.editor.selection = [a, b].into();
+    h.run_steps(2);
+    let script =
+        "if selection.count = 2\n  equal selection\nend\nfor l in selection\n  horizontal l\nend";
+    let out = call(&mut h, &mut c, "run_script", json!({ "script": script }));
+    assert!(!out.is_error, "{}", out.json);
+    let ed = &mut h.state_mut().drawing.editor;
+    assert!(ed.doc.constraints_on(a).count() >= 2 && ed.doc.constraints_on(b).count() >= 2);
+    assert_eq!(ed.history.undo_label(), Some("Assistant: script"));
+    ed.selection.clear();
+    h.run_steps(2);
+    let out = call(
+        &mut h,
+        &mut c,
+        "run_script",
+        json!({ "script": "equal selection" }),
+    );
+    assert!(
+        out.is_error && out.json.to_string().contains("ask the user"),
+        "{}",
+        out.json
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

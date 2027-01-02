@@ -358,6 +358,59 @@ trim bay inside slab
 fill slab #f0f0f0
 ```
 
+### Loops and conditions
+
+```
+let N = 5 number
+let S = 1.2 m
+for i in 1..N
+  rect post{i} 90 mm x 90 mm at (i-1)*S,0
+  if i = 1
+    fix post1.sw
+  else
+    dim post{i-1}.sw to post{i}.sw = S horizontal
+    horizontal post{i-1}.sw post{i}.sw
+  end
+end
+```
+
+`for` runs the lines up to its `end` once for each number of a range, both ends included. `by` sets
+the step: `0..2.4 by 0.6`, or `10..1 by -1`. In a value, the loop's variable is that number. In a name,
+or in quotes, put it in braces: `post{i}`, `post{i-1}`, `"ROOM {i}"`. Each turn has to give what it
+makes a name of its own.
+
+`if`, with any number of `else if` and an `else`, runs the lines of the first condition that holds.
+Conditions compare with `=`, `!=`, `<`, `<=`, `>` and `>=`, and join with `and` and `or`. A yes/no
+variable is a condition by itself. A plain number compared with a length is in the drawing's unit.
+
+Loops and conditions are worked out once, when the script runs, from the drawing's variables and the
+`let` lines before them. Dimensions made in a loop follow their variables as always, but changing `N`
+later doesn't add a post: for copies that follow a count, use an `array`.
+
+A script can come to 2,000 lines with its loops written out.
+
+### What you have picked
+
+`selection` is what you have picked in Drift when the script runs, so you can pick some lines and ask
+for a script that works on them:
+
+```
+equal selection
+for l in selection
+  horizontal l
+end
+```
+
+| Written | Means |
+|---|---|
+| `selection` | the curves picked, or the points if no curve is |
+| `selection.curves`, `selection.points`, `selection.copies` | only those; `copies` are copies of blocks |
+| `selection[2]`, `selection[1].start` | one of them, and its parts |
+| `selection.count` | how many there are |
+
+They come in the order they were drawn, not the order you picked them. If nothing is picked, the
+script fails and says so. It needs the drawing open in Drift, with the AI link on.
+
 ### Existing geometry
 
 ```

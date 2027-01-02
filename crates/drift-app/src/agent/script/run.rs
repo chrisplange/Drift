@@ -112,7 +112,9 @@ pub(super) struct Runner<'s> {
     /// The arrays made, by name, with their ids.
     arrays: Vec<(String, drift_core::ArrayId)>,
     /// What each line refers to (and whether it uses it up), for the arrays before it.
-    pub uses: Vec<(usize, Path, bool)>,
+    pub uses: Vec<(usize, usize, Path, bool)>,
+    /// Which statement is being run, from 0.
+    pub step: usize,
     /// What each array in the script is of, by name.
     array_of: HashMap<String, Path>,
     /// What is as asked now but won't stay so (a door set out from a grid line).
@@ -748,6 +750,7 @@ impl<'s> Runner<'s> {
             filled: Vec::new(),
             line: 0,
             uses: Vec::new(),
+            step: 0,
             array_of: HashMap::new(),
             arrays: Vec::new(),
         }
@@ -2254,7 +2257,7 @@ impl<'s> Runner<'s> {
 
     /// The names every line refers to, for [`array`](Self::array).
     pub fn note_uses(&mut self, statements: &[Statement]) {
-        for st in statements {
+        for (step, st) in statements.iter().enumerate() {
             if let Stmt::Array { name, of, .. } = &st.stmt {
                 self.array_of.insert(name.clone(), of.clone());
             }
@@ -2263,19 +2266,13 @@ impl<'s> Runner<'s> {
                 Stmt::Block { .. } | Stmt::Explode { .. } | Stmt::Trim { .. }
             );
             let of = paths_of(&st.stmt).into_iter();
-            self.uses.extend(of.map(|p| (st.line, p.clone(), up)));
+            self.uses.extend(of.map(|p| (step, st.line, p.clone(), up)));
         }
     }
 
     /// The line after `ln` that needs array `name`'s copies to be geometry of their own, or
     /// uses up what it copies, `src`; and which of the two it does.
-    fn needs_plain(
-        &self,
-        ln: usize,
-        name: &str,
-        of: &Path,
-        src: &[EntityId],
-    ) -> Option<(usize, bool)> {
+    fn needs_plain(&self, name: &str, of: &Path, src: &[EntityId]) -> Option<(usize, bool)> {
         // (`[1]` of an array is what it is of.)
         let original = |p: &Path| p.parts.first() == Some(&Part::Index(1));
         let drawn = |p: &Path| (self.curves(p)).is_ok_and(|c| c.iter().any(|c| src.contains(c)));
@@ -2294,8 +2291,8 @@ impl<'s> Runner<'s> {
             false
         };
         (self.uses.iter())
-            .filter(|(line, ..)| *line > ln)
-            .find_map(|(line, p, up)| {
+            .filter(|(step, ..)| *step > self.step)
+            .find_map(|(_, line, p, up)| {
                 if p.root == name && !original(p) {
                     return Some((*line, false));
                 }
@@ -2313,7 +2310,7 @@ impl<'s> Runner<'s> {
         src: &[EntityId],
         args: Value,
     ) -> R<Option<Vec<EntityId>>> {
-        if let Some((line, up)) = self.needs_plain(ln, name, of, src) {
+        if let Some((line, up)) = self.needs_plain(name, of, src) {
             let does = if up {
                 format!("uses up {of}")
             } else {
@@ -2893,8 +2890,9 @@ impl<'s> Runner<'s> {
 
     /// An error on statement `st`, with what it meant and the lines it involves.
     pub fn error(&self, st: &Statement, message: String) -> ScriptError {
-        let mut e =
-            ScriptError::new(st.line, &st.source, message.clone()).meant(Some(meant(&st.stmt)));
+        let mut e = ScriptError::new(st.line, &st.source, message.clone())
+            .meant(Some(meant(&st.stmt)))
+            .within(st.within.clone());
         let mut related: Vec<usize> = paths_of(&st.stmt)
             .iter()
             .filter_map(|p| self.lines_of.get(&p.root).copied())

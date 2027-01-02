@@ -13,6 +13,7 @@
 //! `explain` returns that batch.
 
 mod errors;
+mod flow;
 mod lex;
 mod names;
 mod parse;
@@ -70,6 +71,9 @@ appliances, toilets, tubs, lights …; the `library` tool lists them. `against` 
   insert chair from \"chair.drift\" [block \"Dining chair\"] [linked]    (a .drift, .dwg or .dxf file as a block to place: its only block, the whole drawing, or the block named; its parametric blocks keep their variables, types and limits; `linked`: the block follows the file, and is drawn again when the file is saved again)
   save chair to \"chair.drift\" [type \"Wide\"]    (a block, by name or id b1, to a file of its own: .drift keeps all of it, .dwg and .dxf its shape; written once every line has succeeded)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
+  for i in 1..N [by 2]  …  end    (each line in it once for each number, `end` on a line of its own; i is that number in values, `{i}` and `{i-1}` in names, which each turn needs its own of: `line t{i} from 0,i*280 to 900,i*280`, and in quotes: `label r{i} \"ROOM {i}\"`)
+  if N > 3 and W <= 2 m  …  else if …  …  else  …  end    (= != < <= > >=, and, or; a yes/no value alone. Loops and conditions go by the variables' values when the script runs: what they made doesn't follow them later. For copies that follow a count, use `array`)
+  selection    (what the user has picked in Drift, by id: `equal selection`, `selection[1].start`, `for c in selection` with `{c}` or `c` for each; the curves, or the points if no curve is picked; `.curves`, `.points`, `.copies` for those alone, `selection.count`)
 Parts: line .start .end; rect/room .south .east .north .west (.bottom .right .top .left), .sw .se .ne .nw, .width .depth, .inside; \
 room with walls also .outer.<side or corner>, .walls; wall .left .right (faces) .start .end (points) (.axis when centred); door .start .end (jambs); \
 grid .A .3; circle .center; arc .center .start .end; array [1] … [n] (then .center); polyline [k] .start .end; \
@@ -135,7 +139,14 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
     };
     let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
     let (check, explain, render) = (flag("check"), flag("explain"), flag("render"));
-    let statements = match parse::parse(text) {
+    let picks = s.live.is_some().then(|| picks(s));
+    let picks = picks.as_ref().ok_or(
+        "there is no `selection` here: it is what the user has picked in Drift, and this is the server's own drawing",
+    );
+    let read = lex::lines(text)
+        .and_then(|lines| flow::expand(lines, &s.editor.doc, picks))
+        .and_then(|lines| parse::statements(&lines));
+    let statements = match read {
         Ok(st) => st,
         Err(e) => return failed(e.json()),
     };
@@ -167,6 +178,20 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
         }
     }
     run_at(s, &statements, None, [check, explain, render], &mut None)
+}
+
+/// What is picked in the window.
+fn picks(s: &Session) -> flow::Picks {
+    let (ed, doc) = (&s.editor, &s.editor.doc);
+    let (points, curves) = (ed.selection.iter().copied())
+        .filter(|id| doc.contains(*id))
+        .partition(|id| doc.get(*id).is_some_and(|e| e.kind.is_point()));
+    let copies = ed.selected_instances.iter().copied();
+    flow::Picks {
+        curves,
+        points,
+        copies: copies.filter(|id| doc.instance(*id).is_some()).collect(),
+    }
 }
 
 /// Whether there is nothing in a drawing yet, and it is at the scale it started at.
@@ -321,13 +346,19 @@ fn run_at(
             // (A drawing with nothing in it takes any scale.)
             let _ = r.scale(0, n, &drift_core::sheets::scale_label(n, false));
         }
-        for st in statements {
+        for (step, st) in statements.iter().enumerate() {
+            r.step = step;
             if let Err(m) = r.statement(st) {
                 outcome = Err(r.error(st, m));
                 break;
             }
-            r.did
-                .push(json!({ "line": st.line, "did": run::meant(&st.stmt) }));
+            // (A loop's line is told once, with how many times it ran.)
+            let again =
+                (st.within.as_ref()).and_then(|_| r.did.iter_mut().find(|d| d["line"] == st.line));
+            match again {
+                Some(d) => d["times"] = json!(d["times"].as_u64().unwrap_or(1) + 1),
+                None => (r.did).push(json!({ "line": st.line, "did": run::meant(&st.stmt) })),
+            }
         }
         if outcome.is_ok() {
             r.check_layout();

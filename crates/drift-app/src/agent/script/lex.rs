@@ -10,7 +10,7 @@ pub(super) enum Tok {
     Str(String),
     /// `#rrggbb`.
     Color(String),
-    /// `( ) , . [ ] = + - * / ^ ' " ° :`, and `..` as `~`.
+    /// `( ) , . [ ] { } < > ! = + - * / ^ ' " ° :`, and `..` as `~`.
     Sym(char),
 }
 
@@ -28,6 +28,8 @@ pub(super) struct Line {
     pub number: usize,
     pub text: String,
     pub tokens: Vec<Token>,
+    /// The loops it is a turn of, with their variables now (`i = 3`).
+    pub within: Option<String>,
 }
 
 /// The script's statements' lines, without comments and blank lines.
@@ -53,6 +55,7 @@ pub(super) fn lines(script: &str) -> Result<Vec<Line>, ScriptError> {
             number: start,
             text,
             tokens,
+            within: None,
         });
     }
     if let Some((start, text)) = pending
@@ -63,6 +66,7 @@ pub(super) fn lines(script: &str) -> Result<Vec<Line>, ScriptError> {
             number: start,
             text,
             tokens,
+            within: None,
         });
     }
     Ok(out)
@@ -93,7 +97,7 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn tokens(text: &str) -> Result<Vec<Token>, (usize, String)> {
+pub(super) fn tokens(text: &str) -> Result<Vec<Token>, (usize, String)> {
     let mut out: Vec<Token> = Vec::new();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let at = |k: usize| chars.get(k).map(|&(_, c)| c);
@@ -156,7 +160,7 @@ fn tokens(text: &str) -> Result<Vec<Token>, (usize, String)> {
         } else if c == '×' {
             tok = Tok::Word("x".into());
             k += 1;
-        } else if "(),.[]=+-*/^'\"°:".contains(c) {
+        } else if "(),.[]{}<>!=+-*/^'\"°:".contains(c) {
             tok = Tok::Sym(c);
             k += 1;
         } else {

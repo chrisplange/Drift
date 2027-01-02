@@ -281,7 +281,9 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn err(st: &Statement, span: (usize, usize), msg: impl Into<String>) -> ScriptError {
-        ScriptError::new(st.line, &st.source, msg).span(span.0, span.1)
+        ScriptError::new(st.line, &st.source, msg)
+            .span(span.0, span.1)
+            .within(st.within.clone())
     }
 
     /// The shape (or part) that went into a block that `p` is, or is a part of.
@@ -372,11 +374,19 @@ impl Checker<'_> {
     fn define(&mut self, st: &Statement, name: &str, kind: Kind) -> Result<(), ScriptError> {
         let span = st.name_span.unwrap_or((0, st.source.len()));
         if let Some((k, line)) = self.kinds.get(name) {
-            return Err(Self::err(
+            let e = Self::err(
                 st,
                 span,
                 format!("`{name}` is already the {} on line {line}", k.noun()),
-            ));
+            );
+            // (The same line, a turn of its loop before.)
+            return Err(if st.within.is_some() && *line == st.line {
+                e.hint(format!(
+                    "give each turn of the loop a name of its own, as in `{name}{{i}}`"
+                ))
+            } else {
+                e
+            });
         }
         let block_like = |c: char| {
             name.len() > 1 && name.starts_with(c) && name[1..].chars().all(|d| d.is_ascii_digit())

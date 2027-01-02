@@ -4670,3 +4670,215 @@ fn a_rooms_sizes_are_there_once_and_as_asked() {
         "{e}"
     );
 }
+
+// ----- Loops, conditions and what is picked (#683) -----------------------------------------
+
+/// The lines a script comes to with its loops and conditions worked out.
+fn written_out(s: &Session, script: &str, picks: Result<&flow::Picks, &str>) -> Vec<String> {
+    let lines = lex::lines(script).expect("its lines");
+    match flow::expand(lines, &s.editor.doc, picks) {
+        Ok(lines) => lines.iter().map(|l| l.text.trim().to_owned()).collect(),
+        Err(e) => panic!("{}", e.text()),
+    }
+}
+
+fn no_picks() -> Result<&'static flow::Picks, &'static str> {
+    Err("nobody is there to pick")
+}
+
+#[test]
+fn loops_and_conditions_are_written_out() {
+    let s = Session::new();
+    let out = |script: &str| written_out(&s, script, no_picks());
+    assert_eq!(
+        out("for i in 1..3\n  point p{i} at i*280,(i-1)\nend"),
+        [
+            "point p1 at 1*280,(1-1)",
+            "point p2 at 2*280,(2-1)",
+            "point p3 at 3*280,(3-1)"
+        ]
+    );
+    // `{…}` and `[…]` are worked out; a part's name, and quotes without the variable, aren't.
+    assert_eq!(
+        out(
+            "for i in 2..2\n  dim a.i to cols[i+1].center = {i*2} # i\n  label r{i} \"R {i} of {n}\"\nend"
+        ),
+        ["dim a.i to cols[3].center = 4", "label r2 \"R 2 of {n}\""]
+    );
+    // Below 0 it stays one value; `by` goes by fractions, and back.
+    assert_eq!(
+        out("for i in -1..0\n  point p at i^2,0\nend"),
+        ["point p at (-1)^2,0", "point p at 0^2,0"]
+    );
+    assert_eq!(out("for y in 0..0.6 by 0.2\n  on {y}\nend").len(), 4);
+    assert_eq!(
+        out("for i in 3..1 by -1\n  on a{i}\nend"),
+        ["on a3", "on a2", "on a1"]
+    );
+    // Nothing in a range that is over before it starts.
+    assert!(out("for i in 2..1\n  on a\nend").is_empty());
+    // By the lets before, each as it is then; in the drawing's unit or its own.
+    let chosen = "let N = 2\nlet W = 3 m\nif N = 1\n  on one\nelse if N >= 2 and W < 2 m + 1100 or no\n  on two\nelse\n  on three\nend";
+    assert_eq!(out(chosen).last().unwrap(), "on two");
+    assert_eq!(
+        out("let N = 1\nif N != 1\n  on a\nend\nlet N = 5\nif N > 4\n  on b\nend")
+            .last()
+            .unwrap(),
+        "on b"
+    );
+    // One in another.
+    assert_eq!(
+        out("for i in 1..2\n for j in i..2\n  if i = j\n   on d{i}{j}\n  end\n end\nend"),
+        ["on d11", "on d22"]
+    );
+}
+
+/// The guide's example.
+#[test]
+fn a_row_of_posts_by_a_loop_is_one_step_that_solves() {
+    let mut s = Session::new();
+    let script = |n: usize| {
+        format!(
+            "let N = {n} number\nlet S = 1.2 m\n\
+             for i in 1..N\n  rect post{{i}} 90 mm x 90 mm at (i-1)*S,0\n  \
+             if i = 1\n    fix post1.sw\n  else\n    \
+             dim post{{i-1}}.sw to post{{i}}.sw = S horizontal\n    \
+             horizontal post{{i-1}}.sw post{{i}}.sw\n  end\nend"
+        )
+    };
+    let v = run(&mut s, &script(5));
+    assert_eq!(s.editor.history.undo_depth(), 1);
+    assert_eq!(v["sketch"]["fully_defined"], true, "{}", v["sketch"]);
+    // A loop's line is told once.
+    let rect: Vec<_> = (v["lines"].as_array().unwrap().iter())
+        .filter(|l| l["line"] == 4)
+        .collect();
+    assert_eq!((rect.len(), &rect[0]["times"]), (1, &json!(5)));
+    // The dimensions follow their variable, though the loop is done.
+    run(&mut s, "let S = 1.5 m");
+    let last = at(&s, &id(&v, "post5.sw"));
+    assert!((last.x - 6000.0).abs() < 1e-6, "{last}");
+    // With one post the other branch is never read.
+    run(&mut Session::new(), &script(1));
+}
+
+/// An array in a loop is plain where a later turn takes one of its copies.
+#[test]
+fn an_array_in_a_loop_knows_what_later_turns_use() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "for i in 1..2\n  if i = 2\n    fix a1[2].center\n  end\n  \
+         circle c{i} r 50 at 0,i*1000\n  array a{i} of c{i} 3 x 400\nend",
+    );
+    let live: Vec<_> = v["arrays"].as_object().unwrap().keys().collect();
+    assert_eq!(live, ["a2"]);
+}
+
+#[test]
+fn a_slip_in_a_loop_is_told_with_its_turn_and_changes_nothing() {
+    let mut s = Session::new();
+    let said = |s: &mut Session, script: &str, line: usize, words: &str| {
+        let e = run_err(s, script);
+        let text = e["error"].as_str().unwrap_or_default().to_owned();
+        assert!(text.contains(words), "{words:?} isn't in:\n{text}");
+        assert_eq!(e["line"], line, "{text}");
+        assert!(s.editor.doc.is_empty());
+        e
+    };
+    // Where: the line, and which turn of its loop.
+    let e = said(
+        &mut s,
+        "for i in 1..3\n  point p{i} at i,0\n  fix q{i}\nend",
+        3,
+        "q1",
+    );
+    assert_eq!(e["with"], "i = 1");
+    said(
+        &mut s,
+        "for i in 1..3\n  point p at i,0\nend",
+        2,
+        "as in `p{i}`",
+    );
+    for (script, line, words) in [
+        ("for i in 1..3\n  point p{i} at 0,0", 1, "has no `end`"),
+        ("point p at 0,0\nend", 2, "belongs to no"),
+        ("for i in 1..3\nelse\nend", 2, "not an `if`"),
+        ("if 1\nelse\nelse\nend", 3, "nothing comes after `else`"),
+        ("for m in 1..3\nend", 1, "means something else"),
+        ("let i = 2\nfor i in 1..3\nend", 2, "already a variable"),
+        ("for i in 1..2.5\nend", 1, "whole numbers"),
+        ("for i in 1..3 by 0\nend", 1, "nowhere"),
+        ("for i in 1..9999999\nend", 1, "turns"),
+        ("for i in 1..3000\n  on a\nend", 2, "over 2000 lines"),
+        ("for i in 1..N\nend", 1, "N"),
+        ("for i in 1\nend", 1, "range"),
+        ("if 3 m > 30°\nend", 1, "can't be compared"),
+        ("if 1 < 2 < 3\nend", 1, "one comparison at a time"),
+        ("if\nend", 1, "needs a condition"),
+        ("if 1 and\nend", 1, "missing"),
+        ("point p at {1,0", 1, "has no `}`"),
+        (
+            "for i in 1..2\n  point p{i-2} at 0,0\nend",
+            2,
+            "part of a name",
+        ),
+        ("point p at selection", 1, "server's own drawing"),
+    ] {
+        said(&mut s, script, line, words);
+    }
+    let deep = format!("{}{}", "if 1\n".repeat(40), "end\n".repeat(40));
+    said(&mut s, &deep, 17, "deep");
+}
+
+#[test]
+fn a_script_takes_what_is_picked() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "line a from 0,0 to 1000,0\nline b from 0,500 to 800,510\npoint p at 5 m,5 m",
+    );
+    let eid = |name: &str| drift_core::EntityId(id(&v, name)[1..].parse().unwrap());
+    let (a, b, p) = (eid("a"), eid("b"), eid("p"));
+    let picks = flow::Picks {
+        curves: vec![a, b],
+        points: vec![p],
+        copies: Vec::new(),
+    };
+    let out = |script: &str| written_out(&s, script, Ok(&picks));
+    assert_eq!(out("equal selection"), [format!("equal {a} {b}")]);
+    assert_eq!(out("fix selection[2].start"), [format!("fix {b}.start")]);
+    assert_eq!(out("fix selection.points"), [format!("fix {p}")]);
+    assert_eq!(
+        out("for c in selection\n  horizontal c\n  use {c} as u_{c}\nend"),
+        [
+            format!("horizontal {a}"),
+            format!("use {a} as u_{a}"),
+            format!("horizontal {b}"),
+            format!("use {b} as u_{b}")
+        ]
+    );
+    assert_eq!(out("if selection.count = 2\n  on two\nend"), ["on two"]);
+    // Where one name is taken, they are given one, once.
+    assert_eq!(
+        out("array k of selection 3 by 0,2 m\nfill selection"),
+        [
+            format!("use {a} {b} as selection"),
+            "array k of selection 3 by 0,2 m".into(),
+            "fill selection".into()
+        ]
+    );
+    // A script's own `selection` stays its own.
+    let own = "line selection from 0,0 to 1,0\nfix selection.start";
+    assert_eq!(out(own).len(), 2);
+    assert_eq!(out(own)[1], "fix selection.start");
+    let err = |script: &str| {
+        let lines = lex::lines(script).unwrap();
+        let none = flow::Picks::default();
+        flow::expand(lines, &s.editor.doc, Ok(&none))
+            .unwrap_err()
+            .text()
+    };
+    assert!(err("equal selection").contains("picked in Drift"));
+    assert!(err("for c in selection.copies\nend").contains("no block copy"));
+}
